@@ -33,7 +33,12 @@ pub enum OutputPoll {
 
 impl PtySession {
     /// Starts the selected shell at the requested terminal size.
-    pub fn new(cols: u16, rows: u16, wayland_display: &OsStr) -> Result<Self> {
+    pub fn new(
+        cols: u16,
+        rows: u16,
+        wayland_display: &OsStr,
+        shell_report_socket: &OsStr,
+    ) -> Result<Self> {
         let pty = native_pty_system();
         let pair = pty
             .openpty(Self::pty_size(cols, rows))
@@ -54,6 +59,11 @@ impl PtySession {
         };
         command.env(config::TERM, config::TERM_VALUE);
         command.env(config::WAYLAND_DISPLAY, wayland_display);
+        command.env(config::RATSPACE_REPORT_SOCKET, shell_report_socket);
+        command.env(
+            config::RATSPACE_BIN,
+            env::current_exe().context("find Ratspace executable for shell integration")?,
+        );
         if let Some(shell) = configured_shell.as_deref() {
             command.env(config::SHELL, shell);
             anyhow::ensure!(

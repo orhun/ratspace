@@ -11,6 +11,19 @@ pub(crate) const SHELL: &str = "SHELL";
 /// Name of the Wayland display environment variable.
 pub(crate) const WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 
+/// Local socket used by the shell integration to publish terminal metadata.
+pub(crate) const RATSPACE_REPORT_SOCKET: &str = "RATSPACE_REPORT_SOCKET";
+/// Ratspace executable path used by generated shell hooks.
+pub(crate) const RATSPACE_BIN: &str = "RATSPACE_BIN";
+/// Zellij pane ID exposed to processes running inside a terminal pane.
+pub(crate) const ZELLIJ_PANE_ID: &str = "ZELLIJ_PANE_ID";
+/// Shell process ID included in a metadata report.
+pub(crate) const RATSPACE_REPORT_PID: &str = "RATSPACE_REPORT_PID";
+/// PTY row count included in a metadata report.
+pub(crate) const RATSPACE_REPORT_ROWS: &str = "RATSPACE_REPORT_ROWS";
+/// PTY column count included in a metadata report.
+pub(crate) const RATSPACE_REPORT_COLS: &str = "RATSPACE_REPORT_COLS";
+
 /// Font size used to rasterize terminal text.
 pub(crate) const TERMINAL_FONT_SIZE: f32 = 24.0;
 /// Preferred terminal font, with the system monospace font as a fallback.

@@ -1,4 +1,10 @@
-use std::{ffi::OsString, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    rc::Rc,
+    sync::{Arc, mpsc::Receiver},
+    time::Instant,
+};
 
 use anyhow::{Context, Result, anyhow};
 use smithay::{
@@ -14,7 +20,7 @@ use smithay::{
             protocol::{wl_buffer, wl_output::WlOutput, wl_surface::WlSurface},
         },
     },
-    utils::SERIAL_COUNTER,
+    utils::{Logical, Point, SERIAL_COUNTER, Size},
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
@@ -34,6 +40,7 @@ use smithay::{
     },
 };
 
+use crate::shell::{ShellReport, ShellReportEvent};
 use crate::terminal::{
     Terminal, input,
     pty::{OutputPoll, PtySession},
@@ -53,6 +60,8 @@ pub(super) struct State {
     pub(super) start_time: Instant,
     /// Current output dimensions in physical pixels.
     output_size: (i32, i32),
+    /// Scale factor mapping output pixels to Wayland logical coordinates.
+    output_scale_factor: f64,
     /// Wayland output advertised to connected clients.
     output: Option<smithay::output::Output>,
     /// State and globals for wl_compositor and wl_surface.
@@ -71,6 +80,8 @@ pub(super) struct State {
     xdg_shell_state: XdgShellState,
     /// Surface space containing application windows above the terminal.
     pub(super) space: Space<Window>,
+    /// Wayland windows and the shell process whose pane owns each window.
+    windows: Vec<ManagedWindow>,
     /// Current application keyboard focus, or none while typing into the shell.
     app_focus: Option<WlSurface>,
     /// Callback that requests a frame from the host window.
@@ -83,8 +94,30 @@ pub(super) struct State {
     pub(super) pty: Option<PtySession>,
     /// Whether the shell PTY closed and caused the event loop to stop.
     pub(super) shell_closed: bool,
+    /// Receives metadata reports from initialized Bash shells.
+    shell_report_receiver: Receiver<ShellReportEvent>,
+    /// Latest PTY and Zellij metadata keyed by reporting shell process ID.
+    shell_reports: HashMap<u32, ShellReport>,
     /// First compositor or shell error raised by an event callback.
     pub(super) failure: Option<anyhow::Error>,
+}
+
+/// Tracks a Wayland window's owning shell and current pane placement.
+struct ManagedWindow {
+    /// Root surface used to identify this toplevel and its Wayland client.
+    surface: WlSurface,
+    /// Smithay window mapped in the desktop space.
+    window: Window,
+    /// Process ID supplied by the local Wayland client connection.
+    client_pid: Option<u32>,
+    /// Nearest reporting shell process found in the client's ancestry.
+    owner_shell_pid: Option<u32>,
+    /// Pane-sized logical dimensions most recently requested from the client.
+    target_size: Size<i32, Logical>,
+    /// Dimensions from the most recent configure sent to the client.
+    configured_size: Option<Size<i32, Logical>>,
+    /// Whether this window's owning pane is currently visible.
+    visible: bool,
 }
 
 /// Creates Wayland globals and routes output, input, and shell events.
@@ -93,6 +126,7 @@ impl State {
     pub(super) fn new(
         event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
+        shell_report_receiver: Receiver<ShellReportEvent>,
     ) -> Result<Self> {
         let display_handle = display.handle();
         let compositor_state = CompositorState::new::<Self>(&display_handle);
@@ -138,6 +172,7 @@ impl State {
             loop_signal: event_loop.get_signal(),
             start_time: Instant::now(),
             output_size: (1, 1),
+            output_scale_factor: 1.0,
             output: None,
             compositor_state,
             shm_state,
@@ -147,12 +182,15 @@ impl State {
             seat,
             xdg_shell_state,
             space: Space::default(),
+            windows: Vec::new(),
             app_focus: None,
             redraw_requester: None,
             terminal: None,
             terminal_renderer: None,
             pty: None,
             shell_closed: false,
+            shell_report_receiver,
+            shell_reports: HashMap::new(),
             failure: None,
         })
     }
@@ -173,6 +211,7 @@ impl State {
         scale_factor: f64,
     ) -> Result<()> {
         self.output_size = (width.max(1), height.max(1));
+        self.output_scale_factor = scale_factor.max(0.1);
         if let Some(output) = &self.output {
             output.change_current_state(
                 Some(smithay::output::Mode {
@@ -188,12 +227,8 @@ impl State {
             renderer.resize(self.output_size.0, self.output_size.1);
             self.resize_terminal()?;
         }
-        if let Some(output) = &self.output
-            && let Some(geometry) = self.space.output_geometry(output)
-        {
-            super::xdg_shell::resize_toplevels(&self.space, geometry.size);
-        }
         self.space.refresh();
+        self.refresh_window_placements();
         Ok(())
     }
 
@@ -253,6 +288,130 @@ impl State {
             self.request_redraw();
         }
         Ok(())
+    }
+
+    /// Stores the latest PTY and Zellij metadata from each Bash shell.
+    pub(super) fn poll_shell_reports(&mut self) {
+        let mut changed = false;
+        while let Ok(event) = self.shell_report_receiver.try_recv() {
+            match event {
+                ShellReportEvent::Update(report) => {
+                    if self.shell_reports.get(&report.shell_pid) != Some(&report) {
+                        self.shell_reports.insert(report.shell_pid, report);
+                        changed = true;
+                    }
+                }
+                ShellReportEvent::Remove(shell_pid) => {
+                    changed |= self.shell_reports.remove(&shell_pid).is_some();
+                }
+            }
+        }
+        if changed {
+            self.refresh_window_placements();
+            self.request_redraw();
+        }
+    }
+
+    /// Places Wayland windows inside their owner's visible pane, or over the full output.
+    fn refresh_window_placements(&mut self) {
+        let output_size = self
+            .output
+            .as_ref()
+            .and_then(|output| self.space.output_geometry(output))
+            .map(|geometry| geometry.size)
+            .unwrap_or_else(|| {
+                Size::from((
+                    (f64::from(self.output_size.0) / self.output_scale_factor).round() as i32,
+                    (f64::from(self.output_size.1) / self.output_scale_factor).round() as i32,
+                ))
+            });
+        let (cell_pixel_width, cell_pixel_height) = self
+            .terminal_renderer
+            .as_ref()
+            .map(TerminalRenderer::cell_pixel_size)
+            .unwrap_or((1, 1));
+        let cell_width = (cell_pixel_width as f64 / self.output_scale_factor)
+            .round()
+            .max(1.0) as i32;
+        let cell_height = (cell_pixel_height as f64 / self.output_scale_factor)
+            .round()
+            .max(1.0) as i32;
+
+        let reports = &self.shell_reports;
+        let windows = &mut self.windows;
+        let space = &mut self.space;
+        for managed in windows.iter_mut() {
+            let owner_shell_pid = managed
+                .client_pid
+                .and_then(|pid| crate::shell::reporting_shell_ancestor(pid, reports));
+            let pane = owner_shell_pid
+                .and_then(|pid| reports.get(&pid))
+                .and_then(|report| report.zellij_pane.as_ref());
+
+            let (location, size, visible) = if let Some(pane) = pane {
+                let x = i32::from(pane.x).saturating_mul(cell_width).max(0);
+                let y = i32::from(pane.y).saturating_mul(cell_height).max(0);
+                let remaining_width = (output_size.w - x).max(1);
+                let remaining_height = (output_size.h - y).max(1);
+                let width = i32::from(pane.width)
+                    .saturating_mul(cell_width)
+                    .max(1)
+                    .min(remaining_width);
+                let height = i32::from(pane.height)
+                    .saturating_mul(cell_height)
+                    .max(1)
+                    .min(remaining_height);
+                let location = if pane.visible {
+                    Point::from((x, y))
+                } else {
+                    Point::from((
+                        output_size.w.saturating_add(1),
+                        output_size.h.saturating_add(1),
+                    ))
+                };
+                (location, Size::from((width, height)), pane.visible)
+            } else {
+                (Point::from((0, 0)), output_size, true)
+            };
+
+            managed.owner_shell_pid = owner_shell_pid;
+            managed.target_size = size;
+            managed.visible = visible;
+            space.map_element(managed.window.clone(), location, false);
+
+            if managed
+                .configured_size
+                .is_some_and(|configured| configured != size)
+                && let Some(toplevel) = managed.window.toplevel()
+            {
+                toplevel.with_pending_state(|state| state.size = Some(size));
+                toplevel.send_pending_configure();
+                managed.configured_size = Some(size);
+            }
+        }
+        space.refresh();
+
+        let focused_surface = windows
+            .iter()
+            .rev()
+            .find(|managed| {
+                managed.visible
+                    && managed
+                        .owner_shell_pid
+                        .and_then(|pid| reports.get(&pid))
+                        .and_then(|report| report.zellij_pane.as_ref())
+                        .is_none_or(|pane| pane.focused)
+            })
+            .map(|managed| managed.surface.clone());
+        if self.app_focus != focused_surface {
+            self.set_app_focus(focused_surface);
+        }
+    }
+
+    /// Reads the process ID attached to a Wayland surface's client connection.
+    fn surface_client_pid(&self, surface: &WlSurface) -> Option<u32> {
+        let client = self.display_handle.get_client(surface.id()).ok()?;
+        Some(client.get_credentials(&self.display_handle).ok()?.pid as u32)
     }
 
     /// Redraws the terminal's current VT screen into its pixel buffer.
@@ -353,6 +512,24 @@ impl State {
     fn set_app_focus(&mut self, surface: Option<WlSurface>) {
         let keyboard = self.seat.get_keyboard().expect("keyboard was created");
         keyboard.set_focus(self, surface.clone(), SERIAL_COUNTER.next_serial());
+        for managed in &self.windows {
+            let active = surface.as_ref() == Some(&managed.surface);
+            if managed.window.set_activated(active)
+                && managed.configured_size.is_some()
+                && let Some(toplevel) = managed.window.toplevel()
+            {
+                toplevel.send_pending_configure();
+            }
+        }
+        if let Some(surface) = &surface
+            && let Some(window) = self
+                .windows
+                .iter()
+                .find(|managed| &managed.surface == surface && managed.visible)
+                .map(|managed| managed.window.clone())
+        {
+            self.space.raise_element(&window, true);
+        }
         self.app_focus = surface;
     }
 }
@@ -387,7 +564,20 @@ impl CompositorHandler for State {
                 window.on_commit();
             }
         }
-        super::xdg_shell::handle_commit(&self.space, surface);
+        let target_size = self
+            .windows
+            .iter()
+            .find(|managed| &managed.surface == surface)
+            .map(|managed| managed.target_size);
+        if let Some(size) = target_size
+            && super::xdg_shell::handle_commit(&self.space, surface, size)
+            && let Some(managed) = self
+                .windows
+                .iter_mut()
+                .find(|managed| &managed.surface == surface)
+        {
+            managed.configured_size = Some(size);
+        }
         self.space.refresh();
         self.request_redraw();
     }
@@ -475,8 +665,18 @@ impl XdgShellHandler for State {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let window = Window::new_wayland_window(surface.clone());
-        self.space.map_element(window, (0, 0), true);
-        self.set_app_focus(Some(surface.wl_surface().clone()));
+        let wl_surface = surface.wl_surface().clone();
+        let client_pid = self.surface_client_pid(surface.wl_surface());
+        self.windows.push(ManagedWindow {
+            surface: wl_surface,
+            window,
+            client_pid,
+            owner_shell_pid: None,
+            target_size: Size::from((1, 1)),
+            configured_size: None,
+            visible: true,
+        });
+        self.refresh_window_placements();
         self.space.refresh();
         self.request_redraw();
     }
@@ -505,17 +705,13 @@ impl XdgShellHandler for State {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface();
-        let window = self
-            .space
-            .elements()
-            .find(|window| {
-                window
-                    .toplevel()
-                    .is_some_and(|toplevel| toplevel.wl_surface() == wl_surface)
-            })
-            .cloned();
-        if let Some(window) = window {
-            self.space.unmap_elem(&window);
+        if let Some(index) = self
+            .windows
+            .iter()
+            .position(|managed| &managed.surface == wl_surface)
+        {
+            let managed = self.windows.remove(index);
+            self.space.unmap_elem(&managed.window);
         }
         if self
             .app_focus
@@ -524,6 +720,7 @@ impl XdgShellHandler for State {
         {
             self.set_app_focus(None);
         }
+        self.refresh_window_placements();
         self.space.refresh();
         self.request_redraw();
     }

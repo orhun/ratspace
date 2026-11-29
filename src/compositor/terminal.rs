@@ -45,6 +45,11 @@ impl TerminalRenderer {
         self.renderer.cell_size()
     }
 
+    /// Returns one terminal cell's pixel dimensions.
+    pub(super) fn cell_pixel_size(&self) -> (usize, usize) {
+        self.renderer.cell_pixel_size()
+    }
+
     /// Resizes the Smithay pixel buffer and resets the retained cell state.
     pub(super) fn resize(&mut self, width: i32, height: i32) {
         self.renderer.resize(width, height);

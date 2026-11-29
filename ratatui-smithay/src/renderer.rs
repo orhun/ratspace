@@ -65,6 +65,11 @@ impl RatatuiSmithay {
         self.font.cell_size(self.width, self.height)
     }
 
+    /// Returns one terminal cell's pixel dimensions.
+    pub fn cell_pixel_size(&self) -> (usize, usize) {
+        (self.font.cell_width(), self.font.cell_height())
+    }
+
     /// Resizes the pixel buffer and resets cell history for a full repaint.
     pub fn resize(&mut self, width: i32, height: i32) {
         self.width = width.max(1);

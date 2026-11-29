@@ -26,3 +26,15 @@ I'm building this live!
 ## Terminal Renderer
 
 The `ratatui-smithay` workspace crate rasterizes Ratatui cells into a damage-tracked Smithay buffer. It uses Parley for shaping and Swash glyph rasterization, then caches glyph masks and repaints changed cells.
+
+## Bash and Zellij Integration
+
+Add this to `~/.bashrc` to report the shell's PTY size and, inside Zellij, its pane bounds, visibility, and focus:
+
+```bash
+if [[ -n ${RATSPACE_BIN:-} ]] || command -v ratspace >/dev/null 2>&1; then
+  eval "$("${RATSPACE_BIN:-ratspace}" init bash)"
+fi
+```
+
+Run `ratspace reports` inside Ratspace to inspect the reports received by the compositor. Wayland windows launched from a reported shell are sized and positioned over that pane's content area. Windows belonging to panes in inactive tabs are hidden, and keyboard focus follows Zellij's focused pane.
