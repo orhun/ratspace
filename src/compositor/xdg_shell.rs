@@ -5,8 +5,12 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
-/// Sends the initial XDG configure when an application surface commits.
-pub(super) fn handle_commit(space: &Space<Window>, surface: &WlSurface) {
+/// Sends the initial XDG configure with the window's assigned pane size.
+pub(super) fn handle_commit(
+    space: &Space<Window>,
+    surface: &WlSurface,
+    pane_size: Option<Size<i32, Logical>>,
+) {
     let Some(window) = space.elements().find(|window| {
         window
             .toplevel()
@@ -15,7 +19,38 @@ pub(super) fn handle_commit(space: &Space<Window>, surface: &WlSurface) {
         return;
     };
 
-    let initial_configure_sent = with_states(surface, |states| {
+    if !initial_configure_sent(surface) {
+        let toplevel = window
+            .toplevel()
+            .expect("mapped Wayland window has an XDG toplevel");
+        let size = pane_size.or_else(|| {
+            space
+                .outputs()
+                .next()
+                .and_then(|output| space.output_geometry(output))
+                .map(|geometry| geometry.size)
+        });
+        toplevel.with_pending_state(|state| state.size = size);
+        toplevel.send_configure();
+    }
+}
+
+/// Requests a new size for a mapped window after its pane geometry changes.
+pub(super) fn resize_toplevel(window: &Window, size: Size<i32, Logical>) {
+    let Some(toplevel) = window.toplevel() else {
+        return;
+    };
+    if !initial_configure_sent(toplevel.wl_surface()) {
+        return;
+    }
+
+    toplevel.with_pending_state(|state| state.size = Some(size));
+    toplevel.send_pending_configure();
+}
+
+/// Reports whether the client has received its first XDG configure.
+fn initial_configure_sent(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
         states
             .data_map
             .get::<XdgToplevelSurfaceData>()
@@ -23,28 +58,5 @@ pub(super) fn handle_commit(space: &Space<Window>, surface: &WlSurface) {
             .lock()
             .expect("XDG toplevel surface state lock")
             .initial_configure_sent
-    });
-    if !initial_configure_sent {
-        let toplevel = window
-            .toplevel()
-            .expect("mapped Wayland window has an XDG toplevel");
-        let size = space
-            .outputs()
-            .next()
-            .and_then(|output| space.output_geometry(output))
-            .map(|geometry| geometry.size);
-        toplevel.with_pending_state(|state| state.size = size);
-        toplevel.send_configure();
-    }
-}
-
-/// Configures mapped toplevels to match the output's logical dimensions.
-pub(super) fn resize_toplevels(space: &Space<Window>, size: Size<i32, Logical>) {
-    for window in space.elements() {
-        let Some(toplevel) = window.toplevel() else {
-            continue;
-        };
-        toplevel.with_pending_state(|state| state.size = Some(size));
-        toplevel.send_pending_configure();
-    }
+    })
 }

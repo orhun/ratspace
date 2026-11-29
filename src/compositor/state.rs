@@ -15,7 +15,7 @@ use smithay::{
             protocol::{wl_buffer, wl_output::WlOutput, wl_surface::WlSurface},
         },
     },
-    utils::SERIAL_COUNTER,
+    utils::{Logical, SERIAL_COUNTER, Size},
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
@@ -36,7 +36,7 @@ use smithay::{
 };
 
 use crate::{
-    multiplexer::{Multiplexer, Pane},
+    multiplexer::{Multiplexer, Pane, PaneId},
     terminal::{input, pty::OutputPoll},
 };
 
@@ -72,6 +72,8 @@ pub(super) struct State {
     xdg_shell_state: XdgShellState,
     /// Surface space containing application windows above the terminal.
     pub(super) space: Space<Window>,
+    /// Associates each application window with the pane active when it opened.
+    window_panes: Vec<(WlSurface, PaneId)>,
     /// Current application keyboard focus, or none while typing into the shell.
     app_focus: Option<WlSurface>,
     /// Callback that requests a frame from the host window.
@@ -146,6 +148,7 @@ impl State {
             seat,
             xdg_shell_state,
             space: Space::default(),
+            window_panes: Vec::new(),
             app_focus: None,
             redraw_requester: None,
             multiplexer: None,
@@ -185,11 +188,6 @@ impl State {
         if let Some(renderer) = &mut self.terminal_renderer {
             renderer.resize(self.output_size.0, self.output_size.1);
             self.resize_terminal()?;
-        }
-        if let Some(output) = &self.output
-            && let Some(geometry) = self.space.output_geometry(output)
-        {
-            super::xdg_shell::resize_toplevels(&self.space, geometry.size);
         }
         self.space.refresh();
         Ok(())
@@ -322,10 +320,64 @@ impl State {
                 pane.resize(area.width, area.height)?;
             }
         }
+        self.update_window_placements();
         if self.multiplexer.is_some() && self.terminal_renderer.is_some() {
             self.redraw_terminal()?;
         }
         Ok(())
+    }
+
+    /// Converts a pane's terminal-cell area into Wayland logical coordinates.
+    fn pane_bounds(&self, pane_id: PaneId) -> Option<((i32, i32), Size<i32, Logical>)> {
+        let multiplexer = self.multiplexer.as_ref()?;
+        let output = self.output.as_ref()?;
+        let output_size = self.space.output_geometry(output)?.size;
+        let (cols, rows) = self.terminal_size();
+        if cols == 0 || rows == 0 || output_size.w <= 0 || output_size.h <= 0 {
+            return None;
+        }
+        let pane_area = multiplexer
+            .arrange(Rect::new(0, 0, cols, rows))
+            .into_iter()
+            .find_map(|(id, area)| (id == pane_id).then_some(area))?;
+        let project = |start_cell: u16, length: u16, cells: u16, extent: i32| {
+            let start_pixel = (i64::from(start_cell) * i64::from(extent) / i64::from(cells)) as i32;
+            let end_cell = u32::from(start_cell) + u32::from(length);
+            let end_pixel = (i64::from(end_cell) * i64::from(extent) / i64::from(cells)) as i32;
+            (start_pixel, end_pixel - start_pixel)
+        };
+        let (x, width) = project(pane_area.x, pane_area.width, cols, output_size.w);
+        let (y, height) = project(pane_area.y, pane_area.height, rows, output_size.h);
+        Some(((x, y), (width, height).into()))
+    }
+
+    /// Finds the pane assigned to a Wayland surface.
+    fn window_pane_id(&self, surface: &WlSurface) -> Option<PaneId> {
+        self.window_panes
+            .iter()
+            .find_map(|(window, pane_id)| (window == surface).then_some(*pane_id))
+    }
+
+    /// Moves and resizes each application window to its assigned pane.
+    fn update_window_placements(&mut self) {
+        let windows: Vec<_> = self.space.elements().cloned().collect();
+        for window in windows {
+            let Some(surface) = window
+                .toplevel()
+                .map(|toplevel| toplevel.wl_surface().clone())
+            else {
+                continue;
+            };
+            let Some(pane_id) = self.window_pane_id(&surface) else {
+                continue;
+            };
+            let Some((location, size)) = self.pane_bounds(pane_id) else {
+                continue;
+            };
+            self.space.map_element(window.clone(), location, false);
+            super::xdg_shell::resize_toplevel(&window, size);
+        }
+        self.space.refresh();
     }
 
     /// Splits the active pane into equal-width left and right shell panes.
@@ -499,7 +551,10 @@ impl CompositorHandler for State {
                 window.on_commit();
             }
         }
-        super::xdg_shell::handle_commit(&self.space, surface);
+        let pane_size = self
+            .window_pane_id(surface)
+            .and_then(|pane_id| self.pane_bounds(pane_id).map(|(_, size)| size));
+        super::xdg_shell::handle_commit(&self.space, surface, pane_size);
         self.space.refresh();
         self.request_redraw();
     }
@@ -586,9 +641,17 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let wl_surface = surface.wl_surface().clone();
+        let pane_id = self.multiplexer.as_ref().map(Multiplexer::active_pane_id);
+        let location = pane_id
+            .and_then(|pane_id| self.pane_bounds(pane_id).map(|(location, _)| location))
+            .unwrap_or((0, 0));
         let window = Window::new_wayland_window(surface.clone());
-        self.space.map_element(window, (0, 0), true);
-        self.set_app_focus(Some(surface.wl_surface().clone()));
+        self.space.map_element(window, location, true);
+        if let Some(pane_id) = pane_id {
+            self.window_panes.push((wl_surface.clone(), pane_id));
+        }
+        self.set_app_focus(Some(wl_surface));
         self.space.refresh();
         self.request_redraw();
     }
@@ -617,6 +680,8 @@ impl XdgShellHandler for State {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface();
+        self.window_panes
+            .retain(|(window_surface, _)| window_surface != wl_surface);
         let window = self
             .space
             .elements()
