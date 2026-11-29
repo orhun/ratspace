@@ -1,6 +1,7 @@
 use std::{ffi::OsString, rc::Rc, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, anyhow};
+use ratatui::layout::Rect;
 use smithay::{
     delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
     delegate_xdg_shell,
@@ -35,7 +36,7 @@ use smithay::{
 };
 
 use crate::{
-    multiplexer::Pane,
+    multiplexer::Multiplexer,
     terminal::{input, pty::OutputPoll},
 };
 
@@ -75,8 +76,8 @@ pub(super) struct State {
     app_focus: Option<WlSurface>,
     /// Callback that requests a frame from the host window.
     redraw_requester: Option<Rc<dyn Fn()>>,
-    /// Shell pane receiving PTY output and keyboard input.
-    pub(super) pane: Option<Pane>,
+    /// Multiplexer receiving PTY output and keyboard input.
+    pub(super) multiplexer: Option<Multiplexer>,
     /// Pixel renderer for the shell's terminal cells.
     pub(super) terminal_renderer: Option<TerminalRenderer>,
     /// Whether the shell PTY closed and caused the event loop to stop.
@@ -147,7 +148,7 @@ impl State {
             space: Space::default(),
             app_focus: None,
             redraw_requester: None,
-            pane: None,
+            multiplexer: None,
             terminal_renderer: None,
             shell_closed: false,
             failure: None,
@@ -217,13 +218,14 @@ impl State {
     pub(super) fn poll_shell(&mut self) -> Result<()> {
         let mut changed = false;
         loop {
-            let Some(pane) = self.pane.as_ref() else {
+            let Some(pane) = self.multiplexer.as_ref().and_then(Multiplexer::active_pane) else {
                 break;
             };
             match pane.poll_output() {
                 OutputPoll::Data(bytes) => {
-                    self.pane
+                    self.multiplexer
                         .as_mut()
+                        .and_then(Multiplexer::active_pane_mut)
                         .context("pane not initialized")?
                         .process_output(&bytes)?;
                     changed = true;
@@ -249,7 +251,11 @@ impl State {
 
     /// Redraws the terminal's current VT screen into its pixel buffer.
     pub(super) fn redraw_terminal(&mut self) -> Result<()> {
-        let pane = self.pane.as_ref().context("pane not initialized")?;
+        let pane = self
+            .multiplexer
+            .as_ref()
+            .and_then(Multiplexer::active_pane)
+            .context("pane not initialized")?;
         self.terminal_renderer
             .as_mut()
             .context("terminal renderer not initialized")?
@@ -259,10 +265,20 @@ impl State {
     /// Resizes the VT screen and the shell PTY to match the output.
     pub(super) fn resize_terminal(&mut self) -> Result<()> {
         let (cols, rows) = self.terminal_size();
-        if let Some(pane) = &mut self.pane {
-            pane.resize(cols, rows)?;
+        let pane_areas = self
+            .multiplexer
+            .as_ref()
+            .map(|multiplexer| multiplexer.arrange(Rect::new(0, 0, cols, rows)))
+            .unwrap_or_default();
+        if let Some(area) = pane_areas.first()
+            && let Some(pane) = self
+                .multiplexer
+                .as_mut()
+                .and_then(Multiplexer::active_pane_mut)
+        {
+            pane.resize(area.width, area.height)?;
         }
-        if self.pane.is_some() && self.terminal_renderer.is_some() {
+        if self.multiplexer.is_some() && self.terminal_renderer.is_some() {
             self.redraw_terminal()?;
         }
         Ok(())
@@ -316,13 +332,15 @@ impl State {
                         }
                         let event = crossterm::event::KeyEvent::new(key, key_modifiers);
                         let encoded = state
-                            .pane
+                            .multiplexer
                             .as_ref()
+                            .and_then(Multiplexer::active_pane)
                             .and_then(|pane| input::encode_key(event, pane.terminal()));
                         let write_error = if let Some(bytes) = encoded {
                             state
-                                .pane
+                                .multiplexer
                                 .as_mut()
+                                .and_then(Multiplexer::active_pane_mut)
                                 .and_then(|pane| pane.write_to_shell(&bytes).err())
                         } else {
                             None

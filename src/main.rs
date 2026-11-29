@@ -4,7 +4,7 @@ mod multiplexer;
 mod terminal;
 
 use compositor::Compositor;
-use multiplexer::Pane;
+use multiplexer::{Multiplexer, Pane};
 
 fn main() -> anyhow::Result<()> {
     println!("🐀🌌");
@@ -17,7 +17,7 @@ fn main() -> anyhow::Result<()> {
     let (cols, rows) = compositor.terminal_size();
     let pane = Pane::new(cols, rows, compositor.wayland_display())?;
 
-    compositor.run(pane)
+    compositor.run(Multiplexer::new(pane))
 }
 
 fn create_tty_compositor() -> anyhow::Result<Compositor> {

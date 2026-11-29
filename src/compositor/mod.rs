@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use smithay::reexports::calloop::{EventLoop, timer::Timer};
 
-use crate::multiplexer::Pane;
+use crate::multiplexer::Multiplexer;
 
 use self::{state::State, terminal::TerminalRenderer, winit::WinitOutput};
 
@@ -89,8 +89,8 @@ impl Compositor {
     }
 
     /// Starts the shell and runs the compositor until either one exits.
-    pub fn run(mut self, pane: Pane) -> Result<()> {
-        self.state.pane = Some(pane);
+    pub(crate) fn run(mut self, multiplexer: Multiplexer) -> Result<()> {
+        self.state.multiplexer = Some(multiplexer);
         self.state.resize_terminal()?;
         self.state.request_redraw();
 
@@ -102,7 +102,8 @@ impl Compositor {
             return Err(error);
         }
         if self.state.shell_closed
-            && let Some(pane) = &mut self.state.pane
+            && let Some(multiplexer) = &mut self.state.multiplexer
+            && let Some(pane) = multiplexer.active_pane_mut()
         {
             pane.wait()?;
         }
