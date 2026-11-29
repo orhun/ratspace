@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use anyhow::{Context, Result, anyhow};
 use smithay::{
@@ -51,20 +54,30 @@ impl WinitOutput {
         let render_output = output.clone();
         let backend = Rc::new(RefCell::new(backend));
         let redraw_backend = Rc::clone(&backend);
+        let pending_redraw = Rc::new(Cell::new(false));
+        let deferred_redraw = Rc::clone(&pending_redraw);
         state.set_redraw_requester(Rc::new(move || {
-            redraw_backend.borrow().window().request_redraw();
+            if let Ok(backend) = redraw_backend.try_borrow() {
+                backend.window().request_redraw();
+            } else {
+                deferred_redraw.set(true);
+            }
         }));
 
         event_loop
             .handle()
             .insert_source(winit_events, move |event, _, state| {
+                let mut backend = backend.borrow_mut();
                 Self::handle_event(
                     event,
                     state,
-                    &mut backend.borrow_mut(),
+                    &mut backend,
                     &mut damage_tracker,
                     &render_output,
                 );
+                if pending_redraw.replace(false) {
+                    backend.window().request_redraw();
+                }
             })
             .map_err(|error| anyhow!("register Winit event source: {error:?}"))?;
 

@@ -88,7 +88,7 @@ impl Compositor {
         &self.state.socket_name
     }
 
-    /// Starts the shell and runs the compositor until either one exits.
+    /// Runs the compositor until all shells exit or a compositor error occurs.
     pub(crate) fn run(mut self, multiplexer: Multiplexer) -> Result<()> {
         self.state.multiplexer = Some(multiplexer);
         self.state.resize_terminal()?;
@@ -103,9 +103,8 @@ impl Compositor {
         }
         if self.state.shell_closed
             && let Some(multiplexer) = &mut self.state.multiplexer
-            && let Some(pane) = multiplexer.active_pane_mut()
         {
-            pane.wait()?;
+            multiplexer.wait()?;
         }
         Ok(())
     }

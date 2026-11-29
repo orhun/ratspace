@@ -1,10 +1,10 @@
 use anyhow::Result;
-use fux_vt::{Mark, Mode, Screen};
+use fux_vt::{Mode, Screen};
 use ratatui::{buffer::Buffer as RatatuiBuffer, layout::Rect};
 use ratatui_smithay::RatatuiSmithay;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 
-use crate::{config, terminal::buffer::Buffer};
+use crate::{config, multiplexer::PaneId, terminal::buffer::Buffer};
 
 use super::palette::Palette;
 
@@ -13,8 +13,6 @@ pub(super) struct TerminalRenderer {
     renderer: RatatuiSmithay,
     cells: RatatuiBuffer,
     palette: Palette,
-    screen_mark: Option<Mark>,
-    reverse_video: Option<bool>,
 }
 
 impl TerminalRenderer {
@@ -35,8 +33,6 @@ impl TerminalRenderer {
             renderer,
             cells,
             palette,
-            screen_mark: None,
-            reverse_video: None,
         })
     }
 
@@ -49,40 +45,30 @@ impl TerminalRenderer {
     pub(super) fn resize(&mut self, width: i32, height: i32) {
         self.renderer.resize(width, height);
         self.cells = RatatuiBuffer::empty(Self::area(&self.renderer));
-        self.screen_mark = None;
-        self.reverse_video = None;
     }
 
-    /// Renders changed VT rows into the retained Smithay buffer.
-    pub(super) fn draw(&mut self, screen: &Screen) -> Result<()> {
-        let (cols, rows) = self.cell_size();
-        let area = Rect::new(0, 0, cols, rows);
-        let previous_mark = self.screen_mark;
-        let reverse_video = screen.mode(Mode::ReverseVideo);
-        let full_refresh = previous_mark
-            .is_none_or(|mark| screen.full_refresh_since(mark) || screen.scrolled_since(mark) > 0)
-            || self.reverse_video != Some(reverse_video);
-        let window = screen.window();
-        let changed_rows: Vec<_> = (0..rows)
-            .filter(|row| {
-                full_refresh
-                    || previous_mark.is_some_and(|mark| {
-                        window.row(*row).is_some_and(|row| row.changed_since(mark))
-                    })
-            })
-            .collect();
-
-        if !changed_rows.is_empty() {
-            Buffer::new(screen, area).render_rows(&changed_rows, &mut self.cells);
-            self.palette.resolve_rows(&mut self.cells, &changed_rows);
+    /// Combines pane screens into one output buffer and repaints changed cells.
+    pub(super) fn draw_panes(
+        &mut self,
+        panes: &[(PaneId, &Screen, Rect)],
+        active_pane: Option<PaneId>,
+    ) -> Result<()> {
+        let area = Self::area(&self.renderer);
+        self.cells = RatatuiBuffer::empty(area);
+        for (_, screen, pane_area) in panes {
+            let rows: Vec<_> = (0..pane_area.height).collect();
+            Buffer::new(screen, *pane_area).render_rows(&rows, &mut self.cells);
         }
-        self.renderer.draw(
-            &self.cells,
-            &changed_rows,
-            Self::visible_cursor(screen, cols, rows),
-        )?;
-        self.screen_mark = Some(screen.mark());
-        self.reverse_video = Some(reverse_video);
+
+        let changed_rows: Vec<_> = (0..area.height).collect();
+        self.palette.resolve_rows(&mut self.cells, &changed_rows);
+        let cursor = active_pane.and_then(|active| {
+            panes
+                .iter()
+                .find(|(id, _, _)| *id == active)
+                .and_then(|(_, screen, pane_area)| Self::visible_cursor(screen, *pane_area))
+        });
+        self.renderer.draw(&self.cells, &changed_rows, cursor)?;
         Ok(())
     }
 
@@ -97,9 +83,10 @@ impl TerminalRenderer {
         Rect::new(0, 0, cols, rows)
     }
 
-    /// Returns the visible cursor in Ratatui x/y order.
-    fn visible_cursor(screen: &Screen, cols: u16, rows: u16) -> Option<(u16, u16)> {
+    /// Returns the pane cursor in output-wide Ratatui x/y coordinates.
+    fn visible_cursor(screen: &Screen, area: Rect) -> Option<(u16, u16)> {
         let (row, col) = screen.cursor_position();
-        (screen.mode(Mode::ShowCursor) && row < rows && col < cols).then_some((col, row))
+        (screen.mode(Mode::ShowCursor) && row < area.height && col < area.width)
+            .then_some((area.x.saturating_add(col), area.y.saturating_add(row)))
     }
 }

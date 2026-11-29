@@ -36,13 +36,13 @@ use smithay::{
 };
 
 use crate::{
-    multiplexer::Multiplexer,
+    multiplexer::{Multiplexer, Pane},
     terminal::{input, pty::OutputPoll},
 };
 
 use super::{input as compositor_input, terminal::TerminalRenderer};
 
-/// Holds Wayland protocol state and the shell terminal shown on the output.
+/// Holds Wayland protocol state and the terminal panes shown on the output.
 pub(super) struct State {
     /// Socket name passed to the shell for Wayland client connections.
     pub(super) socket_name: OsString,
@@ -80,7 +80,7 @@ pub(super) struct State {
     pub(super) multiplexer: Option<Multiplexer>,
     /// Pixel renderer for the shell's terminal cells.
     pub(super) terminal_renderer: Option<TerminalRenderer>,
-    /// Whether the shell PTY closed and caused the event loop to stop.
+    /// Whether every shell PTY closed and caused the event loop to stop.
     pub(super) shell_closed: bool,
     /// First compositor or shell error raised by an event callback.
     pub(super) failure: Option<anyhow::Error>,
@@ -217,28 +217,50 @@ impl State {
     /// Drains available shell output, parses it, and redraws changed cells.
     pub(super) fn poll_shell(&mut self) -> Result<()> {
         let mut changed = false;
-        loop {
-            let Some(pane) = self.multiplexer.as_ref().and_then(Multiplexer::active_pane) else {
-                break;
-            };
-            match pane.poll_output() {
-                OutputPoll::Data(bytes) => {
-                    self.multiplexer
+        let pane_ids: Vec<_> = self
+            .multiplexer
+            .as_ref()
+            .map(Multiplexer::pane_ids)
+            .into_iter()
+            .flatten()
+            .collect();
+        for pane_id in pane_ids {
+            loop {
+                let output = {
+                    let Some(pane) = self
+                        .multiplexer
                         .as_mut()
-                        .and_then(Multiplexer::active_pane_mut)
-                        .context("pane not initialized")?
-                        .process_output(&bytes)?;
-                    changed = true;
-                }
-                OutputPoll::Empty => break,
-                OutputPoll::Closed => {
-                    if changed {
-                        self.redraw_terminal()?;
-                        self.request_redraw();
+                        .and_then(|multiplexer| multiplexer.pane_mut(pane_id))
+                    else {
+                        break;
+                    };
+                    if !pane.is_open() {
+                        break;
                     }
-                    self.shell_closed = true;
-                    self.loop_signal.stop();
-                    return Ok(());
+                    pane.poll_output()
+                };
+                match output {
+                    OutputPoll::Data(bytes) => {
+                        self.multiplexer
+                            .as_mut()
+                            .and_then(|multiplexer| multiplexer.pane_mut(pane_id))
+                            .context("pane disappeared")?
+                            .process_output(&bytes)?;
+                        changed = true;
+                    }
+                    OutputPoll::Empty => break,
+                    OutputPoll::Closed => {
+                        self.multiplexer
+                            .as_mut()
+                            .and_then(|multiplexer| multiplexer.pane_mut(pane_id))
+                            .context("pane disappeared")?
+                            .wait()?;
+                        if let Some(multiplexer) = &mut self.multiplexer {
+                            multiplexer.focus_next_open_pane();
+                        }
+                        changed = true;
+                        break;
+                    }
                 }
             }
         }
@@ -246,23 +268,44 @@ impl State {
             self.redraw_terminal()?;
             self.request_redraw();
         }
+        if self
+            .multiplexer
+            .as_ref()
+            .is_some_and(Multiplexer::all_panes_closed)
+        {
+            self.shell_closed = true;
+            self.loop_signal.stop();
+        }
         Ok(())
     }
 
-    /// Redraws the terminal's current VT screen into its pixel buffer.
+    /// Composes all pane screens into the output-sized terminal pixel buffer.
     pub(super) fn redraw_terminal(&mut self) -> Result<()> {
-        let pane = self
-            .multiplexer
-            .as_ref()
-            .and_then(Multiplexer::active_pane)
-            .context("pane not initialized")?;
+        let Some(multiplexer) = &self.multiplexer else {
+            return Ok(());
+        };
+        let (cols, rows) = self.terminal_size();
+        let area = Rect::new(0, 0, cols, rows);
+        let panes: Vec<_> = multiplexer
+            .arrange(area)
+            .into_iter()
+            .filter_map(|(id, pane_area)| {
+                multiplexer
+                    .pane(id)
+                    .map(|pane| (id, pane.terminal().screen(), pane_area))
+            })
+            .collect();
+        let active_pane = self
+            .app_focus
+            .is_none()
+            .then_some(multiplexer.active_pane_id());
         self.terminal_renderer
             .as_mut()
             .context("terminal renderer not initialized")?
-            .draw(pane.terminal().screen())
+            .draw_panes(&panes, active_pane)
     }
 
-    /// Resizes the VT screen and the shell PTY to match the output.
+    /// Resizes every pane's VT screen and PTY to match its assigned area.
     pub(super) fn resize_terminal(&mut self) -> Result<()> {
         let (cols, rows) = self.terminal_size();
         let pane_areas = self
@@ -270,16 +313,60 @@ impl State {
             .as_ref()
             .map(|multiplexer| multiplexer.arrange(Rect::new(0, 0, cols, rows)))
             .unwrap_or_default();
-        if let Some(area) = pane_areas.first()
-            && let Some(pane) = self
+        for (pane_id, area) in pane_areas {
+            if let Some(pane) = self
                 .multiplexer
                 .as_mut()
-                .and_then(Multiplexer::active_pane_mut)
-        {
-            pane.resize(area.width, area.height)?;
+                .and_then(|multiplexer| multiplexer.pane_mut(pane_id))
+            {
+                pane.resize(area.width, area.height)?;
+            }
         }
         if self.multiplexer.is_some() && self.terminal_renderer.is_some() {
             self.redraw_terminal()?;
+        }
+        Ok(())
+    }
+
+    /// Splits the active pane into equal-width left and right shell panes.
+    pub(super) fn split_active_pane(&mut self) -> Result<()> {
+        let (cols, rows) = self.terminal_size();
+        let area = Rect::new(0, 0, cols, rows);
+        let Some(multiplexer) = &self.multiplexer else {
+            return Ok(());
+        };
+        let active_id = multiplexer.active_pane_id();
+        let Some((_, active_area)) = multiplexer
+            .arrange(area)
+            .into_iter()
+            .find(|(pane_id, _)| *pane_id == active_id)
+        else {
+            return Ok(());
+        };
+        if active_area.width < 2 || active_area.height == 0 {
+            return Ok(());
+        }
+
+        let new_pane_width = active_area.width - active_area.width / 2;
+        let pane = Pane::new(new_pane_width, active_area.height, &self.socket_name)?;
+        self.multiplexer
+            .as_mut()
+            .and_then(|multiplexer| multiplexer.split_active(pane))
+            .context("split active pane")?;
+        self.resize_terminal()?;
+        self.request_redraw();
+        Ok(())
+    }
+
+    /// Focuses the next live shell pane and redraws its cursor.
+    pub(super) fn focus_next_pane(&mut self) -> Result<()> {
+        let changed = self
+            .multiplexer
+            .as_mut()
+            .is_some_and(Multiplexer::focus_next_pane);
+        if changed {
+            self.redraw_terminal()?;
+            self.request_redraw();
         }
         Ok(())
     }
@@ -297,6 +384,7 @@ impl State {
         &mut self,
         event: smithay::backend::input::InputEvent<I>,
     ) {
+        use crossterm::event::KeyCode;
         use smithay::backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent};
         use smithay::input::keyboard::FilterResult;
 
@@ -331,10 +419,28 @@ impl State {
                             key_modifiers |= crossterm::event::KeyModifiers::ALT;
                         }
                         let event = crossterm::event::KeyEvent::new(key, key_modifiers);
+                        if event.modifiers.is_empty() {
+                            match event.code {
+                                KeyCode::F(2) => {
+                                    if let Err(error) = state.split_active_pane() {
+                                        state.stop_with_error(error.context("split terminal pane"));
+                                    }
+                                    return FilterResult::Intercept(());
+                                }
+                                KeyCode::F(3) => {
+                                    if let Err(error) = state.focus_next_pane() {
+                                        state.stop_with_error(error.context("focus terminal pane"));
+                                    }
+                                    return FilterResult::Intercept(());
+                                }
+                                _ => {}
+                            }
+                        }
                         let encoded = state
                             .multiplexer
                             .as_ref()
                             .and_then(Multiplexer::active_pane)
+                            .filter(|pane| pane.is_open())
                             .and_then(|pane| input::encode_key(event, pane.terminal()));
                         let write_error = if let Some(bytes) = encoded {
                             state
