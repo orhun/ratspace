@@ -34,9 +34,9 @@ use smithay::{
     },
 };
 
-use crate::terminal::{
-    Terminal, input,
-    pty::{OutputPoll, PtySession},
+use crate::{
+    multiplexer::Pane,
+    terminal::{input, pty::OutputPoll},
 };
 
 use super::{input as compositor_input, terminal::TerminalRenderer};
@@ -75,12 +75,10 @@ pub(super) struct State {
     app_focus: Option<WlSurface>,
     /// Callback that requests a frame from the host window.
     redraw_requester: Option<Rc<dyn Fn()>>,
-    /// VT model receiving shell output and keyboard input.
-    pub(super) terminal: Option<Terminal>,
+    /// Shell pane receiving PTY output and keyboard input.
+    pub(super) pane: Option<Pane>,
     /// Pixel renderer for the shell's terminal cells.
     pub(super) terminal_renderer: Option<TerminalRenderer>,
-    /// Shell process and its pseudoterminal.
-    pub(super) pty: Option<PtySession>,
     /// Whether the shell PTY closed and caused the event loop to stop.
     pub(super) shell_closed: bool,
     /// First compositor or shell error raised by an event callback.
@@ -149,9 +147,8 @@ impl State {
             space: Space::default(),
             app_focus: None,
             redraw_requester: None,
-            terminal: None,
+            pane: None,
             terminal_renderer: None,
-            pty: None,
             shell_closed: false,
             failure: None,
         })
@@ -220,20 +217,15 @@ impl State {
     pub(super) fn poll_shell(&mut self) -> Result<()> {
         let mut changed = false;
         loop {
-            let Some(pty) = self.pty.as_ref() else { break };
-            match pty.poll_output() {
+            let Some(pane) = self.pane.as_ref() else {
+                break;
+            };
+            match pane.poll_output() {
                 OutputPoll::Data(bytes) => {
-                    let replies = self
-                        .terminal
+                    self.pane
                         .as_mut()
-                        .context("terminal not initialized")?
+                        .context("pane not initialized")?
                         .process_output(&bytes)?;
-                    if !replies.is_empty() {
-                        self.pty
-                            .as_mut()
-                            .context("shell PTY not initialized")?
-                            .write(&replies)?;
-                    }
                     changed = true;
                 }
                 OutputPoll::Empty => break,
@@ -257,28 +249,20 @@ impl State {
 
     /// Redraws the terminal's current VT screen into its pixel buffer.
     pub(super) fn redraw_terminal(&mut self) -> Result<()> {
-        let terminal = self.terminal.as_ref().context("terminal not initialized")?;
+        let pane = self.pane.as_ref().context("pane not initialized")?;
         self.terminal_renderer
             .as_mut()
             .context("terminal renderer not initialized")?
-            .draw(terminal.screen())
+            .draw(pane.terminal().screen())
     }
 
     /// Resizes the VT screen and the shell PTY to match the output.
     pub(super) fn resize_terminal(&mut self) -> Result<()> {
         let (cols, rows) = self.terminal_size();
-        if let Some(terminal) = &mut self.terminal {
-            if let Some(report) = terminal.resize(cols, rows)? {
-                self.pty
-                    .as_mut()
-                    .context("shell PTY not initialized")?
-                    .write(&report)?;
-            }
+        if let Some(pane) = &mut self.pane {
+            pane.resize(cols, rows)?;
         }
-        if let Some(pty) = &self.pty {
-            pty.resize(cols, rows)?;
-        }
-        if self.terminal.is_some() && self.terminal_renderer.is_some() {
+        if self.pane.is_some() && self.terminal_renderer.is_some() {
             self.redraw_terminal()?;
         }
         Ok(())
@@ -331,11 +315,15 @@ impl State {
                             key_modifiers |= crossterm::event::KeyModifiers::ALT;
                         }
                         let event = crossterm::event::KeyEvent::new(key, key_modifiers);
-                        let write_error = if let (Some(terminal), Some(pty)) =
-                            (&state.terminal, &mut state.pty)
-                            && let Some(bytes) = input::encode_key(event, terminal)
-                        {
-                            pty.write(&bytes).err()
+                        let encoded = state
+                            .pane
+                            .as_ref()
+                            .and_then(|pane| input::encode_key(event, pane.terminal()));
+                        let write_error = if let Some(bytes) = encoded {
+                            state
+                                .pane
+                                .as_mut()
+                                .and_then(|pane| pane.write_to_shell(&bytes).err())
                         } else {
                             None
                         };

@@ -1,9 +1,10 @@
 mod compositor;
 mod config;
+mod multiplexer;
 mod terminal;
 
 use compositor::Compositor;
-use terminal::{Terminal, pty::PtySession};
+use multiplexer::Pane;
 
 fn main() -> anyhow::Result<()> {
     println!("🐀🌌");
@@ -14,10 +15,9 @@ fn main() -> anyhow::Result<()> {
         None => Compositor::new()?,
     };
     let (cols, rows) = compositor.terminal_size();
-    let screen = Terminal::new(cols, rows)?;
-    let shell = PtySession::new(cols, rows, compositor.wayland_display())?;
+    let pane = Pane::new(cols, rows, compositor.wayland_display())?;
 
-    compositor.run(screen, shell)
+    compositor.run(pane)
 }
 
 fn create_tty_compositor() -> anyhow::Result<Compositor> {

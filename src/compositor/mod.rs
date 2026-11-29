@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use smithay::reexports::calloop::{EventLoop, timer::Timer};
 
-use crate::terminal::{Terminal, pty::PtySession};
+use crate::multiplexer::Pane;
 
 use self::{state::State, terminal::TerminalRenderer, winit::WinitOutput};
 
@@ -89,9 +89,8 @@ impl Compositor {
     }
 
     /// Starts the shell and runs the compositor until either one exits.
-    pub fn run(mut self, terminal: Terminal, pty: PtySession) -> Result<()> {
-        self.state.terminal = Some(terminal);
-        self.state.pty = Some(pty);
+    pub fn run(mut self, pane: Pane) -> Result<()> {
+        self.state.pane = Some(pane);
         self.state.resize_terminal()?;
         self.state.request_redraw();
 
@@ -103,9 +102,9 @@ impl Compositor {
             return Err(error);
         }
         if self.state.shell_closed
-            && let Some(pty) = &mut self.state.pty
+            && let Some(pane) = &mut self.state.pane
         {
-            pty.wait()?;
+            pane.wait()?;
         }
         Ok(())
     }
