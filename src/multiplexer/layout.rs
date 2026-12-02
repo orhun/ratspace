@@ -4,7 +4,7 @@ use super::PaneId;
 
 /// Stores the recursive left-to-right arrangement of panes.
 pub(crate) struct PaneLayout {
-    root: Node,
+    root: Option<Node>,
 }
 
 /// A leaf identifies a pane and each branch splits its area into two parts.
@@ -27,19 +27,33 @@ impl PaneLayout {
     /// Creates a layout containing one pane.
     pub(crate) fn new(pane: PaneId) -> Self {
         Self {
-            root: Node::Pane(pane),
+            root: Some(Node::Pane(pane)),
         }
     }
 
     /// Splits the selected pane and places the new pane to its right.
     pub(crate) fn split(&mut self, pane: PaneId, new_pane: PaneId) -> bool {
-        Self::split_node(&mut self.root, pane, new_pane)
+        self.root
+            .as_mut()
+            .is_some_and(|root| Self::split_node(root, pane, new_pane))
+    }
+
+    /// Removes a pane and collapses any split that no longer has two children.
+    pub(crate) fn remove(&mut self, pane: PaneId) -> bool {
+        let Some(root) = self.root.take() else {
+            return false;
+        };
+        let (root, removed) = Self::remove_node(root, pane);
+        self.root = root;
+        removed
     }
 
     /// Returns each pane's rectangle within the available terminal area.
     pub(crate) fn arrange(&self, area: Rect) -> Vec<(PaneId, Rect)> {
         let mut panes = Vec::new();
-        Self::arrange_node(&self.root, area, &mut panes);
+        if let Some(root) = &self.root {
+            Self::arrange_node(root, area, &mut panes);
+        }
         panes
     }
 
@@ -58,6 +72,64 @@ impl PaneLayout {
             Node::Pane(_) => false,
             Node::Split { first, second, .. } => {
                 Self::split_node(first, pane, new_pane) || Self::split_node(second, pane, new_pane)
+            }
+        }
+    }
+
+    /// Removes a pane leaf and returns the simplified subtree.
+    fn remove_node(node: Node, pane: PaneId) -> (Option<Node>, bool) {
+        match node {
+            Node::Pane(id) if id == pane => (None, true),
+            Node::Pane(id) => (Some(Node::Pane(id)), false),
+            Node::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let (first, removed) = Self::remove_node(*first, pane);
+                if removed {
+                    return match first {
+                        Some(first) => (
+                            Some(Node::Split {
+                                axis,
+                                ratio,
+                                first: Box::new(first),
+                                second,
+                            }),
+                            true,
+                        ),
+                        None => (Some(*second), true),
+                    };
+                }
+
+                let first = first.expect("unmatched pane leaves the first subtree intact");
+                let (second, removed) = Self::remove_node(*second, pane);
+                if removed {
+                    return match second {
+                        Some(second) => (
+                            Some(Node::Split {
+                                axis,
+                                ratio,
+                                first: Box::new(first),
+                                second: Box::new(second),
+                            }),
+                            true,
+                        ),
+                        None => (Some(first), true),
+                    };
+                }
+
+                let second = second.expect("unmatched pane leaves the second subtree intact");
+                (
+                    Some(Node::Split {
+                        axis,
+                        ratio,
+                        first: Box::new(first),
+                        second: Box::new(second),
+                    }),
+                    false,
+                )
             }
         }
     }
@@ -143,5 +215,44 @@ mod tests {
                 (PaneId(2), Rect::new(60, 0, 20, 24)),
             ]
         );
+    }
+
+    #[test]
+    fn removing_either_pane_expands_the_other_to_fill_the_area() {
+        let area = Rect::new(0, 0, 80, 24);
+
+        for (removed, remaining) in [(PaneId(0), PaneId(1)), (PaneId(1), PaneId(0))] {
+            let mut layout = PaneLayout::new(PaneId(0));
+            assert!(layout.split(PaneId(0), PaneId(1)));
+
+            assert!(layout.remove(removed));
+            assert_eq!(layout.arrange(area), vec![(remaining, area)]);
+        }
+    }
+
+    #[test]
+    fn removing_nested_pane_collapses_only_its_split() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut layout = PaneLayout::new(PaneId(0));
+        assert!(layout.split(PaneId(0), PaneId(1)));
+        assert!(layout.split(PaneId(1), PaneId(2)));
+
+        assert!(layout.remove(PaneId(1)));
+        assert_eq!(
+            layout.arrange(area),
+            vec![
+                (PaneId(0), Rect::new(0, 0, 40, 24)),
+                (PaneId(2), Rect::new(40, 0, 40, 24)),
+            ]
+        );
+    }
+
+    #[test]
+    fn removing_the_last_pane_leaves_an_empty_layout() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut layout = PaneLayout::new(PaneId(0));
+
+        assert!(layout.remove(PaneId(0)));
+        assert!(layout.arrange(area).is_empty());
     }
 }

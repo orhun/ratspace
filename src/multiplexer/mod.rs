@@ -13,8 +13,8 @@ pub(crate) struct PaneId(usize);
 
 /// Owns panes and assigns each one a terminal-cell area.
 pub(crate) struct Multiplexer {
-    /// Shell processes and terminal state indexed by pane ID.
-    panes: Vec<Pane>,
+    /// Shell processes and terminal state indexed by stable pane ID.
+    panes: Vec<Option<Pane>>,
     /// Recursive pane geometry.
     layout: PaneLayout,
     /// Pane receiving keyboard input.
@@ -26,7 +26,7 @@ impl Multiplexer {
     pub(crate) fn new(pane: Pane) -> Self {
         let first_pane = PaneId(0);
         Self {
-            panes: vec![pane],
+            panes: vec![Some(pane)],
             layout: PaneLayout::new(first_pane),
             active_pane: first_pane,
         }
@@ -49,17 +49,20 @@ impl Multiplexer {
 
     /// Returns a pane by its stable identifier.
     pub(crate) fn pane(&self, id: PaneId) -> Option<&Pane> {
-        self.panes.get(id.0)
+        self.panes.get(id.0)?.as_ref()
     }
 
     /// Returns a pane mutably by its stable identifier.
     pub(crate) fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
-        self.panes.get_mut(id.0)
+        self.panes.get_mut(id.0)?.as_mut()
     }
 
     /// Returns every stable pane identifier in creation order.
     pub(crate) fn pane_ids(&self) -> impl Iterator<Item = PaneId> + '_ {
-        (0..self.panes.len()).map(PaneId)
+        self.panes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, pane)| pane.as_ref().map(|_| PaneId(index)))
     }
 
     /// Returns every pane identifier with its terminal-cell rectangle.
@@ -73,20 +76,32 @@ impl Multiplexer {
         if !self.layout.split(self.active_pane, new_id) {
             return None;
         }
-        self.panes.push(pane);
+        self.panes.push(Some(pane));
         self.active_pane = new_id;
         Some(new_id)
     }
 
+    /// Removes a closed pane from the layout and returns its shell state.
+    pub(crate) fn remove_closed_pane(&mut self, id: PaneId) -> Option<Pane> {
+        if self.pane(id).is_none_or(Pane::is_open) || !self.layout.remove(id) {
+            return None;
+        }
+        let pane = self.panes.get_mut(id.0)?.take()?;
+        if self.active_pane == id {
+            self.focus_next_pane();
+        }
+        Some(pane)
+    }
+
     /// Focuses the next live pane in creation order.
     pub(crate) fn focus_next_pane(&mut self) -> bool {
-        if self.panes.len() < 2 {
+        if self.panes.is_empty() {
             return false;
         }
         for offset in 1..=self.panes.len() {
             let index = (self.active_pane.0 + offset) % self.panes.len();
             let id = PaneId(index);
-            if self.panes[index].is_open() {
+            if self.pane(id).is_some_and(Pane::is_open) {
                 let changed = self.active_pane != id;
                 self.active_pane = id;
                 return changed;
@@ -95,24 +110,14 @@ impl Multiplexer {
         false
     }
 
-    /// Focuses another pane when the active shell exits.
-    pub(crate) fn focus_next_open_pane(&mut self) {
-        if self
-            .pane(self.active_pane)
-            .is_some_and(|pane| !pane.is_open())
-        {
-            self.focus_next_pane();
-        }
-    }
-
     /// Returns whether every pane's shell has exited.
     pub(crate) fn all_panes_closed(&self) -> bool {
-        self.panes.iter().all(|pane| !pane.is_open())
+        self.panes.iter().flatten().all(|pane| !pane.is_open())
     }
 
     /// Waits for every shell and joins its PTY reader thread.
     pub(crate) fn wait(&mut self) -> anyhow::Result<()> {
-        for pane in &mut self.panes {
+        for pane in self.panes.iter_mut().flatten() {
             pane.wait()?;
         }
         Ok(())

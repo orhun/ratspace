@@ -215,6 +215,7 @@ impl State {
     /// Drains available shell output, parses it, and redraws changed cells.
     pub(super) fn poll_shell(&mut self) -> Result<()> {
         let mut changed = false;
+        let mut layout_changed = false;
         let pane_ids: Vec<_> = self
             .multiplexer
             .as_ref()
@@ -248,14 +249,30 @@ impl State {
                     }
                     OutputPoll::Empty => break,
                     OutputPoll::Closed => {
-                        self.multiplexer
+                        let closed_pane_id = pane_id;
+                        let mut pane = self
+                            .multiplexer
                             .as_mut()
-                            .and_then(|multiplexer| multiplexer.pane_mut(pane_id))
-                            .context("pane disappeared")?
-                            .wait()?;
-                        if let Some(multiplexer) = &mut self.multiplexer {
-                            multiplexer.focus_next_open_pane();
+                            .and_then(|multiplexer| multiplexer.remove_closed_pane(closed_pane_id))
+                            .context("closed pane disappeared")?;
+                        pane.wait()?;
+                        let active_pane_id = self.multiplexer.as_ref().and_then(|multiplexer| {
+                            multiplexer
+                                .active_pane()
+                                .map(|_| multiplexer.active_pane_id())
+                        });
+                        if let Some(active_pane_id) = active_pane_id {
+                            for (_, assigned_pane_id) in &mut self.window_panes {
+                                if *assigned_pane_id == closed_pane_id {
+                                    *assigned_pane_id = active_pane_id;
+                                }
+                            }
+                        } else {
+                            self.window_panes.retain(|(_, assigned_pane_id)| {
+                                *assigned_pane_id != closed_pane_id
+                            });
                         }
+                        layout_changed = true;
                         changed = true;
                         break;
                     }
@@ -263,7 +280,11 @@ impl State {
             }
         }
         if changed {
-            self.redraw_terminal()?;
+            if layout_changed {
+                self.resize_terminal()?;
+            } else {
+                self.redraw_terminal()?;
+            }
             self.request_redraw();
         }
         if self
