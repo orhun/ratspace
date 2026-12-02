@@ -10,11 +10,6 @@ const CONFIG_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/config/ratspace.
 /// Embedded fallback configuration used when the editable file is missing.
 const DEFAULT_CONFIG: &str = include_str!("../config/ratspace.toml");
 
-/// Environment variable used to select the shell started by Ratspace.
-pub(crate) const RATSPACE_SHELL: &str = "RATSPACE_SHELL";
-/// Name of the shell environment variable passed to child programs.
-pub(crate) const SHELL: &str = "SHELL";
-
 /// Name of the Wayland display environment variable.
 pub(crate) const WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 

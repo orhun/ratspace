@@ -46,30 +46,16 @@ impl PtySession {
             .context("create shell PTY")?;
         let mut reader = pair.master.try_clone_reader().context("open PTY reader")?;
         let writer = pair.master.take_writer().context("open PTY writer")?;
-        let configured_shell = env::var_os(config::RATSPACE_SHELL);
-        let mut command = if let Some(shell) = configured_shell.as_deref() {
-            CommandBuilder::new(shell)
-        } else {
-            let default = CommandBuilder::new_default_prog();
-            let shell = default.get_shell();
-            anyhow::ensure!(
-                !Self::is_current_executable(Path::new(&shell)),
-                "the configured shell is Ratspace itself; set RATSPACE_SHELL to your real shell"
-            );
-            default
-        };
+        let mut command = CommandBuilder::new_default_prog();
+        let shell = command.get_shell();
+        anyhow::ensure!(
+            !Self::is_current_executable(Path::new(&shell)),
+            "the user's default shell points to Ratspace; choose a different default shell"
+        );
         for (name, value) in environment {
             command.env(name, value);
         }
         command.env(config::WAYLAND_DISPLAY, wayland_display);
-        if let Some(shell) = configured_shell.as_deref() {
-            command.env(config::SHELL, shell);
-            anyhow::ensure!(
-                !Self::is_current_executable(Path::new(shell)),
-                "{} points to Ratspace itself; set it to your real shell",
-                config::RATSPACE_SHELL
-            );
-        }
         let child = pair
             .slave
             .spawn_command(command)
