@@ -2,6 +2,8 @@
 
 What if your terminal managed more than just text? What if your whole desktop was just a terminal?
 
+![](cycle.png)
+
 I'm building this live!
 
 - https://www.youtube.com/@orhundev
