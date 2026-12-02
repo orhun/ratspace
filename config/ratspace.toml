@@ -10,14 +10,19 @@ keys = []
 
 [multiplexer.bindings]
 keys = [
-  { key = "enter", with = "Super", action = "NewPane" },
+  { key = "n", with = "Super", action = "NewPane" },
   { key = "h", with = "Super", action = "FocusPreviousPane" },
   { key = "l", with = "Super", action = "FocusNextPane" },
 
-  { key = "enter", with = "Alt", action = "NewPane" },
+  { key = "n", with = "Alt", action = "NewPane" },
   { key = "h", with = "Alt", action = "FocusPreviousPane" },
   { key = "l", with = "Alt", action = "FocusNextPane" },
 ]
+
+[compositor.style]
+border = "rounded" # none, plain, rounded, double, or thick
+active_border_color = "#5E81AC"
+inactive_border_color = "#1E222A"
 
 [theme]
 foreground = "#DCDCDC"

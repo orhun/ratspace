@@ -21,6 +21,9 @@ pub(crate) struct Config {
     /// Environment variables passed to shell processes.
     #[serde(default)]
     pub(crate) env: HashMap<String, String>,
+    /// Settings for the Wayland compositor and its output.
+    #[serde(default)]
+    pub(crate) compositor: CompositorConfig,
     /// Default and ANSI terminal colors.
     pub(crate) theme: ThemeConfig,
     /// Shell pane behavior and key bindings.
@@ -89,6 +92,53 @@ pub(crate) struct MultiplexerConfig {
     /// Key bindings for multiplexer actions.
     #[serde(default)]
     pub(crate) bindings: MultiplexerBindings,
+}
+
+/// Visual settings for compositor-rendered panes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct CompositorConfig {
+    /// Pane borders and focus colors.
+    pub(crate) style: PaneStyleConfig,
+}
+
+/// Configurable pane appearance.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub(crate) struct PaneStyleConfig {
+    /// Border drawn around each pane.
+    pub(crate) border: PaneBorder,
+    /// Border color for the active pane.
+    pub(crate) active_border_color: String,
+    /// Border color for inactive panes.
+    pub(crate) inactive_border_color: String,
+}
+
+impl Default for PaneStyleConfig {
+    fn default() -> Self {
+        Self {
+            border: PaneBorder::Rounded,
+            active_border_color: "#5E81AC".to_owned(),
+            inactive_border_color: "#1E222A".to_owned(),
+        }
+    }
+}
+
+/// Border styles supported by Ratatui's pane frame.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PaneBorder {
+    /// Draw no pane border.
+    None,
+    /// Draw plain box-drawing characters.
+    Plain,
+    /// Draw rounded box-drawing characters.
+    #[default]
+    Rounded,
+    /// Draw double box-drawing characters.
+    Double,
+    /// Draw thick box-drawing characters.
+    Thick,
 }
 
 /// Configured multiplexer key bindings.

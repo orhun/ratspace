@@ -1,6 +1,6 @@
 use anyhow::Result;
 use fux_vt::{Mode, Screen};
-use ratatui::{buffer::Buffer as RatatuiBuffer, layout::Rect};
+use ratatui::{buffer::Buffer as RatatuiBuffer, layout::Rect, widgets::Widget};
 use ratatui_smithay::RatatuiSmithay;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 
@@ -10,13 +10,14 @@ use crate::{
     terminal::buffer::Buffer,
 };
 
-use super::palette::Palette;
+use super::{palette::Palette, pane_style::PaneStyle};
 
 /// Adapts VT screen changes into the Ratatui and Smithay terminal renderer.
 pub(super) struct TerminalRenderer {
     renderer: RatatuiSmithay,
     cells: RatatuiBuffer,
     palette: Palette,
+    pane_style: PaneStyle,
 }
 
 impl TerminalRenderer {
@@ -26,6 +27,7 @@ impl TerminalRenderer {
         height: i32,
         font: &FontConfig,
         theme: &ThemeConfig,
+        pane_style: PaneStyle,
     ) -> Result<Self> {
         let palette = Palette::new(theme)?;
         let renderer = RatatuiSmithay::new(
@@ -42,6 +44,7 @@ impl TerminalRenderer {
             renderer,
             cells,
             palette,
+            pane_style,
         })
     }
 
@@ -60,22 +63,31 @@ impl TerminalRenderer {
     pub(super) fn draw_panes(
         &mut self,
         panes: &[(PaneId, &Screen, Rect)],
-        active_pane: Option<PaneId>,
+        active_pane: PaneId,
+        cursor_pane: Option<PaneId>,
     ) -> Result<()> {
         let area = Self::area(&self.renderer);
         self.cells = RatatuiBuffer::empty(area);
         for (_, screen, pane_area) in panes {
-            let rows: Vec<_> = (0..pane_area.height).collect();
-            Buffer::new(screen, *pane_area).render_rows(&rows, &mut self.cells);
+            let content_area = self.pane_style.inner_area(*pane_area);
+            let rows: Vec<_> = (0..content_area.height).collect();
+            Buffer::new(screen, content_area).render_rows(&rows, &mut self.cells);
         }
 
         let changed_rows: Vec<_> = (0..area.height).collect();
         self.palette.resolve_rows(&mut self.cells, &changed_rows);
-        let cursor = active_pane.and_then(|active| {
+        for (pane_id, _, pane_area) in panes {
+            self.pane_style
+                .frame(*pane_id == active_pane)
+                .render(*pane_area, &mut self.cells);
+        }
+        let cursor = cursor_pane.and_then(|active| {
             panes
                 .iter()
                 .find(|(id, _, _)| *id == active)
-                .and_then(|(_, screen, pane_area)| Self::visible_cursor(screen, *pane_area))
+                .and_then(|(_, screen, pane_area)| {
+                    Self::visible_cursor(screen, self.pane_style.inner_area(*pane_area))
+                })
         });
         self.renderer.draw(&self.cells, &changed_rows, cursor)?;
         Ok(())

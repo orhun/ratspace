@@ -1,5 +1,6 @@
 mod input;
 mod palette;
+mod pane_style;
 mod state;
 mod terminal;
 #[cfg(feature = "tty")]
@@ -70,6 +71,7 @@ impl Compositor {
             height,
             &config.font,
             &config.theme,
+            state.pane_style,
         )?);
         state.request_redraw();
 

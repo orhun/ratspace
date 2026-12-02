@@ -41,7 +41,7 @@ use crate::{
     terminal::{input, pty::OutputPoll},
 };
 
-use super::{input as compositor_input, terminal::TerminalRenderer};
+use super::{input as compositor_input, pane_style::PaneStyle, terminal::TerminalRenderer};
 
 /// Holds Wayland protocol state and the terminal panes shown on the output.
 pub(super) struct State {
@@ -81,6 +81,8 @@ pub(super) struct State {
     redraw_requester: Option<Rc<dyn Fn()>>,
     /// Validated keyboard bindings for shell pane actions.
     multiplexer_bindings: Vec<compositor_input::KeyBinding>,
+    /// Pane styling shared by terminal rendering and geometry calculations.
+    pub(super) pane_style: PaneStyle,
     /// Environment variables passed to every shell pane.
     environment: HashMap<String, String>,
     /// Multiplexer receiving PTY output and keyboard input.
@@ -104,6 +106,7 @@ impl State {
         let multiplexer_bindings =
             compositor_input::resolve_multiplexer_bindings(&config.multiplexer.bindings.keys)
                 .context("load multiplexer key bindings")?;
+        let pane_style = PaneStyle::new(&config.compositor.style)?;
         let display_handle = display.handle();
         let compositor_state = CompositorState::new::<Self>(&display_handle);
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
@@ -161,6 +164,7 @@ impl State {
             app_focus: None,
             redraw_requester: None,
             multiplexer_bindings,
+            pane_style,
             environment: config.env.clone(),
             multiplexer: None,
             terminal_renderer: None,
@@ -317,7 +321,7 @@ impl State {
         let (cols, rows) = self.terminal_size();
         let area = Rect::new(0, 0, cols, rows);
         let panes: Vec<_> = multiplexer
-            .arrange(area)
+            .arrange(area, self.pane_style.shares_borders())
             .into_iter()
             .filter_map(|(id, pane_area)| {
                 multiplexer
@@ -325,31 +329,35 @@ impl State {
                     .map(|pane| (id, pane.terminal().screen(), pane_area))
             })
             .collect();
-        let active_pane = self
-            .app_focus
-            .is_none()
-            .then_some(multiplexer.active_pane_id());
+        let active_pane = multiplexer.active_pane_id();
+        let cursor_pane = self.app_focus.is_none().then_some(active_pane);
         self.terminal_renderer
             .as_mut()
             .context("terminal renderer not initialized")?
-            .draw_panes(&panes, active_pane)
+            .draw_panes(&panes, active_pane, cursor_pane)
     }
 
-    /// Resizes every pane's VT screen and PTY to match its assigned area.
+    /// Resizes every pane's VT screen and PTY to match its styled content area.
     pub(super) fn resize_terminal(&mut self) -> Result<()> {
         let (cols, rows) = self.terminal_size();
         let pane_areas = self
             .multiplexer
             .as_ref()
-            .map(|multiplexer| multiplexer.arrange(Rect::new(0, 0, cols, rows)))
+            .map(|multiplexer| {
+                multiplexer.arrange(
+                    Rect::new(0, 0, cols, rows),
+                    self.pane_style.shares_borders(),
+                )
+            })
             .unwrap_or_default();
         for (pane_id, area) in pane_areas {
+            let content_area = self.pane_style.inner_area(area);
             if let Some(pane) = self
                 .multiplexer
                 .as_mut()
                 .and_then(|multiplexer| multiplexer.pane_mut(pane_id))
             {
-                pane.resize(area.width, area.height)?;
+                pane.resize(content_area.width, content_area.height)?;
             }
         }
         self.update_window_placements();
@@ -359,7 +367,7 @@ impl State {
         Ok(())
     }
 
-    /// Converts a pane's terminal-cell area into Wayland logical coordinates.
+    /// Converts a pane's content-cell area into Wayland logical coordinates.
     fn pane_bounds(&self, pane_id: PaneId) -> Option<((i32, i32), Size<i32, Logical>)> {
         let multiplexer = self.multiplexer.as_ref()?;
         let output = self.output.as_ref()?;
@@ -369,9 +377,12 @@ impl State {
             return None;
         }
         let pane_area = multiplexer
-            .arrange(Rect::new(0, 0, cols, rows))
+            .arrange(
+                Rect::new(0, 0, cols, rows),
+                self.pane_style.shares_borders(),
+            )
             .into_iter()
-            .find_map(|(id, area)| (id == pane_id).then_some(area))?;
+            .find_map(|(id, area)| (id == pane_id).then_some(self.pane_style.inner_area(area)))?;
         let project = |start_cell: u16, length: u16, cells: u16, extent: i32| {
             let start_pixel = (i64::from(start_cell) * i64::from(extent) / i64::from(cells)) as i32;
             let end_cell = u32::from(start_cell) + u32::from(length);
@@ -421,7 +432,7 @@ impl State {
         };
         let active_id = multiplexer.active_pane_id();
         let Some((_, active_area)) = multiplexer
-            .arrange(area)
+            .arrange(area, self.pane_style.shares_borders())
             .into_iter()
             .find(|(pane_id, _)| *pane_id == active_id)
         else {
@@ -436,10 +447,20 @@ impl State {
             return Ok(());
         }
 
-        let (_, new_pane_area) = axis.divide(active_area);
+        let share_border = self.pane_style.shares_borders();
+        let (existing_pane_area, new_pane_area) = axis.divide(active_area, share_border);
+        let existing_content_area = self.pane_style.inner_area(existing_pane_area);
+        let new_content_area = self.pane_style.inner_area(new_pane_area);
+        if existing_content_area.width == 0
+            || existing_content_area.height == 0
+            || new_content_area.width == 0
+            || new_content_area.height == 0
+        {
+            return Ok(());
+        }
         let pane = Pane::new(
-            new_pane_area.width,
-            new_pane_area.height,
+            new_content_area.width,
+            new_content_area.height,
             &self.socket_name,
             &self.environment,
         )?;
