@@ -37,7 +37,7 @@ use smithay::{
 
 use crate::{
     config::Config,
-    multiplexer::{Multiplexer, MultiplexerAction, Pane, PaneId},
+    multiplexer::{Multiplexer, MultiplexerAction, Pane, PaneId, SplitAxis},
     terminal::{input, pty::OutputPoll},
 };
 
@@ -412,7 +412,7 @@ impl State {
         self.space.refresh();
     }
 
-    /// Splits the active pane into equal-width left and right shell panes.
+    /// Splits the active pane along its longer pixel dimension.
     pub(super) fn split_active_pane(&mut self) -> Result<()> {
         let (cols, rows) = self.terminal_size();
         let area = Rect::new(0, 0, cols, rows);
@@ -427,20 +427,25 @@ impl State {
         else {
             return Ok(());
         };
-        if active_area.width < 2 || active_area.height == 0 {
+        let axis = SplitAxis::for_pane(active_area, self.output_size, (cols, rows));
+        let dimension = match axis {
+            SplitAxis::LeftRight => active_area.width,
+            SplitAxis::TopBottom => active_area.height,
+        };
+        if dimension < 2 {
             return Ok(());
         }
 
-        let new_pane_width = active_area.width - active_area.width / 2;
+        let (_, new_pane_area) = axis.divide(active_area);
         let pane = Pane::new(
-            new_pane_width,
-            active_area.height,
+            new_pane_area.width,
+            new_pane_area.height,
             &self.socket_name,
             &self.environment,
         )?;
         self.multiplexer
             .as_mut()
-            .and_then(|multiplexer| multiplexer.split_active(pane))
+            .and_then(|multiplexer| multiplexer.split_active(pane, axis))
             .context("split active pane")?;
         self.resize_terminal()?;
         self.request_redraw();

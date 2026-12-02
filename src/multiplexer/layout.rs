@@ -2,7 +2,66 @@ use ratatui::layout::Rect;
 
 use super::PaneId;
 
-/// Stores the recursive left-to-right arrangement of panes.
+/// Axis along which a pane is divided.
+#[derive(Clone, Copy)]
+pub(crate) enum SplitAxis {
+    /// Place panes beside each other.
+    LeftRight,
+    /// Place panes one above the other.
+    TopBottom,
+}
+
+impl SplitAxis {
+    /// Chooses a split axis from the pane's physical pixel aspect ratio.
+    pub(crate) fn for_pane(area: Rect, output_size: (i32, i32), grid_size: (u16, u16)) -> Self {
+        let is_tall = u128::from(area.height)
+            * u128::from(output_size.1.max(1) as u32)
+            * u128::from(grid_size.0.max(1))
+            > u128::from(area.width)
+                * u128::from(output_size.0.max(1) as u32)
+                * u128::from(grid_size.1.max(1));
+
+        if is_tall {
+            Self::TopBottom
+        } else {
+            Self::LeftRight
+        }
+    }
+
+    /// Divides a cell rectangle evenly and returns the first and new pane areas.
+    pub(crate) fn divide(self, area: Rect) -> (Rect, Rect) {
+        match self {
+            Self::LeftRight => {
+                let first_width = area.width / 2;
+                let second_width = area.width - first_width;
+                (
+                    Rect::new(area.x, area.y, first_width, area.height),
+                    Rect::new(
+                        area.x.saturating_add(first_width),
+                        area.y,
+                        second_width,
+                        area.height,
+                    ),
+                )
+            }
+            Self::TopBottom => {
+                let first_height = area.height / 2;
+                let second_height = area.height - first_height;
+                (
+                    Rect::new(area.x, area.y, area.width, first_height),
+                    Rect::new(
+                        area.x,
+                        area.y.saturating_add(first_height),
+                        area.width,
+                        second_height,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// Stores the recursive arrangement of panes.
 pub(crate) struct PaneLayout {
     root: Option<Node>,
 }
@@ -11,16 +70,10 @@ pub(crate) struct PaneLayout {
 enum Node {
     Pane(PaneId),
     Split {
-        axis: Axis,
-        ratio: u16,
+        axis: SplitAxis,
         first: Box<Node>,
         second: Box<Node>,
     },
-}
-
-/// Direction used to divide a pane's available cell area.
-enum Axis {
-    LeftRight,
 }
 
 impl PaneLayout {
@@ -31,11 +84,11 @@ impl PaneLayout {
         }
     }
 
-    /// Splits the selected pane and places the new pane to its right.
-    pub(crate) fn split(&mut self, pane: PaneId, new_pane: PaneId) -> bool {
+    /// Splits the selected pane along the requested axis.
+    pub(crate) fn split(&mut self, pane: PaneId, new_pane: PaneId, axis: SplitAxis) -> bool {
         self.root
             .as_mut()
-            .is_some_and(|root| Self::split_node(root, pane, new_pane))
+            .is_some_and(|root| Self::split_node(root, pane, new_pane, axis))
     }
 
     /// Removes a pane and collapses any split that no longer has two children.
@@ -58,12 +111,11 @@ impl PaneLayout {
     }
 
     /// Replaces the matching leaf with a pair of leaves.
-    fn split_node(node: &mut Node, pane: PaneId, new_pane: PaneId) -> bool {
+    fn split_node(node: &mut Node, pane: PaneId, new_pane: PaneId, axis: SplitAxis) -> bool {
         match node {
             Node::Pane(id) if *id == pane => {
                 *node = Node::Split {
-                    axis: Axis::LeftRight,
-                    ratio: 50,
+                    axis,
                     first: Box::new(Node::Pane(pane)),
                     second: Box::new(Node::Pane(new_pane)),
                 };
@@ -71,7 +123,8 @@ impl PaneLayout {
             }
             Node::Pane(_) => false,
             Node::Split { first, second, .. } => {
-                Self::split_node(first, pane, new_pane) || Self::split_node(second, pane, new_pane)
+                Self::split_node(first, pane, new_pane, axis)
+                    || Self::split_node(second, pane, new_pane, axis)
             }
         }
     }
@@ -83,7 +136,6 @@ impl PaneLayout {
             Node::Pane(id) => (Some(Node::Pane(id)), false),
             Node::Split {
                 axis,
-                ratio,
                 first,
                 second,
             } => {
@@ -93,7 +145,6 @@ impl PaneLayout {
                         Some(first) => (
                             Some(Node::Split {
                                 axis,
-                                ratio,
                                 first: Box::new(first),
                                 second,
                             }),
@@ -110,7 +161,6 @@ impl PaneLayout {
                         Some(second) => (
                             Some(Node::Split {
                                 axis,
-                                ratio,
                                 first: Box::new(first),
                                 second: Box::new(second),
                             }),
@@ -124,7 +174,6 @@ impl PaneLayout {
                 (
                     Some(Node::Split {
                         axis,
-                        ratio,
                         first: Box::new(first),
                         second: Box::new(second),
                     }),
@@ -140,32 +189,12 @@ impl PaneLayout {
             Node::Pane(id) => panes.push((*id, area)),
             Node::Split {
                 axis,
-                ratio,
                 first,
                 second,
             } => {
-                let (first_area, second_area) = Self::split_area(area, axis, *ratio);
+                let (first_area, second_area) = axis.divide(area);
                 Self::arrange_node(first, first_area, panes);
                 Self::arrange_node(second, second_area, panes);
-            }
-        }
-    }
-
-    /// Divides a cell rectangle at the requested percentage along one axis.
-    fn split_area(area: Rect, axis: &Axis, ratio: u16) -> (Rect, Rect) {
-        match axis {
-            Axis::LeftRight => {
-                let first_width = (u32::from(area.width) * u32::from(ratio) / 100) as u16;
-                let second_width = area.width - first_width;
-                (
-                    Rect::new(area.x, area.y, first_width, area.height),
-                    Rect::new(
-                        area.x.saturating_add(first_width),
-                        area.y,
-                        second_width,
-                        area.height,
-                    ),
-                )
             }
         }
     }
@@ -175,7 +204,7 @@ impl PaneLayout {
 mod tests {
     use ratatui::layout::Rect;
 
-    use super::{super::PaneId, PaneLayout};
+    use super::{super::PaneId, PaneLayout, SplitAxis};
 
     #[test]
     fn single_pane_uses_the_full_area() {
@@ -190,7 +219,7 @@ mod tests {
         let area = Rect::new(4, 2, 81, 24);
         let mut layout = PaneLayout::new(PaneId(0));
 
-        assert!(layout.split(PaneId(0), PaneId(1)));
+        assert!(layout.split(PaneId(0), PaneId(1), SplitAxis::LeftRight));
         assert_eq!(
             layout.arrange(area),
             vec![
@@ -205,8 +234,8 @@ mod tests {
         let area = Rect::new(0, 0, 80, 24);
         let mut layout = PaneLayout::new(PaneId(0));
 
-        assert!(layout.split(PaneId(0), PaneId(1)));
-        assert!(layout.split(PaneId(1), PaneId(2)));
+        assert!(layout.split(PaneId(0), PaneId(1), SplitAxis::LeftRight));
+        assert!(layout.split(PaneId(1), PaneId(2), SplitAxis::LeftRight));
         assert_eq!(
             layout.arrange(area),
             vec![
@@ -223,7 +252,7 @@ mod tests {
 
         for (removed, remaining) in [(PaneId(0), PaneId(1)), (PaneId(1), PaneId(0))] {
             let mut layout = PaneLayout::new(PaneId(0));
-            assert!(layout.split(PaneId(0), PaneId(1)));
+            assert!(layout.split(PaneId(0), PaneId(1), SplitAxis::LeftRight));
 
             assert!(layout.remove(removed));
             assert_eq!(layout.arrange(area), vec![(remaining, area)]);
@@ -234,8 +263,8 @@ mod tests {
     fn removing_nested_pane_collapses_only_its_split() {
         let area = Rect::new(0, 0, 80, 24);
         let mut layout = PaneLayout::new(PaneId(0));
-        assert!(layout.split(PaneId(0), PaneId(1)));
-        assert!(layout.split(PaneId(1), PaneId(2)));
+        assert!(layout.split(PaneId(0), PaneId(1), SplitAxis::LeftRight));
+        assert!(layout.split(PaneId(1), PaneId(2), SplitAxis::LeftRight));
 
         assert!(layout.remove(PaneId(1)));
         assert_eq!(

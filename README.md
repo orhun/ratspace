@@ -31,6 +31,6 @@ The `ratatui-smithay` workspace crate rasterizes Ratatui cells into a damage-tra
 
 Still cooking this part!
 
-- `F2` splits the active shell pane and places a new pane to its right.
-- `F3` switches keyboard focus to the next open pane.
+- `Alt+enter` creates a pane.
+- `Alt+h`/`Alt+l` focus on the next/previous pane.
 - Wayland windows open in the active pane and resize with that pane.

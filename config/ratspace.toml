@@ -10,11 +10,13 @@ keys = []
 
 [multiplexer.bindings]
 keys = [
-  { key = "n", with = "Alt", action = "NewPane" },
+  { key = "enter", with = "Super", action = "NewPane" },
+  { key = "h", with = "Super", action = "FocusPreviousPane" },
+  { key = "l", with = "Super", action = "FocusNextPane" },
+
+  { key = "enter", with = "Alt", action = "NewPane" },
   { key = "h", with = "Alt", action = "FocusPreviousPane" },
-  { key = "Left", with = "Alt", action = "FocusPreviousPane" },
   { key = "l", with = "Alt", action = "FocusNextPane" },
-  { key = "Right", with = "Alt", action = "FocusNextPane" },
 ]
 
 [theme]

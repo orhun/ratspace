@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use self::layout::PaneLayout;
 
+pub(crate) use layout::SplitAxis;
 pub(crate) use pane::Pane;
 
 /// Actions available to multiplexer key bindings.
@@ -87,10 +88,10 @@ impl Multiplexer {
         self.layout.arrange(area)
     }
 
-    /// Adds a pane to the right of the active pane and focuses it.
-    pub(crate) fn split_active(&mut self, pane: Pane) -> Option<PaneId> {
+    /// Adds a pane along the selected axis and focuses it.
+    pub(crate) fn split_active(&mut self, pane: Pane, axis: SplitAxis) -> Option<PaneId> {
         let new_id = PaneId(self.panes.len());
-        if !self.layout.split(self.active_pane, new_id) {
+        if !self.layout.split(self.active_pane, new_id, axis) {
             return None;
         }
         self.panes.push(Some(pane));
