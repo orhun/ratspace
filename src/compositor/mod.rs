@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use smithay::reexports::calloop::{EventLoop, timer::Timer};
 
-use crate::multiplexer::Multiplexer;
+use crate::{config::Config, multiplexer::Multiplexer};
 
 use self::{state::State, terminal::TerminalRenderer, winit::WinitOutput};
 
@@ -24,27 +24,34 @@ pub struct Compositor {
 
 impl Compositor {
     /// Creates the nested output and a Wayland socket for the shell.
-    pub fn new() -> Result<Self> {
-        let (mut event_loop, mut state) = Self::initialize()?;
+    pub(crate) fn new(config: &Config) -> Result<Self> {
+        let (mut event_loop, mut state) = Self::initialize(config)?;
         let output = WinitOutput::init(&mut event_loop, &mut state)?;
         let (width, height) = output.size();
-        Self::finish(event_loop, state, width, height, output.scale_factor())
+        Self::finish(
+            event_loop,
+            state,
+            width,
+            height,
+            output.scale_factor(),
+            config,
+        )
     }
 
     /// Creates a DRM output and Wayland socket for running directly on a TTY.
     #[cfg(feature = "tty")]
-    pub fn new_tty() -> Result<Self> {
-        let (mut event_loop, mut state) = Self::initialize()?;
+    pub(crate) fn new_tty(config: &Config) -> Result<Self> {
+        let (mut event_loop, mut state) = Self::initialize(config)?;
         let (width, height) = tty::TtyOutput::init(&mut event_loop, &mut state)?;
-        Self::finish(event_loop, state, width, height, 1.0)
+        Self::finish(event_loop, state, width, height, 1.0, config)
     }
 
     /// Creates the shared Wayland protocol state and compositor event loop.
-    fn initialize() -> Result<(EventLoop<'static, State>, State)> {
+    fn initialize(config: &Config) -> Result<(EventLoop<'static, State>, State)> {
         let mut event_loop = EventLoop::try_new().context("create compositor event loop")?;
         let display =
             smithay::reexports::wayland_server::Display::new().context("create Wayland display")?;
-        let state = State::new(&mut event_loop, display)?;
+        let state = State::new(&mut event_loop, display, config)?;
         Ok((event_loop, state))
     }
 
@@ -55,9 +62,15 @@ impl Compositor {
         width: i32,
         height: i32,
         scale_factor: f64,
+        config: &Config,
     ) -> Result<Self> {
         state.set_output_size(width, height, scale_factor)?;
-        state.terminal_renderer = Some(TerminalRenderer::new(width, height)?);
+        state.terminal_renderer = Some(TerminalRenderer::new(
+            width,
+            height,
+            &config.font,
+            &config.theme,
+        )?);
         state.request_redraw();
 
         event_loop

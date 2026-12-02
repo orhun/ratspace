@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::{collections::HashMap, ffi::OsStr};
 
 use anyhow::Result;
 
@@ -21,10 +21,15 @@ pub(crate) struct Pane {
 
 impl Pane {
     /// Starts a shell and creates its terminal state at the requested size.
-    pub(crate) fn new(cols: u16, rows: u16, wayland_display: &OsStr) -> Result<Self> {
+    pub(crate) fn new(
+        cols: u16,
+        rows: u16,
+        wayland_display: &OsStr,
+        environment: &HashMap<String, String>,
+    ) -> Result<Self> {
         Ok(Self {
             terminal: Terminal::new(cols, rows)?,
-            pty: PtySession::new(cols, rows, wayland_display)?,
+            pty: PtySession::new(cols, rows, wayland_display, environment)?,
             open: true,
             reaped: false,
         })

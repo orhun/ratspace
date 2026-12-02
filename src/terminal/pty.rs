@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     env,
     ffi::OsStr,
     io::{Read, Write},
@@ -33,7 +34,12 @@ pub enum OutputPoll {
 
 impl PtySession {
     /// Starts the selected shell at the requested terminal size.
-    pub fn new(cols: u16, rows: u16, wayland_display: &OsStr) -> Result<Self> {
+    pub fn new(
+        cols: u16,
+        rows: u16,
+        wayland_display: &OsStr,
+        environment: &HashMap<String, String>,
+    ) -> Result<Self> {
         let pty = native_pty_system();
         let pair = pty
             .openpty(Self::pty_size(cols, rows))
@@ -52,7 +58,9 @@ impl PtySession {
             );
             default
         };
-        command.env(config::TERM, config::TERM_VALUE);
+        for (name, value) in environment {
+            command.env(name, value);
+        }
         command.env(config::WAYLAND_DISPLAY, wayland_display);
         if let Some(shell) = configured_shell.as_deref() {
             command.env(config::SHELL, shell);

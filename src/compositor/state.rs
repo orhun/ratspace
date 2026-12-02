@@ -1,4 +1,4 @@
-use std::{ffi::OsString, rc::Rc, sync::Arc, time::Instant};
+use std::{collections::HashMap, ffi::OsString, rc::Rc, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, anyhow};
 use ratatui::layout::Rect;
@@ -36,7 +36,8 @@ use smithay::{
 };
 
 use crate::{
-    multiplexer::{Multiplexer, Pane, PaneId},
+    config::Config,
+    multiplexer::{Multiplexer, MultiplexerAction, Pane, PaneId},
     terminal::{input, pty::OutputPoll},
 };
 
@@ -78,6 +79,10 @@ pub(super) struct State {
     app_focus: Option<WlSurface>,
     /// Callback that requests a frame from the host window.
     redraw_requester: Option<Rc<dyn Fn()>>,
+    /// Validated keyboard bindings for shell pane actions.
+    multiplexer_bindings: Vec<compositor_input::KeyBinding>,
+    /// Environment variables passed to every shell pane.
+    environment: HashMap<String, String>,
     /// Multiplexer receiving PTY output and keyboard input.
     pub(super) multiplexer: Option<Multiplexer>,
     /// Pixel renderer for the shell's terminal cells.
@@ -94,7 +99,11 @@ impl State {
     pub(super) fn new(
         event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
+        config: &Config,
     ) -> Result<Self> {
+        let multiplexer_bindings =
+            compositor_input::resolve_multiplexer_bindings(&config.multiplexer.bindings.keys)
+                .context("load multiplexer key bindings")?;
         let display_handle = display.handle();
         let compositor_state = CompositorState::new::<Self>(&display_handle);
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
@@ -151,6 +160,8 @@ impl State {
             window_panes: Vec::new(),
             app_focus: None,
             redraw_requester: None,
+            multiplexer_bindings,
+            environment: config.env.clone(),
             multiplexer: None,
             terminal_renderer: None,
             shell_closed: false,
@@ -421,7 +432,12 @@ impl State {
         }
 
         let new_pane_width = active_area.width - active_area.width / 2;
-        let pane = Pane::new(new_pane_width, active_area.height, &self.socket_name)?;
+        let pane = Pane::new(
+            new_pane_width,
+            active_area.height,
+            &self.socket_name,
+            &self.environment,
+        )?;
         self.multiplexer
             .as_mut()
             .and_then(|multiplexer| multiplexer.split_active(pane))
@@ -444,6 +460,19 @@ impl State {
         Ok(())
     }
 
+    /// Focuses the previous shell pane and redraws its cursor.
+    pub(super) fn focus_previous_pane(&mut self) -> Result<()> {
+        let changed = self
+            .multiplexer
+            .as_mut()
+            .is_some_and(Multiplexer::focus_previous_pane);
+        if changed {
+            self.redraw_terminal()?;
+            self.request_redraw();
+        }
+        Ok(())
+    }
+
     /// Sends an error to the event loop and stops further processing.
     pub(super) fn stop_with_error(&mut self, error: anyhow::Error) {
         if self.failure.is_none() {
@@ -457,7 +486,6 @@ impl State {
         &mut self,
         event: smithay::backend::input::InputEvent<I>,
     ) {
-        use crossterm::event::KeyCode;
         use smithay::backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent};
         use smithay::input::keyboard::FilterResult;
 
@@ -491,22 +519,40 @@ impl State {
                         if modifiers.alt {
                             key_modifiers |= crossterm::event::KeyModifiers::ALT;
                         }
+                        if modifiers.logo {
+                            key_modifiers |= crossterm::event::KeyModifiers::SUPER;
+                        }
                         let event = crossterm::event::KeyEvent::new(key, key_modifiers);
-                        if event.modifiers.is_empty() {
-                            match event.code {
-                                KeyCode::F(2) => {
+                        if let Some(binding_sym) = sym.raw_latin_sym_or_raw_current_sym()
+                            && let Some(binding_key) = compositor_input::crossterm_key(binding_sym)
+                            && let Some(action) = state
+                                .multiplexer_bindings
+                                .iter()
+                                .find(|binding| {
+                                    binding.key == binding_key
+                                        && binding.modifiers == event.modifiers
+                                })
+                                .map(|binding| binding.action)
+                        {
+                            match action {
+                                MultiplexerAction::NewPane => {
                                     if let Err(error) = state.split_active_pane() {
                                         state.stop_with_error(error.context("split terminal pane"));
                                     }
                                     return FilterResult::Intercept(());
                                 }
-                                KeyCode::F(3) => {
+                                MultiplexerAction::FocusNextPane => {
                                     if let Err(error) = state.focus_next_pane() {
                                         state.stop_with_error(error.context("focus terminal pane"));
                                     }
                                     return FilterResult::Intercept(());
                                 }
-                                _ => {}
+                                MultiplexerAction::FocusPreviousPane => {
+                                    if let Err(error) = state.focus_previous_pane() {
+                                        state.stop_with_error(error.context("focus terminal pane"));
+                                    }
+                                    return FilterResult::Intercept(());
+                                }
                             }
                         }
                         let encoded = state

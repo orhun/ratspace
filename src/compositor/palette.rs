@@ -1,10 +1,10 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use ratatui::{
     buffer::Buffer,
     style::{Color, Modifier},
 };
 
-use crate::config;
+use crate::config::ThemeConfig;
 
 /// Holds the configured terminal colors used by the compositor.
 pub(super) struct Palette {
@@ -15,16 +15,27 @@ pub(super) struct Palette {
 
 impl Palette {
     /// Parses terminal color strings once when the renderer starts.
-    pub(super) fn new() -> Result<Self> {
-        let foreground = Self::parse(config::TERMINAL_DEFAULT_FG)?;
-        let background = Self::parse(config::TERMINAL_DEFAULT_BG)?;
-        let ansi: Vec<_> = config::TERMINAL_ANSI_PALETTE
-            .iter()
-            .map(|hex| Self::parse(hex))
-            .collect::<Result<_>>()?;
-        let ansi = ansi
-            .try_into()
-            .map_err(|_| anyhow!("terminal ANSI palette must have 16 colors"))?;
+    pub(super) fn new(config: &ThemeConfig) -> Result<Self> {
+        let foreground = Self::parse(&config.foreground)?;
+        let background = Self::parse(&config.background)?;
+        let ansi = [
+            Self::parse(&config.normal.black)?,
+            Self::parse(&config.normal.red)?,
+            Self::parse(&config.normal.green)?,
+            Self::parse(&config.normal.yellow)?,
+            Self::parse(&config.normal.blue)?,
+            Self::parse(&config.normal.magenta)?,
+            Self::parse(&config.normal.cyan)?,
+            Self::parse(&config.normal.white)?,
+            Self::parse(&config.bright.black)?,
+            Self::parse(&config.bright.red)?,
+            Self::parse(&config.bright.green)?,
+            Self::parse(&config.bright.yellow)?,
+            Self::parse(&config.bright.blue)?,
+            Self::parse(&config.bright.magenta)?,
+            Self::parse(&config.bright.cyan)?,
+            Self::parse(&config.bright.white)?,
+        ];
 
         Ok(Self {
             foreground,

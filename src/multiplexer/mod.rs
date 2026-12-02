@@ -1,11 +1,28 @@
+//! Manages shell panes, layout and keyboard navigation.
+//!
+//! Key bindings use key names such as `F2`, `Enter`, or `t`, with optional modifiers.
+
 mod layout;
 mod pane;
 
 use ratatui::layout::Rect;
+use serde::Deserialize;
 
 use self::layout::PaneLayout;
 
 pub(crate) use pane::Pane;
+
+/// Actions available to multiplexer key bindings.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) enum MultiplexerAction {
+    /// Open a new shell pane beside the active pane.
+    NewPane,
+    /// Focus the next open shell pane.
+    FocusNextPane,
+    /// Focus the previous open shell pane.
+    FocusPreviousPane,
+}
 
 /// Identifies a pane independently of its position in the layout tree.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -100,6 +117,23 @@ impl Multiplexer {
         }
         for offset in 1..=self.panes.len() {
             let index = (self.active_pane.0 + offset) % self.panes.len();
+            let id = PaneId(index);
+            if self.pane(id).is_some_and(Pane::is_open) {
+                let changed = self.active_pane != id;
+                self.active_pane = id;
+                return changed;
+            }
+        }
+        false
+    }
+
+    /// Focuses the previous live pane in creation order.
+    pub(crate) fn focus_previous_pane(&mut self) -> bool {
+        if self.panes.is_empty() {
+            return false;
+        }
+        for offset in 1..=self.panes.len() {
+            let index = (self.active_pane.0 + self.panes.len() - offset) % self.panes.len();
             let id = PaneId(index);
             if self.pane(id).is_some_and(Pane::is_open) {
                 let changed = self.active_pane != id;

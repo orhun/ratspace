@@ -4,7 +4,11 @@ use ratatui::{buffer::Buffer as RatatuiBuffer, layout::Rect};
 use ratatui_smithay::RatatuiSmithay;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 
-use crate::{config, multiplexer::PaneId, terminal::buffer::Buffer};
+use crate::{
+    config::{FontConfig, ThemeConfig},
+    multiplexer::PaneId,
+    terminal::buffer::Buffer,
+};
 
 use super::palette::Palette;
 
@@ -17,13 +21,18 @@ pub(super) struct TerminalRenderer {
 
 impl TerminalRenderer {
     /// Creates a font renderer and a cell buffer for one compositor output.
-    pub(super) fn new(width: i32, height: i32) -> Result<Self> {
-        let palette = Palette::new()?;
+    pub(super) fn new(
+        width: i32,
+        height: i32,
+        font: &FontConfig,
+        theme: &ThemeConfig,
+    ) -> Result<Self> {
+        let palette = Palette::new(theme)?;
         let renderer = RatatuiSmithay::new(
             width,
             height,
-            config::TERMINAL_FONT_SIZE,
-            config::TERMINAL_FONT_FAMILY,
+            font.size,
+            &font.family,
             palette.foreground_rgb(),
             palette.background_rgb(),
         )?;
