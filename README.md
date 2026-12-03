@@ -2,7 +2,7 @@
 
 What if your terminal managed more than just text? What if your whole desktop was just a terminal?
 
-![](cycle.png)
+![](assets/ratspace.png)
 
 I'm building this live!
 
@@ -16,12 +16,12 @@ I'm building this live!
 > └─ Wayland compositor → GUI windows in the active pane
 
 > TTY login
->    │
+> │
 > Ratspace session: compositor + pane layout  
->    ├─ each shell pane ──> PTY ──> VT screen ──> terminal renderer  
->    └─ Wayland window ───> positioned and sized to its pane  
+>  ├─ each shell pane ──> PTY ──> VT screen ──> terminal renderer  
+>  └─ Wayland window ───> positioned and sized to its pane
 
-![](design.png)
+![](assets/design.png)
 
 ## Terminal Renderer
 
@@ -30,7 +30,3 @@ The `ratatui-smithay` workspace crate rasterizes Ratatui cells into a damage-tra
 ## Multiplexer
 
 Still cooking this part!
-
-- `Alt+enter` creates a pane.
-- `Alt+h`/`Alt+l` focus on the next/previous pane.
-- Wayland windows open in the active pane and resize with that pane.
