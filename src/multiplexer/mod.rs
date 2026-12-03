@@ -106,7 +106,7 @@ impl Multiplexer {
         }
         let pane = self.panes.get_mut(id.0)?.take()?;
         if self.active_pane == id {
-            self.focus_next_pane();
+            self.focus_previous_pane();
         }
         Some(pane)
     }
