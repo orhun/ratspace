@@ -19,9 +19,9 @@ pub(crate) use pane::Pane;
 pub(crate) enum MultiplexerAction {
     /// Open a new shell pane beside the active pane.
     NewPane,
-    /// Focus the next open shell pane.
+    /// Focus the next pane and its app, when available.
     FocusNextPane,
-    /// Focus the previous open shell pane.
+    /// Focus the previous pane and its app, when available.
     FocusPreviousPane,
 }
 

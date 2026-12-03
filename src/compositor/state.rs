@@ -1,4 +1,10 @@
-use std::{collections::HashMap, ffi::OsString, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 use anyhow::{Context, Result, anyhow};
 use ratatui::layout::Rect;
@@ -77,6 +83,8 @@ pub(super) struct State {
     window_panes: Vec<(WlSurface, PaneId)>,
     /// Current application keyboard focus, or none while typing into the shell.
     app_focus: Option<WlSurface>,
+    /// Tracks consumed shortcut presses so their releases do not leak to a newly focused app.
+    suppressed_keys: HashSet<smithay::backend::input::Keycode>,
     /// Callback that requests a frame from the host window.
     redraw_requester: Option<Rc<dyn Fn()>>,
     /// Validated keyboard bindings for shell pane actions.
@@ -162,6 +170,7 @@ impl State {
             space: Space::default(),
             window_panes: Vec::new(),
             app_focus: None,
+            suppressed_keys: HashSet::new(),
             redraw_requester: None,
             multiplexer_bindings,
             pane_style,
@@ -468,35 +477,55 @@ impl State {
             .as_mut()
             .and_then(|multiplexer| multiplexer.split_active(pane, axis))
             .context("split active pane")?;
+        self.set_app_focus(None);
         self.resize_terminal()?;
         self.request_redraw();
         Ok(())
     }
 
-    /// Focuses the next live shell pane and redraws its cursor.
+    /// Focuses the next pane's app, or returns to its shell.
     pub(super) fn focus_next_pane(&mut self) -> Result<()> {
         let changed = self
             .multiplexer
             .as_mut()
             .is_some_and(Multiplexer::focus_next_pane);
-        if changed {
+        self.update_pane_focus(changed)
+    }
+
+    /// Focuses the previous pane's app, or returns to its shell.
+    pub(super) fn focus_previous_pane(&mut self) -> Result<()> {
+        let changed = self
+            .multiplexer
+            .as_mut()
+            .is_some_and(Multiplexer::focus_previous_pane);
+        self.update_pane_focus(changed)
+    }
+
+    /// Focuses the active pane's app or shell after pane navigation.
+    fn update_pane_focus(&mut self, pane_changed: bool) -> Result<()> {
+        let surface = if !pane_changed && self.app_focus.is_some() {
+            None
+        } else {
+            self.focused_window_in_active_pane()
+        };
+        let focus_changed = self.app_focus != surface;
+        if focus_changed {
+            self.set_app_focus(surface);
+        }
+        if pane_changed || focus_changed {
             self.redraw_terminal()?;
             self.request_redraw();
         }
         Ok(())
     }
 
-    /// Focuses the previous shell pane and redraws its cursor.
-    pub(super) fn focus_previous_pane(&mut self) -> Result<()> {
-        let changed = self
-            .multiplexer
-            .as_mut()
-            .is_some_and(Multiplexer::focus_previous_pane);
-        if changed {
-            self.redraw_terminal()?;
-            self.request_redraw();
-        }
-        Ok(())
+    /// Returns the most recently created app surface assigned to the active pane.
+    fn focused_window_in_active_pane(&self) -> Option<WlSurface> {
+        let active_pane = self.multiplexer.as_ref()?.active_pane_id();
+        self.window_panes
+            .iter()
+            .rev()
+            .find_map(|(surface, pane)| (*pane == active_pane).then(|| surface.clone()))
     }
 
     /// Sends an error to the event loop and stops further processing.
@@ -523,6 +552,8 @@ impl State {
         let key_code = event.key_code();
         let key_state = event.state();
         let keyboard = self.seat.get_keyboard().expect("keyboard was created");
+        // Defer focus changes until Smithay finishes dispatching the key event.
+        let mut binding_action = None;
         keyboard.input::<(), _>(
             self,
             key_code,
@@ -530,80 +561,94 @@ impl State {
             serial,
             time,
             |state, modifiers, sym| {
-                if state.app_focus.is_some() {
+                // Consume the release for any shortcut press intercepted earlier.
+                if key_state == KeyState::Released && state.suppressed_keys.remove(&key_code) {
+                    return FilterResult::Intercept(());
+                }
+                let key_event = compositor_input::crossterm_key(sym.modified_sym()).map(|key| {
+                    let mut key_modifiers = crossterm::event::KeyModifiers::empty();
+                    if modifiers.shift {
+                        key_modifiers |= crossterm::event::KeyModifiers::SHIFT;
+                    }
+                    if modifiers.ctrl {
+                        key_modifiers |= crossterm::event::KeyModifiers::CONTROL;
+                    }
+                    if modifiers.alt {
+                        key_modifiers |= crossterm::event::KeyModifiers::ALT;
+                    }
+                    if modifiers.logo {
+                        key_modifiers |= crossterm::event::KeyModifiers::SUPER;
+                    }
+                    crossterm::event::KeyEvent::new(key, key_modifiers)
+                });
+                let action = (key_state == KeyState::Pressed)
+                    .then(|| {
+                        let event = key_event.as_ref()?;
+                        let binding_sym = sym.raw_latin_sym_or_raw_current_sym()?;
+                        let binding_key = compositor_input::crossterm_key(binding_sym)?;
+                        state
+                            .multiplexer_bindings
+                            .iter()
+                            .find(|binding| {
+                                binding.key == binding_key && binding.modifiers == event.modifiers
+                            })
+                            .map(|binding| binding.action)
+                    })
+                    .flatten();
+
+                // Match compositor bindings before routing keys to the focused app or shell.
+                if state.app_focus.is_some() && action.is_none() {
                     return FilterResult::Forward;
                 }
                 if key_state == KeyState::Pressed {
-                    if let Some(key) = compositor_input::crossterm_key(sym.modified_sym()) {
-                        let mut key_modifiers = crossterm::event::KeyModifiers::empty();
-                        if modifiers.shift {
-                            key_modifiers |= crossterm::event::KeyModifiers::SHIFT;
-                        }
-                        if modifiers.ctrl {
-                            key_modifiers |= crossterm::event::KeyModifiers::CONTROL;
-                        }
-                        if modifiers.alt {
-                            key_modifiers |= crossterm::event::KeyModifiers::ALT;
-                        }
-                        if modifiers.logo {
-                            key_modifiers |= crossterm::event::KeyModifiers::SUPER;
-                        }
-                        let event = crossterm::event::KeyEvent::new(key, key_modifiers);
-                        if let Some(binding_sym) = sym.raw_latin_sym_or_raw_current_sym()
-                            && let Some(binding_key) = compositor_input::crossterm_key(binding_sym)
-                            && let Some(action) = state
-                                .multiplexer_bindings
-                                .iter()
-                                .find(|binding| {
-                                    binding.key == binding_key
-                                        && binding.modifiers == event.modifiers
-                                })
-                                .map(|binding| binding.action)
-                        {
-                            match action {
-                                MultiplexerAction::NewPane => {
-                                    if let Err(error) = state.split_active_pane() {
-                                        state.stop_with_error(error.context("split terminal pane"));
-                                    }
-                                    return FilterResult::Intercept(());
-                                }
-                                MultiplexerAction::FocusNextPane => {
-                                    if let Err(error) = state.focus_next_pane() {
-                                        state.stop_with_error(error.context("focus terminal pane"));
-                                    }
-                                    return FilterResult::Intercept(());
-                                }
-                                MultiplexerAction::FocusPreviousPane => {
-                                    if let Err(error) = state.focus_previous_pane() {
-                                        state.stop_with_error(error.context("focus terminal pane"));
-                                    }
-                                    return FilterResult::Intercept(());
-                                }
-                            }
-                        }
-                        let encoded = state
+                    if let Some(action) = action {
+                        state.suppressed_keys.insert(key_code);
+                        binding_action = Some(action);
+                        return FilterResult::Intercept(());
+                    }
+                    let encoded = key_event.and_then(|event| {
+                        state
                             .multiplexer
                             .as_ref()
                             .and_then(Multiplexer::active_pane)
                             .filter(|pane| pane.is_open())
-                            .and_then(|pane| input::encode_key(event, pane.terminal()));
-                        let write_error = if let Some(bytes) = encoded {
-                            state
-                                .multiplexer
-                                .as_mut()
-                                .and_then(Multiplexer::active_pane_mut)
-                                .and_then(|pane| pane.write_to_shell(&bytes).err())
-                        } else {
-                            None
-                        };
-                        if let Some(error) = write_error {
-                            state.stop_with_error(error.context("write keyboard input to shell"));
-                        }
+                            .and_then(|pane| input::encode_key(event, pane.terminal()))
+                    });
+                    let write_error = if let Some(bytes) = encoded {
+                        state
+                            .multiplexer
+                            .as_mut()
+                            .and_then(Multiplexer::active_pane_mut)
+                            .and_then(|pane| pane.write_to_shell(&bytes).err())
+                    } else {
+                        None
+                    };
+                    if let Some(error) = write_error {
+                        state.stop_with_error(error.context("write keyboard input to shell"));
                     }
                 }
                 FilterResult::Intercept(())
             },
         );
+
+        match binding_action {
+            Some(MultiplexerAction::NewPane) => {
+                if let Err(error) = self.split_active_pane() {
+                    self.stop_with_error(error.context("split terminal pane"));
+                }
+            }
+            Some(MultiplexerAction::FocusNextPane) => {
+                if let Err(error) = self.focus_next_pane() {
+                    self.stop_with_error(error.context("focus terminal pane"));
+                }
+            }
+            Some(MultiplexerAction::FocusPreviousPane) => {
+                if let Err(error) = self.focus_previous_pane() {
+                    self.stop_with_error(error.context("focus terminal pane"));
+                }
+            }
+            None => {}
+        }
     }
 
     /// Moves keyboard focus between a Wayland app and the shell.
