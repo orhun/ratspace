@@ -17,7 +17,7 @@ keys = [
 ]
 
 [compositor.style]
-border = "rounded" # none, plain, rounded, double, or thick
+border = "plain" # none, plain, rounded, double, or thick
 active_border_color = "#5E81AC"
 inactive_border_color = "#1E222A"
 

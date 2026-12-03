@@ -1,6 +1,7 @@
 mod compositor;
 mod config;
 mod multiplexer;
+mod output;
 mod terminal;
 
 use compositor::Compositor;

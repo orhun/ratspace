@@ -1,4 +1,4 @@
-use std::{cell::RefCell, os::fd::OwnedFd, path::Path, rc::Rc, time::Duration};
+use std::{cell::RefCell, os::fd::OwnedFd, path::Path, rc::Rc};
 
 use anyhow::{Context, Result, anyhow};
 use smithay::{
@@ -34,7 +34,7 @@ use smithay::{
     utils::{DeviceFd, Transform},
 };
 
-use super::state::State;
+use crate::compositor::state::State;
 
 smithay::backend::renderer::element::render_elements! {
     OutputElement<=GlesRenderer>;
@@ -56,7 +56,7 @@ const OUTPUT_NAME: &str = env!("CARGO_PKG_NAME");
 const COLOR_FORMATS: &[Fourcc] = &[Fourcc::Abgr8888, Fourcc::Argb8888];
 
 /// Initializes one physical DRM output for a direct TTY session.
-pub(super) struct TtyOutput;
+pub(crate) struct TtyOutput;
 
 /// Owns the DRM output state shared by rendering and session events.
 struct TtyBackend {
@@ -85,7 +85,7 @@ struct TtyBackend {
 /// Sets up libseat, the DRM output, input, and redraw event sources.
 impl TtyOutput {
     /// Creates the first connected output and returns its physical pixel dimensions.
-    pub(super) fn init(
+    pub(crate) fn init(
         event_loop: &mut EventLoop<'static, State>,
         state: &mut State,
     ) -> Result<(i32, i32)> {
@@ -267,7 +267,7 @@ impl TtyOutput {
                 model: "DRM output".into(),
             },
         );
-        output.create_global::<State>(&state.display_handle);
+        output.create_global::<State>(state.display_handle());
         output.set_preferred(display_mode);
         output.change_current_state(
             Some(display_mode),
@@ -305,7 +305,7 @@ impl TtyOutput {
                         backend.frame_pending = false;
                         backend.output.clone()
                     };
-                    Self::send_frame_callbacks(state, &output);
+                    state.send_frame_callbacks(&output);
                     Self::schedule_pending_redraw(&redraw_handle, &redraw_backend);
                 }
                 DrmEvent::Error(error) => {
@@ -397,20 +397,6 @@ impl TtyOutput {
             });
         }
     }
-
-    /// Sends frame callbacks after output presentation or when no repaint was needed.
-    fn send_frame_callbacks(state: &mut State, output: &Output) {
-        state.space.elements().for_each(|window| {
-            window.send_frame(
-                output,
-                state.start_time.elapsed(),
-                Some(Duration::ZERO),
-                |_, _| Some(output.clone()),
-            );
-        });
-        state.space.refresh();
-        let _ = state.display_handle.flush_clients();
-    }
 }
 
 /// Renders the terminal and native surfaces to the physical output.
@@ -430,14 +416,14 @@ impl TtyBackend {
 
         let mut elements = Vec::new();
         let space_elements =
-            space_render_elements(&mut self.renderer, [&state.space], &self.output, 1.0)
+            space_render_elements(&mut self.renderer, [state.space()], &self.output, 1.0)
                 .context("render Wayland surfaces for TTY output")?;
-        let terminal_element = if let Some(terminal) = state.terminal_renderer.as_mut() {
+        let terminal_element = if let Some(terminal_pixels) = state.terminal_pixels() {
             Some(OutputElement::Terminal(
                 MemoryRenderBufferRenderElement::from_buffer(
                     &mut self.renderer,
                     (0.0, 0.0),
-                    terminal.pixels(),
+                    terminal_pixels,
                     None,
                     None,
                     None,
@@ -468,7 +454,7 @@ impl TtyBackend {
             .map_err(|error| anyhow!("render DRM frame: {error:?}"))?;
         if frame.is_empty {
             drop(frame);
-            TtyOutput::send_frame_callbacks(state, &self.output);
+            state.send_frame_callbacks(&self.output);
             return Ok(());
         }
         if frame.needs_sync()

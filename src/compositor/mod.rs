@@ -1,12 +1,8 @@
 mod input;
 mod palette;
 mod pane_style;
-mod state;
-mod terminal;
-#[cfg(feature = "tty")]
-mod tty;
-mod winit;
-mod xdg_shell;
+mod renderer;
+pub(crate) mod state;
 
 use std::time::Duration;
 
@@ -15,7 +11,12 @@ use smithay::reexports::calloop::{EventLoop, timer::Timer};
 
 use crate::{config::Config, multiplexer::Multiplexer};
 
-use self::{state::State, terminal::TerminalRenderer, winit::WinitOutput};
+use crate::output::WinitOutput;
+
+#[cfg(feature = "tty")]
+use crate::output::TtyOutput;
+
+use self::{renderer::TerminalRenderer, state::State};
 
 /// Owns Ratspace's Wayland server, shell, and selected display backend.
 pub struct Compositor {
@@ -43,7 +44,7 @@ impl Compositor {
     #[cfg(feature = "tty")]
     pub(crate) fn new_tty(config: &Config) -> Result<Self> {
         let (mut event_loop, mut state) = Self::initialize(config)?;
-        let (width, height) = tty::TtyOutput::init(&mut event_loop, &mut state)?;
+        let (width, height) = TtyOutput::init(&mut event_loop, &mut state)?;
         Self::finish(event_loop, state, width, height, 1.0, config)
     }
 

@@ -24,7 +24,7 @@ use smithay::{
     wayland::dmabuf::{DmabufFeedbackBuilder, DmabufState},
 };
 
-use super::state::State;
+use crate::compositor::state::State;
 
 smithay::backend::renderer::element::render_elements! {
     OutputElement<=GlesRenderer>;
@@ -37,7 +37,7 @@ const OUTPUT_REFRESH: i32 = 60_000;
 const OUTPUT_CLEAR_COLOR: [f32; 4] = [0.04, 0.04, 0.04, 1.0];
 
 /// Owns the initial size of Ratspace's nested Winit output.
-pub(super) struct WinitOutput {
+pub(crate) struct WinitOutput {
     size: (i32, i32),
     scale_factor: f64,
 }
@@ -45,7 +45,7 @@ pub(super) struct WinitOutput {
 /// Creates the nested window, advertises its output, and renders its events.
 impl WinitOutput {
     /// Initializes a Winit window and registers it with the compositor event loop.
-    pub(super) fn init(
+    pub(crate) fn init(
         event_loop: &mut EventLoop<'static, State>,
         state: &mut State,
     ) -> Result<Self> {
@@ -66,9 +66,9 @@ impl WinitOutput {
         let mut dmabuf_state = DmabufState::new();
         if let Some(feedback) = default_feedback {
             dmabuf_state
-                .create_global_with_default_feedback::<State>(&state.display_handle, &feedback);
+                .create_global_with_default_feedback::<State>(state.display_handle(), &feedback);
         } else {
-            dmabuf_state.create_global::<State>(&state.display_handle, dmabuf_formats);
+            dmabuf_state.create_global::<State>(state.display_handle(), dmabuf_formats);
         }
         let output = Self::create_output(state, size, scale_factor);
         let mut damage_tracker = OutputDamageTracker::from_output(&output);
@@ -120,12 +120,12 @@ impl WinitOutput {
     }
 
     /// Returns the nested window's initial pixel dimensions.
-    pub(super) fn size(&self) -> (i32, i32) {
+    pub(crate) fn size(&self) -> (i32, i32) {
         self.size
     }
 
     /// Returns the nested window's display scale factor.
-    pub(super) fn scale_factor(&self) -> f64 {
+    pub(crate) fn scale_factor(&self) -> f64 {
         self.scale_factor
     }
 
@@ -144,7 +144,7 @@ impl WinitOutput {
                 model: "Winit".into(),
             },
         );
-        output.create_global::<State>(&state.display_handle);
+        output.create_global::<State>(state.display_handle());
         let mode = Mode {
             size,
             refresh: OUTPUT_REFRESH,
@@ -182,7 +182,7 @@ impl WinitOutput {
                     state.stop_with_error(error.context("render compositor output"));
                 }
             }
-            WinitEvent::CloseRequested => state.loop_signal.stop(),
+            WinitEvent::CloseRequested => state.stop(),
             WinitEvent::Focus(_) => {}
         }
     }
@@ -200,24 +200,22 @@ impl WinitOutput {
             let (renderer, mut framebuffer) = backend.bind().context("bind Winit framebuffer")?;
             let mut elements = Vec::new();
             // Smithay's output element list is front-to-back, so application surfaces come first.
-            let space_elements = space_render_elements(renderer, [&state.space], output, 1.0)
+            let space_elements = space_render_elements(renderer, [state.space()], output, 1.0)
                 .context("render Wayland application surfaces")?;
-            let terminal_element = if let Some(terminal) = state.terminal_renderer.as_mut() {
+            let terminal_element = if let Some(terminal_pixels) = state.terminal_pixels() {
                 let physical_size = output
                     .current_mode()
                     .context("output has no current mode")?
                     .size;
                 let logical_size = state
-                    .space
-                    .output_geometry(output)
-                    .context("output is not mapped in the desktop space")?
-                    .size;
+                    .output_geometry_size(output)
+                    .context("output is not mapped in the desktop space")?;
                 // Map the physical pixel buffer onto the output's logical bounds.
                 Some(OutputElement::Terminal(
                     MemoryRenderBufferRenderElement::from_buffer(
                         renderer,
                         (0.0, 0.0),
-                        terminal.pixels(),
+                        terminal_pixels,
                         None,
                         Some(Rectangle::from_size(
                             (f64::from(physical_size.w), f64::from(physical_size.h)).into(),
@@ -255,16 +253,7 @@ impl WinitOutput {
                 .context("submit Winit frame")?;
         }
 
-        state.space.elements().for_each(|window| {
-            window.send_frame(
-                output,
-                state.start_time.elapsed(),
-                Some(std::time::Duration::ZERO),
-                |_, _| Some(output.clone()),
-            );
-        });
-        state.space.refresh();
-        let _ = state.display_handle.flush_clients();
+        state.send_frame_callbacks(output);
         Ok(())
     }
 }
