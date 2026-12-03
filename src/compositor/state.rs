@@ -9,8 +9,9 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use ratatui::layout::Rect;
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
-    delegate_xdg_shell,
+    backend::allocator::dmabuf::Dmabuf,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
+    delegate_shm, delegate_xdg_shell,
     desktop::{Space, Window},
     input::{Seat, SeatHandler, SeatState},
     reexports::{
@@ -25,6 +26,7 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         output::{OutputHandler, OutputManagerState},
         selection::{
             SelectionHandler,
@@ -49,6 +51,8 @@ use crate::{
 
 use super::{input as compositor_input, pane_style::PaneStyle, terminal::TerminalRenderer};
 
+pub(super) type DmabufImporter = Rc<dyn Fn(&Dmabuf) -> bool>;
+
 /// Holds Wayland protocol state and the terminal panes shown on the output.
 pub(super) struct State {
     /// Socket name passed to the shell for Wayland client connections.
@@ -67,6 +71,10 @@ pub(super) struct State {
     compositor_state: CompositorState,
     /// State and globals for shared-memory client buffers.
     shm_state: ShmState,
+    /// State and globals for DMA-BUF client buffers.
+    dmabuf_state: Option<DmabufState>,
+    /// Imports client DMA-BUFs into the active output renderer.
+    dmabuf_importer: Option<DmabufImporter>,
     /// State and global for Wayland clipboard and drag-and-drop devices.
     data_device_state: DataDeviceState,
     /// Keeps wl_output globals alive for the display lifetime.
@@ -164,6 +172,8 @@ impl State {
             output: None,
             compositor_state,
             shm_state,
+            dmabuf_state: None,
+            dmabuf_importer: None,
             data_device_state,
             _output_manager_state: output_manager_state,
             seat_state,
@@ -230,6 +240,16 @@ impl State {
         self.space.map_output(&output, (0, 0));
         self.output = Some(output);
         self.space.refresh();
+    }
+
+    /// Installs DMA-BUF protocol state and the renderer used to validate imports.
+    pub(super) fn install_dmabuf_support(
+        &mut self,
+        dmabuf_state: DmabufState,
+        importer: DmabufImporter,
+    ) {
+        self.dmabuf_state = Some(dmabuf_state);
+        self.dmabuf_importer = Some(importer);
     }
 
     /// Stores the host-window callback used to schedule a compositor frame.
@@ -780,6 +800,7 @@ impl ClientData for ClientState {
 // These macros connect the handlers above to Smithay's Wayland protocol dispatchers.
 delegate_compositor!(State);
 delegate_shm!(State);
+delegate_dmabuf!(State);
 delegate_seat!(State);
 delegate_output!(State);
 delegate_xdg_shell!(State);
@@ -800,6 +821,32 @@ impl ServerDndGrabHandler for State {}
 impl DataDeviceHandler for State {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device_state
+    }
+}
+
+/// Imports client DMA-BUFs into the renderer before accepting them as Wayland buffers.
+impl DmabufHandler for State {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        self.dmabuf_state
+            .as_mut()
+            .expect("DMA-BUF state is installed with the output backend")
+    }
+
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        if self
+            .dmabuf_importer
+            .as_ref()
+            .is_some_and(|importer| importer(&dmabuf))
+        {
+            let _ = notifier.successful::<Self>();
+        } else {
+            notifier.failed();
+        }
     }
 }
 

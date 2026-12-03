@@ -6,7 +6,10 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use smithay::{
     backend::{
+        allocator::dmabuf::Dmabuf,
+        egl::EGLDevice,
         renderer::{
+            ImportDma,
             damage::OutputDamageTracker,
             element::surface::WaylandSurfaceRenderElement,
             element::{Kind, memory::MemoryRenderBufferRenderElement},
@@ -18,6 +21,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::calloop::EventLoop,
     utils::{Rectangle, Transform},
+    wayland::dmabuf::{DmabufFeedbackBuilder, DmabufState},
 };
 
 use super::state::State;
@@ -45,14 +49,42 @@ impl WinitOutput {
         event_loop: &mut EventLoop<'static, State>,
         state: &mut State,
     ) -> Result<Self> {
-        let (backend, winit_events) = winit::init::<GlesRenderer>()
+        let (mut backend, winit_events) = winit::init::<GlesRenderer>()
             .map_err(|error| anyhow!("initialize nested Winit output: {error:?}"))?;
         let size = backend.window_size();
         let scale_factor = backend.scale_factor();
+        let dmabuf_formats: Vec<_> = backend.renderer().dmabuf_formats().into_iter().collect();
+        let default_feedback =
+            EGLDevice::device_for_display(backend.renderer().egl_context().display())
+                .ok()
+                .and_then(|device| device.try_get_render_node().ok().flatten())
+                .and_then(|node| {
+                    DmabufFeedbackBuilder::new(node.dev_id(), dmabuf_formats.clone())
+                        .build()
+                        .ok()
+                });
+        let mut dmabuf_state = DmabufState::new();
+        if let Some(feedback) = default_feedback {
+            dmabuf_state
+                .create_global_with_default_feedback::<State>(&state.display_handle, &feedback);
+        } else {
+            dmabuf_state.create_global::<State>(&state.display_handle, dmabuf_formats);
+        }
         let output = Self::create_output(state, size, scale_factor);
         let mut damage_tracker = OutputDamageTracker::from_output(&output);
         let render_output = output.clone();
         let backend = Rc::new(RefCell::new(backend));
+        let dmabuf_backend = Rc::clone(&backend);
+        state.install_dmabuf_support(
+            dmabuf_state,
+            Rc::new(move |dmabuf: &Dmabuf| {
+                dmabuf_backend
+                    .borrow_mut()
+                    .renderer()
+                    .import_dmabuf(dmabuf, None)
+                    .is_ok()
+            }),
+        );
         let redraw_backend = Rc::clone(&backend);
         let pending_redraw = Rc::new(Cell::new(false));
         let deferred_redraw = Rc::clone(&pending_redraw);
