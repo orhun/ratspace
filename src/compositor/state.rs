@@ -83,6 +83,8 @@ pub(super) struct State {
     window_panes: Vec<(WlSurface, PaneId)>,
     /// Current application keyboard focus, or none while typing into the shell.
     app_focus: Option<WlSurface>,
+    /// Whether terminal cells render in front of application surfaces.
+    terminal_on_top: bool,
     /// Tracks consumed shortcut presses so their releases do not leak to a newly focused app.
     suppressed_keys: HashSet<smithay::backend::input::Keycode>,
     /// Callback that requests a frame from the host window.
@@ -170,6 +172,7 @@ impl State {
             space: Space::default(),
             window_panes: Vec::new(),
             app_focus: None,
+            terminal_on_top: false,
             suppressed_keys: HashSet::new(),
             redraw_requester: None,
             multiplexer_bindings,
@@ -188,6 +191,11 @@ impl State {
             .as_ref()
             .map(TerminalRenderer::cell_size)
             .expect("terminal renderer initialized with compositor output")
+    }
+
+    /// Indicates whether the terminal should cover application surfaces.
+    pub(super) fn terminal_on_top(&self) -> bool {
+        self.terminal_on_top
     }
 
     /// Resizes the output and updates the terminal and shell dimensions.
@@ -528,6 +536,21 @@ impl State {
             .find_map(|(surface, pane)| (*pane == active_pane).then(|| surface.clone()))
     }
 
+    /// Toggles keyboard focus between the active pane's app and its shell.
+    fn toggle_terminal_focus(&mut self) -> Result<()> {
+        if self.app_focus.is_some() {
+            self.terminal_on_top = true;
+            self.set_app_focus(None);
+        } else if let Some(surface) = self.focused_window_in_active_pane() {
+            self.set_app_focus(Some(surface));
+        } else {
+            return Ok(());
+        }
+        self.redraw_terminal()?;
+        self.request_redraw();
+        Ok(())
+    }
+
     /// Sends an error to the event loop and stops further processing.
     pub(super) fn stop_with_error(&mut self, error: anyhow::Error) {
         if self.failure.is_none() {
@@ -637,6 +660,11 @@ impl State {
                     self.stop_with_error(error.context("split terminal pane"));
                 }
             }
+            Some(MultiplexerAction::ToggleTerminalFocus) => {
+                if let Err(error) = self.toggle_terminal_focus() {
+                    self.stop_with_error(error.context("toggle app and terminal focus"));
+                }
+            }
             Some(MultiplexerAction::FocusNextPane) => {
                 if let Err(error) = self.focus_next_pane() {
                     self.stop_with_error(error.context("focus terminal pane"));
@@ -655,6 +683,9 @@ impl State {
     fn set_app_focus(&mut self, surface: Option<WlSurface>) {
         let keyboard = self.seat.get_keyboard().expect("keyboard was created");
         keyboard.set_focus(self, surface.clone(), SERIAL_COUNTER.next_serial());
+        if surface.is_some() {
+            self.terminal_on_top = false;
+        }
         self.app_focus = surface;
     }
 }

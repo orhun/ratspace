@@ -432,9 +432,8 @@ impl TtyBackend {
         let space_elements =
             space_render_elements(&mut self.renderer, [&state.space], &self.output, 1.0)
                 .context("render Wayland surfaces for TTY output")?;
-        elements.extend(space_elements.into_iter().map(OutputElement::Space));
-        if let Some(terminal) = state.terminal_renderer.as_mut() {
-            elements.push(OutputElement::Terminal(
+        let terminal_element = if let Some(terminal) = state.terminal_renderer.as_mut() {
+            Some(OutputElement::Terminal(
                 MemoryRenderBufferRenderElement::from_buffer(
                     &mut self.renderer,
                     (0.0, 0.0),
@@ -445,7 +444,17 @@ impl TtyBackend {
                     Kind::Unspecified,
                 )
                 .context("upload terminal buffer to DRM output")?,
-            ));
+            ))
+        } else {
+            None
+        };
+        // Render elements are front-to-back, so place the terminal first when it is on top.
+        if state.terminal_on_top() {
+            elements.extend(terminal_element);
+            elements.extend(space_elements.into_iter().map(OutputElement::Space));
+        } else {
+            elements.extend(space_elements.into_iter().map(OutputElement::Space));
+            elements.extend(terminal_element);
         }
 
         let frame = self

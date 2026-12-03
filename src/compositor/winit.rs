@@ -170,8 +170,7 @@ impl WinitOutput {
             // Smithay's output element list is front-to-back, so application surfaces come first.
             let space_elements = space_render_elements(renderer, [&state.space], output, 1.0)
                 .context("render Wayland application surfaces")?;
-            elements.extend(space_elements.into_iter().map(OutputElement::Space));
-            if let Some(terminal) = state.terminal_renderer.as_mut() {
+            let terminal_element = if let Some(terminal) = state.terminal_renderer.as_mut() {
                 let physical_size = output
                     .current_mode()
                     .context("output has no current mode")?
@@ -182,7 +181,7 @@ impl WinitOutput {
                     .context("output is not mapped in the desktop space")?
                     .size;
                 // Map the physical pixel buffer onto the output's logical bounds.
-                elements.push(OutputElement::Terminal(
+                Some(OutputElement::Terminal(
                     MemoryRenderBufferRenderElement::from_buffer(
                         renderer,
                         (0.0, 0.0),
@@ -195,7 +194,17 @@ impl WinitOutput {
                         Kind::Unspecified,
                     )
                     .context("upload terminal buffer")?,
-                ));
+                ))
+            } else {
+                None
+            };
+            // Render elements are front-to-back, so place the terminal first when it is on top.
+            if state.terminal_on_top() {
+                elements.extend(terminal_element);
+                elements.extend(space_elements.into_iter().map(OutputElement::Space));
+            } else {
+                elements.extend(space_elements.into_iter().map(OutputElement::Space));
+                elements.extend(terminal_element);
             }
             let rendered = damage_tracker
                 .render_output(

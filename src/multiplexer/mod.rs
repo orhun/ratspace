@@ -19,6 +19,8 @@ pub(crate) use pane::Pane;
 pub(crate) enum MultiplexerAction {
     /// Open a new shell pane beside the active pane.
     NewPane,
+    /// Toggle focus between the active pane's app and its shell.
+    ToggleTerminalFocus,
     /// Focus the next pane and its app, when available.
     FocusNextPane,
     /// Focus the previous pane and its app, when available.
