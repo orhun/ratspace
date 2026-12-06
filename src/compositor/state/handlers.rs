@@ -3,7 +3,7 @@
 use smithay::{
     backend::allocator::dmabuf::Dmabuf,
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
-    delegate_shm, delegate_xdg_shell,
+    delegate_shm, delegate_viewporter, delegate_xdg_shell,
     desktop::Window,
     input::{Seat, SeatHandler, SeatState},
     reexports::wayland_server::{
@@ -129,6 +129,7 @@ delegate_seat!(State);
 delegate_output!(State);
 delegate_xdg_shell!(State);
 delegate_data_device!(State);
+delegate_viewporter!(State);
 
 /// Stores per-seat clipboard selection state for connected Wayland clients.
 impl SelectionHandler for State {

@@ -21,7 +21,7 @@ use smithay::{
     wayland::{
         compositor::CompositorState, dmabuf::DmabufState, output::OutputManagerState,
         selection::data_device::DataDeviceState, shell::xdg::XdgShellState, shm::ShmState,
-        socket::ListeningSocketSource,
+        socket::ListeningSocketSource, viewporter::ViewporterState,
     },
 };
 
@@ -73,6 +73,8 @@ pub(crate) struct State {
     seat: Seat<State>,
     /// XDG shell global used by native Wayland application windows.
     xdg_shell_state: XdgShellState,
+    /// Keeps the wp_viewporter global alive for the display lifetime.
+    _viewporter_state: ViewporterState,
     /// Surface space containing application windows above the terminal.
     space: Space<Window>,
     /// Associates each application window with the pane active when it opened.
@@ -119,6 +121,7 @@ impl State {
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         let xdg_shell_state = XdgShellState::new::<Self>(&display_handle);
+        let viewporter_state = ViewporterState::new::<Self>(&display_handle);
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "ratspace");
@@ -167,6 +170,7 @@ impl State {
             seat_state,
             seat,
             xdg_shell_state,
+            _viewporter_state: viewporter_state,
             space: Space::default(),
             window_panes: Vec::new(),
             app_focus: None,
@@ -238,6 +242,14 @@ impl State {
     ) {
         self.dmabuf_state = Some(dmabuf_state);
         self.dmabuf_importer = Some(importer);
+    }
+
+    /// Advertises shared-memory formats supported by the active renderer.
+    pub(crate) fn update_shm_formats(
+        &mut self,
+        formats: impl IntoIterator<Item = smithay::reexports::wayland_server::protocol::wl_shm::Format>,
+    ) {
+        self.shm_state.update_formats(formats);
     }
 
     /// Stores the host-window callback used to schedule a compositor frame.

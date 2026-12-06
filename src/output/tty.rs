@@ -15,6 +15,7 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
+            ImportEgl, ImportMemWl,
             element::{
                 Kind, memory::MemoryRenderBufferRenderElement, surface::WaylandSurfaceRenderElement,
             },
@@ -110,6 +111,8 @@ impl TtyOutput {
             EGLContext::new(&egl_display).context("create EGL context for TTY output")?;
         let mut renderer = unsafe { GlesRenderer::new(egl_context) }
             .context("create GLES renderer for TTY output")?;
+        let _ = renderer.bind_wl_display(state.display_handle());
+        state.update_shm_formats(renderer.shm_formats());
         let render_formats = renderer
             .egl_context()
             .dmabuf_render_formats()

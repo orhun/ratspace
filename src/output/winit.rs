@@ -9,7 +9,7 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         egl::EGLDevice,
         renderer::{
-            ImportDma,
+            ImportDma, ImportEgl, ImportMemWl,
             damage::OutputDamageTracker,
             element::surface::WaylandSurfaceRenderElement,
             element::{Kind, memory::MemoryRenderBufferRenderElement},
@@ -51,6 +51,8 @@ impl WinitOutput {
     ) -> Result<Self> {
         let (mut backend, winit_events) = winit::init::<GlesRenderer>()
             .map_err(|error| anyhow!("initialize nested Winit output: {error:?}"))?;
+        let _ = backend.renderer().bind_wl_display(state.display_handle());
+        state.update_shm_formats(backend.renderer().shm_formats());
         let size = backend.window_size();
         let scale_factor = backend.scale_factor();
         let dmabuf_formats: Vec<_> = backend.renderer().dmabuf_formats().into_iter().collect();
