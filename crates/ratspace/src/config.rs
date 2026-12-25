@@ -23,6 +23,9 @@ pub(crate) struct Config {
     /// Cursor theme and libinput acceleration settings for TTY sessions.
     #[serde(default)]
     pub(crate) pointer: PointerConfig,
+    /// Display settings for TTY sessions.
+    #[serde(default)]
+    pub(crate) output: OutputConfig,
     /// Environment variables passed to shell processes.
     #[serde(default)]
     pub(crate) env: HashMap<String, String>,
@@ -88,7 +91,7 @@ impl Default for BarConfig {
 pub(crate) struct PointerConfig {
     /// Cursor theme; defaults to XCURSOR_THEME or the system default.
     pub(crate) cursor_theme: Option<String>,
-    /// Cursor size in pixels; defaults to XCURSOR_SIZE or 32.
+    /// Cursor size in logical pixels; defaults to XCURSOR_SIZE or 32.
     pub(crate) cursor_size: Option<u32>,
     /// Libinput acceleration in the range -1.0 to 1.0.
     pub(crate) touchpad_acceleration: f64,
@@ -106,6 +109,20 @@ impl Default for PointerConfig {
             mouse_acceleration: 0.0,
             touchpad_scroll_speed: 1.5,
         }
+    }
+}
+
+/// Display settings for the TTY backend.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct OutputConfig {
+    /// Scale for Wayland apps and the cursor in the range 1.0 to 4.0.
+    pub(crate) scale: f64,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self { scale: 1.0 }
     }
 }
 

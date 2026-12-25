@@ -37,7 +37,7 @@ use smithay::{
 };
 
 mod pointer;
-use crate::{compositor::state::State, config::PointerConfig};
+use crate::{compositor::state::State, config::Config};
 use pointer::Pointer;
 
 type OutputElement = super::scene::OutputElement<GlesRenderer>;
@@ -90,9 +90,10 @@ impl TtyOutput {
     pub(crate) fn init(
         event_loop: &mut EventLoop<'static, State>,
         state: &mut State,
-        pointer: &PointerConfig,
+        config: &Config,
     ) -> Result<(i32, i32)> {
-        let pointer = Pointer::new(pointer)?;
+        let scale = config.output.scale;
+        let pointer = Pointer::new(&config.pointer, scale)?;
         let (mut session, session_notifier) =
             LibSeatSession::new().context("create libseat session for TTY output")?;
         let seat_name = session.seat();
@@ -136,7 +137,7 @@ impl TtyOutput {
             render_formats,
         );
 
-        let output = Self::create_output(state, &connector, drm_mode);
+        let output = Self::create_output(state, &connector, drm_mode, scale);
         let drm_output = output_manager
             .initialize_output::<_, OutputElement>(
                 crtc,
@@ -168,7 +169,7 @@ impl TtyOutput {
 
         let cursor_backend = Rc::clone(&backend);
         state.enable_software_cursor(move |settings| {
-            cursor_backend.borrow_mut().pointer.reload(settings)
+            cursor_backend.borrow_mut().pointer.reload(settings, scale)
         });
         let redraw_backend = Rc::clone(&backend);
         let redraw_handle = loop_handle.clone();
@@ -276,6 +277,7 @@ impl TtyOutput {
         state: &mut State,
         connector: &connector::Info,
         drm_mode: smithay::reexports::drm::control::Mode,
+        scale: f64,
     ) -> Output {
         let output_name = format!(
             "{OUTPUT_NAME}-{}-{}",
@@ -298,7 +300,7 @@ impl TtyOutput {
         output.change_current_state(
             Some(display_mode),
             Some(Transform::Normal),
-            Some(Scale::Integer(1)),
+            Some(Scale::Fractional(scale)),
             Some((0, 0).into()),
         );
         state.install_output(output.clone());

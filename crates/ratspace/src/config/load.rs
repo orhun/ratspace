@@ -67,6 +67,10 @@ impl Config {
                 "{key} must be between 1 and 256"
             );
         }
+        anyhow::ensure!(
+            (1.0..=4.0).contains(&self.output.scale),
+            "output.scale must be between 1.0 and 4.0"
+        );
         // The session host also validates settings for a connected TTY viewer.
         for (name, speed) in [
             ("touchpad_acceleration", self.pointer.touchpad_acceleration),
@@ -152,6 +156,24 @@ mod tests {
             defaults.bindings.multiplexer.keys.len()
         );
         assert!(config.bindings.space.keys.is_empty());
+    }
+
+    #[test]
+    fn output_scale_accepts_fractional_values_in_range() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(CONFIG_FILE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let load = || Config::load_from([root.path().to_owned()]);
+        assert_eq!(load().unwrap().output.scale, 1.0);
+        for scale in ["1", "1.5", "4.0"] {
+            fs::write(&path, format!("[output]\nscale = {scale}")).unwrap();
+            assert_eq!(load().unwrap().output.scale, scale.parse::<f64>().unwrap());
+        }
+        for scale in ["0.9", "4.1", "nan", "inf"] {
+            fs::write(&path, format!("[output]\nscale = {scale}")).unwrap();
+            let error = load().unwrap_err();
+            assert!(format!("{error:#}").contains("output.scale"));
+        }
     }
 
     #[test]

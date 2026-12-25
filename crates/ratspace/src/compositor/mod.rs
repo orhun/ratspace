@@ -47,12 +47,9 @@ impl Compositor {
     #[cfg(feature = "tty")]
     pub(crate) fn new_tty(config: &Config) -> Result<Self> {
         let mut compositor = Self::initialize(config, false, RuntimeDir::create()?)?;
-        let (width, height) = TtyOutput::init(
-            &mut compositor.event_loop,
-            &mut compositor.state,
-            &config.pointer,
-        )?;
-        compositor.finish(width, height, 1.0, config)
+        let (width, height) =
+            TtyOutput::init(&mut compositor.event_loop, &mut compositor.state, config)?;
+        compositor.finish(width, height, config.output.scale, config)
     }
 
     /// Only the presentation and input loop belong to the attached client.
@@ -70,8 +67,8 @@ impl Compositor {
             #[cfg(feature = "tty")]
             {
                 (
-                    TtyOutput::init(&mut event_loop, &mut state, &config.pointer)?,
-                    1.0,
+                    TtyOutput::init(&mut event_loop, &mut state, config)?,
+                    config.output.scale,
                 )
             }
             #[cfg(not(feature = "tty"))]

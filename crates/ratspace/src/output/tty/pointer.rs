@@ -10,9 +10,9 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
-    pub(super) fn new(config: &PointerConfig) -> Result<Self> {
+    pub(super) fn new(config: &PointerConfig, scale: f64) -> Result<Self> {
         Ok(Self {
-            cursors: Cursors::new(config)?,
+            cursors: Cursors::new(config, scale)?,
             config: config.clone(),
             devices: Vec::new(),
         })
@@ -38,14 +38,14 @@ impl Pointer {
         self.devices.retain(|d| d != device);
     }
 
-    pub(super) fn reload(&mut self, config: &PointerConfig) -> Result<()> {
+    pub(super) fn reload(&mut self, config: &PointerConfig, scale: f64) -> Result<()> {
         if self.config == *config {
             return Ok(());
         }
         if self.config.cursor_size != config.cursor_size
             || self.config.cursor_theme != config.cursor_theme
         {
-            self.cursors = Cursors::new(config)?;
+            self.cursors = Cursors::new(config, scale)?;
         }
         for device in &mut self.devices {
             apply_speed(device, config);
