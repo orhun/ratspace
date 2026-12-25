@@ -17,6 +17,20 @@ curl -fsSLO https://ratspace.io/install.sh && sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+The binary needs a few system libraries (fontconfig, libgbm, libseat, libudev, libinput,
+libxkbcommon). If any are missing, the script prints the command that installs them on
+Debian/Ubuntu, Fedora, Arch and openSUSE.
+
+**Nix / NixOS**
+
+```sh
+nix run github:orhun/ratspace            # try it
+nix profile add github:orhun/ratspace    # install it
+```
+
+Or add `github:orhun/ratspace` as a flake input and use its `packages.<system>.default`.
+`nix develop` opens a shell with everything needed to build and run it from source.
+
 <details>
 <summary>Build from source</summary>
 
