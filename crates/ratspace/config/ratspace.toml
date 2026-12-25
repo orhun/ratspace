@@ -3,6 +3,7 @@ family = "JetBrainsMono Nerd Font Mono"
 size = 32.0
 
 [keyboard]
+# layout = "fr" # XKB layout, e.g. "de" or "us(dvorak)"
 repeat_delay = 180
 repeat_rate = 80
 
