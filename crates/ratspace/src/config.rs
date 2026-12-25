@@ -172,6 +172,8 @@ pub(crate) struct FontConfig {
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub(crate) struct KeyboardConfig {
+    /// XKB layout; if empty, defaults to XKB_DEFAULT_LAYOUT or the system default.
+    pub(crate) layout: String,
     /// Delay in milliseconds before a held key begins repeating.
     pub(crate) repeat_delay: i32,
     /// Repeated key events per second; zero disables key repeat.
@@ -181,6 +183,7 @@ pub(crate) struct KeyboardConfig {
 impl Default for KeyboardConfig {
     fn default() -> Self {
         Self {
+            layout: String::new(),
             repeat_delay: 200,
             repeat_rate: 25,
         }

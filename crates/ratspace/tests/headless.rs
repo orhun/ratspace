@@ -275,6 +275,26 @@ fn app_rules_respect_explicit_tabs_and_background_focus() {
 }
 
 #[test]
+fn reload_changes_the_keyboard_layout_sent_to_apps() {
+    let host = Workspace::start();
+    let config = host.home.path().join("ratspace");
+    fs::create_dir_all(&config).unwrap();
+    for (layout, first_letter) in [("fr", "a"), ("us(dvorak)", "apostrophe"), ("us", "q")] {
+        fs::write(
+            config.join("ratspace.toml"),
+            format!("[keyboard]\nlayout = \"{layout}\"\n"),
+        )
+        .unwrap();
+        host.cli(&["reload"]);
+        let socket = UnixStream::connect(host.ready["wayland_display"].as_str().unwrap()).unwrap();
+        let keymap = client::keymap(socket);
+        let (_, key) = keymap.split_once("key <AD01>").unwrap();
+        let (_, symbols) = key.split_once("[").unwrap();
+        assert_eq!(symbols.split(',').next().unwrap().trim(), first_letter);
+    }
+}
+
+#[test]
 fn virtual_output_drives_a_native_wayland_window() {
     let mut host = Workspace::start();
     let socket = || UnixStream::connect(host.ready["wayland_display"].as_str().unwrap()).unwrap();
