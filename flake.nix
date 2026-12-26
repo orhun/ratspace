@@ -45,11 +45,10 @@
           );
           craneFor = (crane.mkLib pkgs).overrideToolchain;
           craneLib = craneFor (withComponents buildComponents);
-          runtimeLibs = with pkgs; [
+          buildLibs = with pkgs; [
             fontconfig
             libdrm
             libgbm
-            libglvnd
             libinput
             libxkbcommon
             pixman
@@ -57,6 +56,18 @@
             udev
             wayland
           ];
+          dlopenPath = lib.makeLibraryPath (
+            with pkgs;
+            [
+              libglvnd
+              libx11
+              libxcb
+              libxcursor
+              libxi
+              libxkbcommon
+              wayland
+            ]
+          );
           # Ratspace reads i3bar JSON, which i3status cannot auto-detect here.
           statusConfig = pkgs.writeText "i3status.conf" ''
             general {
@@ -87,13 +98,16 @@
             # The release binary supports direct TTY output alongside nested and headless modes.
             cargoExtraArgs = "--locked --features tty";
             nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = runtimeLibs;
+            buildInputs = buildLibs;
           };
           ratspace = craneLib.buildPackage (
             cargoArgs
             // {
               cargoArtifacts = craneLib.buildDepsOnly cargoArgs;
-              nativeBuildInputs = cargoArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+              nativeBuildInputs = cargoArgs.nativeBuildInputs ++ [
+                pkgs.makeWrapper
+                pkgs.patchelf
+              ];
               nativeCheckInputs = [ pkgs.gitMinimal ];
               postPatch = ''
                 # The recovery test runs sleep under the name "codex"; it needs a standalone binary.
@@ -104,16 +118,17 @@
                   --replace-fail '"/bin/sh"' '"${pkgs.runtimeShell}"'
               '';
               preCheck = ''
-                # Integration tests launch the compositor before its wrapper is installed.
-                export LD_LIBRARY_PATH=${lib.makeLibraryPath runtimeLibs}
+                # Integration tests run the unpatched Cargo binary.
+                export LD_LIBRARY_PATH=${dlopenPath}
                 export FONTCONFIG_FILE=${
                   pkgs.makeFontsConf { fontDirectories = [ pkgs.nerd-fonts.jetbrains-mono ]; }
                 }
               '';
               postFixup = ''
-                wrapProgram "$out/bin/ratspace" \
-                  --suffix PATH : ${lib.makeBinPath [ statusCommand ]} \
-                  --suffix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs}
+                # Add dlopen paths after fixup prunes unused entries, without exporting
+                # library paths to the shells and apps Ratspace starts.
+                patchelf --add-rpath ${dlopenPath} "$out/bin/ratspace"
+                wrapProgram "$out/bin/ratspace" --suffix PATH : ${lib.makeBinPath [ statusCommand ]}
               '';
               meta = {
                 mainProgram = "ratspace";
@@ -139,7 +154,7 @@
           devShells.default = (craneFor devToolchain).devShell {
             inputsFrom = [ ratspace ];
             packages = [ statusCommand ];
-            LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+            LD_LIBRARY_PATH = dlopenPath;
             RUST_SRC_PATH = "${devToolchain}/lib/rustlib/src/rust/library";
           };
         }
