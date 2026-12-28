@@ -234,52 +234,18 @@ fn mime_matches(name: &str, mime: &str) -> bool {
     if mime == "*/*" || mime == "application/octet-stream" {
         return true;
     }
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    let Some(ext) = ext.as_deref() else {
-        return false;
-    };
-    let Some(candidates) = mime_extensions(mime) else {
+    let Some(candidates) = mime_guess::get_mime_extensions_str(mime) else {
         // Never hide files for unrecognized MIME types.
         return true;
     };
-    candidates.contains(&ext)
-}
-
-fn mime_extensions(mime: &str) -> Option<&'static [&'static str]> {
-    match mime {
-        "image/*" => Some(&[
-            "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "tif", "tiff", "avif",
-        ]),
-        "image/png" => Some(&["png"]),
-        "image/jpeg" => Some(&["jpg", "jpeg"]),
-        "image/webp" => Some(&["webp"]),
-        "image/gif" => Some(&["gif"]),
-        "image/bmp" => Some(&["bmp"]),
-        "image/svg+xml" => Some(&["svg"]),
-        "image/x-icon" | "image/vnd.microsoft.icon" => Some(&["ico"]),
-        "text/*" => Some(&[
-            "txt", "md", "rs", "toml", "json", "yaml", "yml", "xml", "html", "htm", "css", "js",
-            "ts", "py", "sh", "c", "h", "cpp", "hpp", "go", "java", "csv", "log", "ini", "conf",
-            "cfg", "nix", "lua", "sql",
-        ]),
-        "text/plain" => Some(&["txt", "log", "conf", "cfg", "ini"]),
-        "text/markdown" => Some(&["md", "markdown"]),
-        "text/html" => Some(&["html", "htm"]),
-        "text/css" => Some(&["css"]),
-        "text/csv" => Some(&["csv"]),
-        "application/json" => Some(&["json"]),
-        "application/pdf" => Some(&["pdf"]),
-        "application/xml" | "text/xml" => Some(&["xml"]),
-        "application/zip" => Some(&["zip"]),
-        "application/gzip" => Some(&["gz", "tgz"]),
-        "application/x-tar" => Some(&["tar"]),
-        "audio/*" => Some(&["mp3", "wav", "flac", "ogg", "opus", "m4a", "aac"]),
-        "video/*" => Some(&["mp4", "mkv", "webm", "mov", "avi"]),
-        _ => None,
-    }
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            candidates
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(ext))
+        })
 }
 
 fn shorten_path(path: &Path) -> String {
@@ -740,6 +706,10 @@ mod tests {
             rules: vec![(1, "application/x-unknown-vendor".into())],
         };
         assert!(matches_filter("anything.bin", &unknown));
+        assert!(mime_matches("manual.EPUB", "application/epub+zip"));
+        assert!(!mime_matches("manual.pdf", "application/epub+zip"));
+        assert!(mime_matches("photo.avif", "image/*"));
+        assert!(!mime_matches("notes.txt", "image/*"));
     }
 
     #[test]

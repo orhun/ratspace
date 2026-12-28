@@ -18,7 +18,9 @@ use wayland_client::{
     protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
 };
 use wayland_protocols::{
-    xdg::foreign::zv2::client::{zxdg_exported_v2, zxdg_exporter_v2},
+    xdg::foreign::zv2::client::{
+        zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2,
+    },
     xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 use zbus::{
@@ -526,6 +528,7 @@ fn screenshot_and_pick_color_portals_capture_pixels_and_honor_cancellation() {
 struct ForeignClient {
     configured: bool,
     exported_handle: Option<String>,
+    revoked: usize,
 }
 
 delegate_noop!(ForeignClient: ignore wl_compositor::WlCompositor);
@@ -535,6 +538,66 @@ delegate_noop!(ForeignClient: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ForeignClient: ignore wl_buffer::WlBuffer);
 delegate_noop!(ForeignClient: ignore xdg_toplevel::XdgToplevel);
 delegate_noop!(ForeignClient: ignore zxdg_exporter_v2::ZxdgExporterV2);
+delegate_noop!(ForeignClient: ignore zxdg_importer_v2::ZxdgImporterV2);
+
+impl Dispatch<zxdg_imported_v2::ZxdgImportedV2, ()> for ForeignClient {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_imported_v2::ZxdgImportedV2,
+        event: zxdg_imported_v2::Event,
+        _: &(),
+        _: &WaylandConnection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, zxdg_imported_v2::Event::Destroyed) {
+            state.revoked += 1;
+        }
+    }
+}
+
+#[test]
+fn foreign_handles_expire_on_unexport_or_toplevel_destruction() {
+    let home = Home::new();
+    let info = home.run(&["open", "foreign", "--headless", "--size", "800x480"]);
+    let socket = UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap();
+    let conn = WaylandConnection::from_socket(socket).unwrap();
+    let (globals, mut queue) = registry_queue_init::<ForeignClient>(&conn).unwrap();
+    let q = queue.handle();
+    let compositor: wl_compositor::WlCompositor = globals.bind(&q, 1..=6, ()).unwrap();
+    let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=5, ()).unwrap();
+    let exporter: zxdg_exporter_v2::ZxdgExporterV2 = globals.bind(&q, 1..=1, ()).unwrap();
+    let importer: zxdg_importer_v2::ZxdgImporterV2 = globals.bind(&q, 1..=1, ()).unwrap();
+    let surface = compositor.create_surface(&q, ());
+    let xdg = wm.get_xdg_surface(&surface, &q, ());
+    let top = xdg.get_toplevel(&q, ());
+    let mut client = ForeignClient::default();
+    for (i, destroy_top) in [false, true].into_iter().enumerate() {
+        let export = exporter.export_toplevel(&surface, &q, ());
+        queue.roundtrip(&mut client).unwrap();
+        let handle = client.exported_handle.take().unwrap();
+        let first = importer.import_toplevel(handle.clone(), &q, ());
+        let second = importer.import_toplevel(handle.clone(), &q, ());
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(client.revoked, i * 3);
+        if destroy_top {
+            top.destroy();
+        } else {
+            export.destroy();
+        }
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(client.revoked, i * 3 + 2);
+        let stale = importer.import_toplevel(handle, &q, ());
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(client.revoked, i * 3 + 3);
+        first.destroy();
+        second.destroy();
+        stale.destroy();
+        if destroy_top {
+            export.destroy();
+        }
+    }
+    queue.roundtrip(&mut client).unwrap();
+}
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for ForeignClient {
     fn event(
@@ -876,7 +939,24 @@ fn file_chooser_portal_opens_explorer_dialog_and_handles_modes_and_cancellation(
     assert_eq!(percent_decode_path(&uris[0]), root.join("report.pdf"));
     until(|| find_floating_explorer(&home, "files").is_none());
 
-    // 5. SaveFiles returns sanitized filenames inside selected directory.
+    // A bad name must not shift the remaining results or return a directory URI.
+    let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+    for files in [
+        vec![b"one.txt\0".to_vec(), b"../escape.txt\0".to_vec()],
+        vec![b"../escape.txt\0".to_vec()],
+    ] {
+        let handle =
+            ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/invalid").unwrap();
+        let options = HashMap::from([("files", Variant::from(files))]);
+        let (response, results): (u32, HashMap<String, OwnedValue>) = proxy
+            .call("SaveFiles", &(handle, "", "", "Invalid Batch", options))
+            .unwrap();
+        assert_eq!(response, 2);
+        assert!(results.is_empty());
+        assert!(find_floating_explorer(&home, "files").is_none());
+    }
+
+    // 5. SaveFiles returns one URI per filename, preserving order.
     let call_addr = addr.clone();
     let folder_opt = folder_bytes.clone();
     let save_files_call = thread::spawn(move || {
@@ -886,11 +966,7 @@ fn file_chooser_portal_opens_explorer_dialog_and_handles_modes_and_cancellation(
             .unwrap();
         let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
         let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc5").unwrap();
-        let files = vec![
-            b"one.txt\0".to_vec(),
-            b"../escape.txt\0".to_vec(),
-            b"two.txt\0".to_vec(),
-        ];
+        let files = vec![b"one.txt\0".to_vec(), b"two.txt\0".to_vec()];
         let options = HashMap::from([
             ("current_folder", Variant::from(folder_opt)),
             ("files", Variant::from(files)),
@@ -1022,9 +1098,24 @@ fn file_chooser_portal_opens_explorer_dialog_and_handles_modes_and_cancellation(
     );
     home.run(&["-s", "files", "mode", "multiplexer"]);
 
-    // 9. Reload toggles file_chooser back to "system" without error, and viewer detach cancels active dialogs.
+    // 9. Reload must remove the interface even for callers that bypass the frontend.
+    let introspection =
+        Proxy::new(&conn, NAME, PATH, "org.freedesktop.DBus.Introspectable").unwrap();
+    let has_chooser = || {
+        introspection
+            .call::<_, _, String>("Introspect", &())
+            .unwrap()
+            .contains(FILE_CHOOSER)
+    };
+    assert!(has_chooser());
     home.config("[bar]\ncommand = []\n[compositor]\nfile_chooser = \"system\"\n");
     home.run(&["-s", "files", "reload"]);
+    until(|| !has_chooser());
+    home.config("[bar]\ncommand = []\n[compositor]\nfile_chooser = \"explorer\"\n");
+    home.run(&["-s", "files", "reload"]);
+    until(has_chooser);
+
+    // 10. Viewer detach cancels active dialogs.
     let call_addr = addr.clone();
     let detach_call = thread::spawn(move || {
         let conn = Builder::address(call_addr.as_str())

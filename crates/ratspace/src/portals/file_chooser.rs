@@ -154,7 +154,9 @@ impl FileChooser {
         options: HashMap<String, OwnedValue>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
     ) -> fdo::Result<(u32, HashMap<String, OwnedValue>)> {
-        let request = parse_save_files_options(title, &options);
+        let Some(request) = parse_save_files_options(title, &options) else {
+            return Ok((RESPONSE_OTHER, HashMap::new()));
+        };
         self.run(handle, parent_window, request, server).await
     }
 }
@@ -249,7 +251,7 @@ fn sanitize_filename(path: &Path) -> Option<String> {
         return None;
     }
     let name = name.to_str()?;
-    (!name.is_empty() && !name.contains('\0')).then(|| name.to_owned())
+    (path.as_os_str() == name && !name.contains('\0')).then(|| name.to_owned())
 }
 
 fn parse_open_options(title: &str, options: &HashMap<String, OwnedValue>) -> FileChooserRequest {
@@ -286,7 +288,8 @@ fn parse_open_options(title: &str, options: &HashMap<String, OwnedValue>) -> Fil
 fn parse_save_options(title: &str, options: &HashMap<String, OwnedValue>) -> FileChooserRequest {
     let accept_label = option_string(options, "accept_label").map(|s| strip_mnemonic(&s));
     let mut current_folder = option_path(options, "current_folder");
-    let mut current_name = option_string(options, "current_name");
+    let mut current_name =
+        option_string(options, "current_name").and_then(|name| sanitize_filename(Path::new(&name)));
     if let Some(file) = option_path(options, "current_file") {
         if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
             current_folder = Some(parent.to_owned());
@@ -318,19 +321,23 @@ fn parse_save_options(title: &str, options: &HashMap<String, OwnedValue>) -> Fil
 fn parse_save_files_options(
     title: &str,
     options: &HashMap<String, OwnedValue>,
-) -> FileChooserRequest {
+) -> Option<FileChooserRequest> {
     let accept_label = option_string(options, "accept_label").map(|s| strip_mnemonic(&s));
     let current_folder = option_path(options, "current_folder");
-    let save_files = options
-        .get("files")
-        .and_then(|v| v.try_clone().ok())
-        .and_then(|v| Vec::<Vec<u8>>::try_from(v).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|raw| decode_c_path(&raw))
-        .filter_map(|path| sanitize_filename(&path))
-        .collect();
-    FileChooserRequest {
+    // The response must have exactly one URI per input, in the same order.
+    // Reject a malformed batch before opening a dialog instead of dropping entries.
+    let files = Vec::<Vec<u8>>::try_from(options.get("files")?.try_clone().ok()?).ok()?;
+    if files.is_empty() {
+        return None;
+    }
+    let save_files = files
+        .iter()
+        .map(|raw| {
+            let name = raw.strip_suffix(&[0])?;
+            sanitize_filename(Path::new(OsStr::from_bytes(name)))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(FileChooserRequest {
         kind: ChooserKind::SaveFiles,
         title: if title.is_empty() {
             "Save Files".into()
@@ -344,7 +351,7 @@ fn parse_save_files_options(
         save_files,
         filters: Vec::new(),
         current_filter: None,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -413,8 +420,19 @@ mod tests {
             .try_to_owned()
             .unwrap(),
         )]);
-        let save_files = parse_save_files_options("Batch", &save_files_opts);
-        assert_eq!(save_files.save_files, vec!["ok.txt", "good.png"]);
+        assert!(parse_save_files_options("Batch", &save_files_opts).is_none());
+        for files in [
+            vec![],
+            vec![b"../escape\0".to_vec()],
+            vec![b"/absolute\0".to_vec()],
+            vec![b"bad\0suffix\0".to_vec()],
+            vec![b"dir/\0".to_vec()],
+            vec![b"\0".to_vec()],
+        ] {
+            let opts =
+                HashMap::from([("files".into(), Value::from(files).try_to_owned().unwrap())]);
+            assert!(parse_save_files_options("Batch", &opts).is_none());
+        }
 
         let roundtrip = filter_value(open.filters[0].clone()).unwrap();
         assert_eq!(parse_filter_tuple(roundtrip), Some(open.filters[0].clone()));

@@ -22,7 +22,7 @@ use std::{
 
 pub(super) struct PortalService {
     generation: u64,
-    control: mpsc::SyncSender<Control>,
+    control: mpsc::Sender<Control>,
 }
 
 pub(super) struct PendingFileChooser {
@@ -103,7 +103,12 @@ impl State {
         };
         self.portal_generation += 1;
         let generation = self.portal_generation;
-        match portals::start(events.clone(), self.appearance, generation) {
+        match portals::start(
+            events.clone(),
+            self.appearance,
+            self.file_chooser,
+            generation,
+        ) {
             Ok(control) => {
                 self.portal = Some(PortalService {
                     generation,
@@ -117,10 +122,29 @@ impl State {
     pub(in crate::compositor::state) fn deactivate_portals(&mut self) {
         self.portal = None;
         self.host.portal_active = false;
+        self.cancel_file_choosers();
+    }
+
+    fn cancel_file_choosers(&mut self) {
         let pending = std::mem::take(&mut self.pending_choosers);
         for chooser in pending {
             let _ = chooser.reply.try_send(FileChooserReply::Cancelled);
             let _ = self.finish_close_pane(chooser.pane);
+        }
+    }
+
+    pub(super) fn update_file_chooser(&mut self, mode: crate::config::FileChooserMode) {
+        if self.file_chooser == mode {
+            return;
+        }
+        self.file_chooser = mode;
+        self.cancel_file_choosers();
+        if let Some(portal) = &self.portal {
+            let _ = portal.control.send(Control::FileChooser(mode));
+        }
+        #[cfg(feature = "tty")]
+        if self.host.tty {
+            super::view::sync_file_chooser(mode);
         }
     }
 
@@ -130,7 +154,7 @@ impl State {
         }
         self.appearance = next;
         if let Some(portal) = &self.portal {
-            let _ = portal.control.try_send(Control::Appearance(next));
+            let _ = portal.control.send(Control::Appearance(next));
         }
     }
 
@@ -173,19 +197,14 @@ impl State {
                     }
                     ChooserKind::Save => paths.truncate(1),
                     ChooserKind::SaveFiles => {
-                        if let Some(dir) = paths.into_iter().next() {
-                            paths = if chooser.save_files.is_empty() {
-                                vec![dir]
-                            } else {
-                                chooser
-                                    .save_files
-                                    .iter()
-                                    .map(|name| dir.join(name))
-                                    .collect()
-                            };
-                        } else {
-                            paths = Vec::new();
-                        }
+                        paths = match paths.first() {
+                            Some(dir) if dir.is_dir() => chooser
+                                .save_files
+                                .iter()
+                                .map(|name| dir.join(name))
+                                .collect(),
+                            _ => Vec::new(),
+                        };
                     }
                 }
                 if paths.is_empty() {
@@ -210,6 +229,10 @@ impl State {
         cancelled: Arc<AtomicBool>,
         reply: async_channel::Sender<FileChooserReply>,
     ) {
+        if self.file_chooser != crate::config::FileChooserMode::Explorer {
+            let _ = reply.try_send(FileChooserReply::Failed);
+            return;
+        }
         if cancelled.load(Ordering::Acquire) || self.detached() || self.multiplexer.is_none() {
             let _ = reply.try_send(FileChooserReply::Cancelled);
             return;

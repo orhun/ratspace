@@ -250,6 +250,7 @@ impl XdgShellHandler for State {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface();
+        self.xdg_foreign_state.remove_toplevel(wl_surface);
         self.pending_toplevels
             .retain(|t| t.wl_surface() != wl_surface);
         let number = self.api.app_number(wl_surface);

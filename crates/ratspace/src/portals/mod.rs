@@ -11,6 +11,7 @@ pub(crate) use file_chooser::{
 pub(crate) use screenshot::{ColorReply, ScreenshotReply};
 pub(crate) use settings::Appearance;
 
+use crate::config::FileChooserMode;
 use percent_encoding::{AsciiSet, CONTROLS, percent_encode};
 use smithay::reexports::calloop::channel;
 use std::{
@@ -137,12 +138,14 @@ pub(crate) enum Event {
 
 pub(crate) enum Control {
     Appearance(Appearance),
+    FileChooser(FileChooserMode),
 }
 
 fn serve(
     events: channel::SyncSender<Event>,
     control: mpsc::Receiver<Control>,
     initial: Appearance,
+    mut chooser: FileChooserMode,
     generation: u64,
 ) -> zbus::Result<()> {
     let conn = Connection::session()?;
@@ -152,14 +155,32 @@ fn serve(
         .at(PATH, settings::Settings::new(appearance.clone()))?;
     conn.object_server()
         .at(PATH, screenshot::Screenshot::new(tracker.clone()))?;
-    conn.object_server()
-        .at(PATH, file_chooser::FileChooser::new(tracker))?;
+    if chooser == FileChooserMode::Explorer {
+        conn.object_server()
+            .at(PATH, file_chooser::FileChooser::new(tracker.clone()))?;
+    }
     // Queue behind a detaching TTY session so session handoff transfers
     // ownership atomically without polling or dropping callers.
     conn.request_name_with_flags(NAME, enumflags2::BitFlags::empty())?;
     let _ = events.try_send(Event::Registered(generation));
     for command in control {
         match command {
+            Control::FileChooser(mode) => {
+                if mode == chooser {
+                    continue;
+                }
+                match mode {
+                    FileChooserMode::Explorer => {
+                        conn.object_server()
+                            .at(PATH, file_chooser::FileChooser::new(tracker.clone()))?;
+                    }
+                    FileChooserMode::System => {
+                        conn.object_server()
+                            .remove::<file_chooser::FileChooser, _>(PATH)?;
+                    }
+                }
+                chooser = mode;
+            }
             Control::Appearance(next) => {
                 let prev = {
                     let mut guard = appearance.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,13 +198,14 @@ fn serve(
 pub(crate) fn start(
     events: channel::SyncSender<Event>,
     initial: Appearance,
+    chooser: FileChooserMode,
     generation: u64,
-) -> std::io::Result<mpsc::SyncSender<Control>> {
-    let (tx, rx) = mpsc::sync_channel(32);
+) -> std::io::Result<mpsc::Sender<Control>> {
+    let (tx, rx) = mpsc::channel();
     thread::Builder::new()
         .name("ratspace-portal-dbus".into())
         .spawn(move || {
-            if let Err(e) = serve(events.clone(), rx, initial, generation) {
+            if let Err(e) = serve(events.clone(), rx, initial, chooser, generation) {
                 let _ = events.try_send(Event::Stopped(generation));
                 if !matches!(e, zbus::Error::NameTaken) {
                     eprintln!("ratspace: desktop portal unavailable: {e}");

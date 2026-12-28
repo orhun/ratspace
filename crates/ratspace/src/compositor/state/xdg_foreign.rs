@@ -23,7 +23,7 @@ use std::{
 
 struct Exported {
     surface: WlSurface,
-    child: Option<(WlSurface, ZxdgImportedV2)>,
+    children: HashMap<WlSurface, ZxdgImportedV2>,
     imported_by: HashSet<ZxdgImportedV2>,
 }
 
@@ -45,6 +45,31 @@ impl XdgForeign {
             .get(handle)
             .map(|entry| entry.surface.clone())
             .filter(Resource::is_alive)
+    }
+
+    fn revoke(&mut self, handle: &str) {
+        if let Some(mut entry) = self.exported.remove(handle) {
+            entry.clear_children(None);
+            for imported in entry.imported_by {
+                if imported.is_alive() {
+                    imported.destroyed();
+                }
+            }
+        }
+    }
+
+    pub(super) fn remove_toplevel(&mut self, surface: &WlSurface) {
+        let handles: Vec<_> = self
+            .exported
+            .iter_mut()
+            .filter_map(|(handle, entry)| {
+                entry.children.remove(surface);
+                (entry.surface == *surface).then(|| handle.clone())
+            })
+            .collect();
+        for handle in handles {
+            self.revoke(&handle);
+        }
     }
 }
 
@@ -89,38 +114,24 @@ fn is_valid_parent(child: &WlSurface, parent: &WlSurface) -> bool {
     false
 }
 
-fn invalidate_relationship(state: &mut State, handle: &str, only_for: Option<&ZxdgImportedV2>) {
-    let Some(entry) = state.xdg_foreign_state.exported.get_mut(handle) else {
-        return;
-    };
-    let Some((child, owner)) = entry.child.as_ref() else {
-        return;
-    };
-    if only_for.is_some_and(|res| res != owner) {
-        return;
-    }
-    let parent = entry.surface.clone();
-    let child = child.clone();
-    entry.child = None;
-    let mut changed = false;
-    compositor::with_states(&child, |states| {
-        if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
-            let mut role = data.lock().unwrap();
-            if role.parent.as_ref() == Some(&parent) {
-                role.parent = None;
-                changed = true;
+impl Exported {
+    fn clear_children(&mut self, only_for: Option<&ZxdgImportedV2>) {
+        self.children.retain(|child, owner| {
+            if only_for.is_some_and(|res| res != owner) {
+                return true;
             }
-        }
-    });
-    if changed
-        && let Some(toplevel) = state
-            .xdg_shell_state
-            .toplevel_surfaces()
-            .iter()
-            .find(|toplevel| *toplevel.wl_surface() == child)
-            .cloned()
-    {
-        state.adopt_dialog(&toplevel);
+            if child.is_alive() {
+                compositor::with_states(child, |states| {
+                    if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
+                        let mut role = data.lock().unwrap();
+                        if role.parent.as_ref() == Some(&self.surface) {
+                            role.parent = None;
+                        }
+                    }
+                });
+            }
+            false
+        });
     }
 }
 
@@ -141,7 +152,7 @@ impl Dispatch<ZxdgExporterV2, ()> for State {
     fn request(
         state: &mut Self,
         _: &Client,
-        _: &ZxdgExporterV2,
+        resource: &ZxdgExporterV2,
         request: zxdg_exporter_v2::Request,
         _: &(),
         _: &DisplayHandle,
@@ -150,12 +161,24 @@ impl Dispatch<ZxdgExporterV2, ()> for State {
         if let zxdg_exporter_v2::Request::ExportToplevel { id, surface } = request {
             let handle = new_handle();
             let exported = init.init(id, handle.clone());
+            if !state
+                .xdg_shell_state
+                .toplevel_surfaces()
+                .iter()
+                .any(|top| top.wl_surface() == &surface)
+            {
+                resource.post_error(
+                    zxdg_exporter_v2::Error::InvalidSurface,
+                    "expected an xdg_toplevel",
+                );
+                return;
+            }
             exported.handle(handle.clone());
             state.xdg_foreign_state.exported.insert(
                 handle,
                 Exported {
                     surface,
-                    child: None,
+                    children: HashMap::new(),
                     imported_by: HashSet::new(),
                 },
             );
@@ -176,12 +199,7 @@ impl Dispatch<ZxdgExportedV2, String> for State {
     }
 
     fn destroyed(state: &mut Self, _: ClientId, _: &ZxdgExportedV2, handle: &String) {
-        invalidate_relationship(state, handle, None);
-        if let Some(entry) = state.xdg_foreign_state.exported.remove(handle) {
-            for imported in entry.imported_by {
-                imported.destroyed();
-            }
-        }
+        state.xdg_foreign_state.revoke(handle);
     }
 }
 
@@ -230,38 +248,40 @@ impl Dispatch<ZxdgImportedV2, String> for State {
         _: &mut DataInit<'_, Self>,
     ) {
         if let zxdg_imported_v2::Request::SetParentOf { surface: child } = request
-            && let Some(entry) = state.xdg_foreign_state.exported.get_mut(handle)
+            && let Some(parent) = state.xdg_foreign_state.exported_surface(handle)
         {
-            let parent = entry.surface.clone();
-            let mut invalid = false;
-            let mut changed = false;
-            compositor::with_states(&child, |states| {
-                if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
-                    if is_valid_parent(&child, &parent) {
-                        let mut role = data.lock().unwrap();
-                        changed = role.parent.as_ref() != Some(&parent);
-                        role.parent = Some(parent.clone());
-                    } else {
-                        invalid = true;
-                    }
-                }
-            });
-            if invalid {
+            let Some(toplevel) = state
+                .xdg_shell_state
+                .toplevel_surfaces()
+                .iter()
+                .find(|top| top.wl_surface() == &child)
+                .cloned()
+            else {
+                resource.post_error(
+                    zxdg_imported_v2::Error::InvalidSurface,
+                    "expected an xdg_toplevel",
+                );
+                return;
+            };
+            if !is_valid_parent(&child, &parent) {
                 resource.post_error(
                     zxdg_imported_v2::Error::InvalidSurface,
                     "invalid parent relationship",
                 );
                 return;
             }
-            entry.child = Some((child.clone(), resource.clone()));
-            if changed
-                && let Some(toplevel) = state
-                    .xdg_shell_state
-                    .toplevel_surfaces()
-                    .iter()
-                    .find(|toplevel| *toplevel.wl_surface() == child)
-                    .cloned()
-            {
+            // A second handle for the same parent can supersede an earlier import.
+            for entry in state.xdg_foreign_state.exported.values_mut() {
+                entry.children.remove(&child);
+            }
+            let entry = state.xdg_foreign_state.exported.get_mut(handle).unwrap();
+            entry.children.insert(child.clone(), resource.clone());
+            let changed = compositor::with_states(&child, |states| {
+                let data = states.data_map.get::<XdgToplevelSurfaceData>().unwrap();
+                let mut role = data.lock().unwrap();
+                role.parent.replace(parent.clone()).as_ref() != Some(&parent)
+            });
+            if changed {
                 state.adopt_dialog(&toplevel);
             }
         }
@@ -270,7 +290,7 @@ impl Dispatch<ZxdgImportedV2, String> for State {
     fn destroyed(state: &mut Self, _: ClientId, resource: &ZxdgImportedV2, handle: &String) {
         if let Some(entry) = state.xdg_foreign_state.exported.get_mut(handle) {
             entry.imported_by.remove(resource);
+            entry.clear_children(Some(resource));
         }
-        invalidate_relationship(state, handle, Some(resource));
     }
 }

@@ -169,11 +169,13 @@ By default, file dialogs use your installed graphical portal (`gtk`, `kde`, or `
 file_chooser = "explorer"
 ```
 
-To use an external terminal file chooser such as `xdg-desktop-portal-termfilechooser` (`yazi` / `lf`), override the route in `~/.config/xdg-desktop-portal/ratspace-portals.conf`:
+Explorer matches MIME filters by filename extension. It rejects the entire `SaveFiles` request if a proposed name is invalid or contains a directory. Switching back to `system` closes pending Explorer dialogs. If your portal frontend runs without a systemd user manager, restart it after changing routes.
+
+Ratspace upgrades its own defaults in `$XDG_DATA_HOME/xdg-desktop-portal` and leaves custom routes unchanged. To use an external terminal file chooser such as `xdg-desktop-portal-termfilechooser` (`yazi` / `lf`), override the route in `~/.config/xdg-desktop-portal/ratspace-portals.conf`:
 
 ```ini
 [preferred]
-default=gtk;kde;lxqt;*
+default=gtk;kde;lxqt
 org.freedesktop.impl.portal.Settings=ratspace;gtk;kde
 org.freedesktop.impl.portal.Screenshot=ratspace
 org.freedesktop.impl.portal.FileChooser=termfilechooser
