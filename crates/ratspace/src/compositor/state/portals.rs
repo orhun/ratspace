@@ -214,10 +214,10 @@ impl State {
             let _ = reply.try_send(FileChooserReply::Cancelled);
             return;
         }
-        if self.space.visible
-            && let Err(error) = self.toggle_space(false)
+        if self.space.transition.is_some()
+            && let Err(error) = self.finish_space_animations()
         {
-            eprintln!("ratspace: leave space for file chooser: {error:#}");
+            eprintln!("ratspace: finish space animation for file chooser: {error:#}");
         }
         let parent = self
             .portal_parent_pane(parent_window)
@@ -260,7 +260,11 @@ impl State {
             return;
         }
 
-        let (cols, rows) = self.terminal_size();
+        let (cols, rows) = if self.space.visible {
+            self.space.layout_size
+        } else {
+            self.terminal_size()
+        };
         let width = ((u32::from(cols) * 72) / 100)
             .max(40)
             .min(u32::from(cols.max(1))) as u16;
@@ -296,12 +300,14 @@ impl State {
         pane.set_component_title(&request.title);
         let _ = pane.resize(inner.width.max(1), inner.height.max(1));
 
-        if switching_tab {
-            self.tab_transition = None;
-            self.pane_animations.clear();
-            self.pending_pane_geometry = None;
-        } else {
-            self.begin_pane_animation();
+        if !self.space.visible {
+            if switching_tab {
+                self.tab_transition = None;
+                self.pane_animations.clear();
+                self.pending_pane_geometry = None;
+            } else {
+                self.begin_pane_animation();
+            }
         }
         let opened = self
             .multiplexer
@@ -312,12 +318,22 @@ impl State {
             let _ = reply.try_send(FileChooserReply::Failed);
             return;
         };
-        if !switching_tab {
-            self.finish_pane_animation();
-        }
-        self.set_app_focus(None);
-        if let Err(error) = self.resize_terminal() {
-            eprintln!("ratspace: resize file chooser: {error:#}");
+        if self.space.visible {
+            self.relocate_space_pane(opened_id);
+            let target = super::space::Target::Terminal(opened_id);
+            self.space.selected = Some(target.clone());
+            self.space_focus(Some(target));
+            if let Err(error) = self.update_space_placements(true) {
+                eprintln!("ratspace: place file chooser in space: {error:#}");
+            }
+        } else {
+            if !switching_tab {
+                self.finish_pane_animation();
+            }
+            self.set_app_focus(None);
+            if let Err(error) = self.resize_terminal() {
+                eprintln!("ratspace: resize file chooser: {error:#}");
+            }
         }
         self.request_redraw();
         self.pending_choosers.push(PendingFileChooser {

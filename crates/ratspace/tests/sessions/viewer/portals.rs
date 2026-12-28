@@ -971,7 +971,58 @@ fn file_chooser_portal_opens_explorer_dialog_and_handles_modes_and_cancellation(
     assert!(results.is_empty());
     until(|| find_floating_explorer(&home, "files").is_none());
 
-    // 8. Reload toggles file_chooser back to "system" without error, and viewer detach cancels active dialogs.
+    // 8. Opening FileChooser in Space mode stays in Space mode before, during, and after selection.
+    home.run(&["-s", "files", "mode", "space"]);
+    assert_eq!(
+        home.run(&["-s", "files", "workspace", "snapshot"])["mode"],
+        "space"
+    );
+    let call_addr = addr.clone();
+    let folder_opt = folder_bytes.clone();
+    let space_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle =
+            ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc8s").unwrap();
+        let options = HashMap::from([
+            ("current_folder", Variant::from(folder_opt)),
+            ("directory", Variant::Bool(true)),
+        ]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "OpenFile",
+                &(handle, "", "", "Space Folder", options),
+            )
+            .unwrap()
+    });
+    wait_for_explorer_text(&home, "files", "Select this folder");
+    assert_eq!(
+        home.run(&["-s", "files", "workspace", "snapshot"])["mode"],
+        "space"
+    );
+    viewer.key(36, true);
+    viewer.key(36, false);
+    let (response, results) = space_call.join().unwrap();
+    assert_eq!(response, 0);
+    let uris: Vec<String> = results
+        .get("uris")
+        .unwrap()
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(percent_decode_path(&uris[0]), root);
+    until(|| find_floating_explorer(&home, "files").is_none());
+    assert_eq!(
+        home.run(&["-s", "files", "workspace", "snapshot"])["mode"],
+        "space"
+    );
+    home.run(&["-s", "files", "mode", "multiplexer"]);
+
+    // 9. Reload toggles file_chooser back to "system" without error, and viewer detach cancels active dialogs.
     home.config("[bar]\ncommand = []\n[compositor]\nfile_chooser = \"system\"\n");
     home.run(&["-s", "files", "reload"]);
     let call_addr = addr.clone();
