@@ -3,14 +3,23 @@ use super::{Home, Viewer, until};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs::File,
+    fs::{self, File},
     io::{BufRead, BufReader},
-    os::unix::fs::FileExt,
+    os::unix::{fs::FileExt, net::UnixStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
+};
+use wayland_client::{
+    Connection as WaylandConnection, Dispatch, QueueHandle, delegate_noop,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+};
+use wayland_protocols::{
+    xdg::foreign::zv2::client::{zxdg_exported_v2, zxdg_exporter_v2},
+    xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 use zbus::{
     blocking::{Connection, Proxy, connection::Builder},
@@ -21,6 +30,7 @@ const NAME: &str = "org.freedesktop.impl.portal.desktop.ratspace";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const SETTINGS: &str = "org.freedesktop.impl.portal.Settings";
 const SCREENSHOT: &str = "org.freedesktop.impl.portal.Screenshot";
+const FILE_CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
 const REQUEST: &str = "org.freedesktop.impl.portal.Request";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 
@@ -506,6 +516,481 @@ fn screenshot_and_pick_color_portals_capture_pixels_and_honor_cancellation() {
             .unwrap()
     });
     wait_for_picker(&viewer, &screen, 800);
+    drop(viewer);
+    let (response, results) = detach_call.join().unwrap();
+    assert_eq!(response, 1);
+    assert!(results.is_empty());
+}
+
+#[derive(Default)]
+struct ForeignClient {
+    configured: bool,
+    exported_handle: Option<String>,
+}
+
+delegate_noop!(ForeignClient: ignore wl_compositor::WlCompositor);
+delegate_noop!(ForeignClient: ignore wl_surface::WlSurface);
+delegate_noop!(ForeignClient: ignore wl_shm::WlShm);
+delegate_noop!(ForeignClient: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(ForeignClient: ignore wl_buffer::WlBuffer);
+delegate_noop!(ForeignClient: ignore xdg_toplevel::XdgToplevel);
+delegate_noop!(ForeignClient: ignore zxdg_exporter_v2::ZxdgExporterV2);
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for ForeignClient {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &WaylandConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for ForeignClient {
+    fn event(
+        _: &mut Self,
+        wm: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &WaylandConnection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, ()> for ForeignClient {
+    fn event(
+        state: &mut Self,
+        surface: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &WaylandConnection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            state.configured = true;
+        }
+    }
+}
+
+impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, ()> for ForeignClient {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_exported_v2::ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        _: &(),
+        _: &WaylandConnection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event {
+            state.exported_handle = Some(handle);
+        }
+    }
+}
+
+fn find_floating_explorer(home: &Home, session: &str) -> Option<(String, String)> {
+    let snap = home.run(&["-s", session, "workspace", "snapshot"]);
+    let pane = snap["panes"]
+        .as_array()?
+        .iter()
+        .find(|p| p["floating"] == true && p["component"] == "explorer")?;
+    let id = pane["id"].as_str()?.to_owned();
+    let tab_id = pane["tab"].as_str()?;
+    let tab_number = snap["tabs"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"].as_str() == Some(tab_id))?["number"]
+        .as_str()?
+        .to_owned();
+    Some((id, tab_number))
+}
+
+fn wait_for_explorer_text(home: &Home, session: &str, needle: &str) -> (String, String) {
+    let mut found = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let Some((id, tab)) = find_floating_explorer(home, session) {
+            let inspected = home.run(&["-s", session, "component", "inspect", &id]);
+            if inspected["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(needle))
+            {
+                found = Some((id, tab));
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    found.unwrap_or_else(|| {
+        let snap = home.run(&["-s", session, "workspace", "snapshot"]);
+        let inspected = find_floating_explorer(home, session)
+            .map(|(id, _)| home.run(&["-s", session, "component", "inspect", &id]));
+        panic!(
+            "timed out waiting for explorer text {needle:?}\nsnap={snap}\ninspected={inspected:?}"
+        );
+    })
+}
+
+#[test]
+fn file_chooser_portal_opens_explorer_dialog_and_handles_modes_and_cancellation() {
+    let home = Home::new();
+    home.config(
+        "[bar]\ncommand = []\n[compositor]\nfile_chooser = \"explorer\"\n\
+         [compositor.animations]\nenabled = false\n",
+    );
+    let Some((_bus, addr, conn)) = bus(&home) else {
+        return;
+    };
+    let info = open_clean_qt(&home, &["open", "files", "--size", "1000x600"]);
+    let (viewer, _screen) = attach_tty(&info, 1000, 600);
+    let settings = Proxy::new(&conn, NAME, PATH, SETTINGS).unwrap();
+    until(|| {
+        settings
+            .call::<_, _, OwnedValue>("ReadOne", &(APPEARANCE, "color-scheme"))
+            .is_ok()
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("alpha.png"), "png").unwrap();
+    fs::write(root.join("beta.txt"), "txt").unwrap();
+    let mut folder_bytes = root.as_os_str().as_encoded_bytes().to_vec();
+    folder_bytes.push(0);
+
+    // 1. OpenFile with current_folder + filter + wayland:<handle> parent linking across tabs.
+    home.run(&["-s", "files", "spawn", "--tab", "2"]);
+    let wl_path = info["wayland_display"].as_str().unwrap();
+    let wl_conn = WaylandConnection::from_socket(UnixStream::connect(wl_path).unwrap()).unwrap();
+    let (globals, mut queue) = registry_queue_init::<ForeignClient>(&wl_conn).unwrap();
+    let q = queue.handle();
+    let compositor: wl_compositor::WlCompositor = globals.bind(&q, 1..=6, ()).unwrap();
+    let shm: wl_shm::WlShm = globals.bind(&q, 1..=1, ()).unwrap();
+    let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=5, ()).unwrap();
+    let exporter: zxdg_exporter_v2::ZxdgExporterV2 = globals.bind(&q, 1..=1, ()).unwrap();
+    let wl_surface = compositor.create_surface(&q, ());
+    let xdg_surface = wm.get_xdg_surface(&wl_surface, &q, ());
+    let _toplevel = xdg_surface.get_toplevel(&q, ());
+    wl_surface.commit();
+    let mut client = ForeignClient::default();
+    while !client.configured {
+        queue.blocking_dispatch(&mut client).unwrap();
+    }
+    let shm_file = tempfile::tempfile().unwrap();
+    shm_file.set_len(4).unwrap();
+    let pool = shm.create_pool(std::os::fd::AsFd::as_fd(&shm_file), 4, &q, ());
+    let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Abgr8888, &q, ());
+    wl_surface.attach(Some(&buffer), 0, 0);
+    wl_surface.commit();
+    let _exported = exporter.export_toplevel(&wl_surface, &q, ());
+    queue.roundtrip(&mut client).unwrap();
+    let parent_window = format!("wayland:{}", client.exported_handle.take().unwrap());
+    until(|| {
+        !home
+            .run(&["-s", "files", "app", "list"])
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    // Switch back to tab 1; the exported parent lives on tab 2.
+    home.run(&["-s", "files", "tab", "focus", "1"]);
+
+    let call_addr = addr.clone();
+    let folder_opt = folder_bytes.clone();
+    let open_parent = parent_window.clone();
+    let open_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc1").unwrap();
+        let filters = Variant::from(vec![("PNG".to_owned(), vec![(0u32, "*.png".to_owned())])]);
+        let options = HashMap::from([
+            ("current_folder", Variant::from(folder_opt)),
+            ("filters", filters),
+        ]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "OpenFile",
+                &(
+                    handle,
+                    "org.example.App",
+                    open_parent.as_str(),
+                    "Open PNG",
+                    options,
+                ),
+            )
+            .unwrap()
+    });
+    let (pane_id, tab_number) = wait_for_explorer_text(&home, "files", "alpha.png");
+    assert_eq!(tab_number, "2");
+    let text = home.run(&["-s", "files", "component", "inspect", &pane_id])["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!text.contains("beta.txt"));
+    // Entries are: 0="..", 1="sub", 2="alpha.png". Move down twice then Enter.
+    for key in [116, 116, 36] {
+        viewer.key(key, true);
+        viewer.key(key, false);
+    }
+    let (response, results) = open_call.join().unwrap();
+    assert_eq!(response, 0);
+    let uris: Vec<String> = results
+        .get("uris")
+        .unwrap()
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(uris.len(), 1);
+    assert_eq!(percent_decode_path(&uris[0]), root.join("alpha.png"));
+    let filter: (String, Vec<(u32, String)>) = results
+        .get("current_filter")
+        .unwrap()
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(filter, ("PNG".into(), vec![(0, "*.png".into())]));
+    until(|| find_floating_explorer(&home, "files").is_none());
+
+    // 2. OpenFile with multiple=true: mark alpha.png and beta.txt with Space, confirm with Enter.
+    let call_addr = addr.clone();
+    let folder_opt = folder_bytes.clone();
+    let multi_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc2").unwrap();
+        let options = HashMap::from([
+            ("current_folder", Variant::from(folder_opt)),
+            ("multiple", Variant::Bool(true)),
+        ]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "OpenFile",
+                &(handle, "", "", "Open Multiple", options),
+            )
+            .unwrap()
+    });
+    wait_for_explorer_text(&home, "files", "beta.txt");
+    // Entries: 0="..", 1="sub", 2="alpha.png", 3="beta.txt".
+    for key in [116, 116, 65, 116, 65, 36] {
+        viewer.key(key, true);
+        viewer.key(key, false);
+    }
+    let (response, results) = multi_call.join().unwrap();
+    assert_eq!(response, 0);
+    let uris: Vec<String> = results
+        .get("uris")
+        .unwrap()
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let paths: Vec<_> = uris.iter().map(|u| percent_decode_path(u)).collect();
+    assert_eq!(paths, vec![root.join("alpha.png"), root.join("beta.txt")]);
+    until(|| find_floating_explorer(&home, "files").is_none());
+
+    // 3. OpenFile with directory=true selects current folder on Enter.
+    let call_addr = addr.clone();
+    let folder_opt = folder_bytes.clone();
+    let dir_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc3").unwrap();
+        let options = HashMap::from([
+            ("current_folder", Variant::from(folder_opt)),
+            ("directory", Variant::Bool(true)),
+        ]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "OpenFile",
+                &(handle, "", "", "Pick Folder", options),
+            )
+            .unwrap()
+    });
+    wait_for_explorer_text(&home, "files", "Select this folder");
+    viewer.key(36, true);
+    viewer.key(36, false);
+    let (response, results) = dir_call.join().unwrap();
+    assert_eq!(response, 0);
+    let uris: Vec<String> = results
+        .get("uris")
+        .unwrap()
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(uris.len(), 1);
+    assert_eq!(percent_decode_path(&uris[0]), root);
+    until(|| find_floating_explorer(&home, "files").is_none());
+
+    // 4. SaveFile with current_name confirms immediately on Enter.
+    let call_addr = addr.clone();
+    let folder_opt = folder_bytes.clone();
+    let save_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc4").unwrap();
+        let options = HashMap::from([
+            ("current_folder", Variant::from(folder_opt)),
+            ("current_name", Variant::from("report.pdf")),
+        ]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "SaveFile",
+                &(handle, "", "", "Save Report", options),
+            )
+            .unwrap()
+    });
+    wait_for_explorer_text(&home, "files", "report.pdf");
+    viewer.key(36, true);
+    viewer.key(36, false);
+    let (response, results) = save_call.join().unwrap();
+    assert_eq!(response, 0);
+    let uris: Vec<String> = results
+        .get("uris")
+        .unwrap()
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(uris.len(), 1);
+    assert_eq!(percent_decode_path(&uris[0]), root.join("report.pdf"));
+    until(|| find_floating_explorer(&home, "files").is_none());
+
+    // 5. SaveFiles returns sanitized filenames inside selected directory.
+    let call_addr = addr.clone();
+    let folder_opt = folder_bytes.clone();
+    let save_files_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc5").unwrap();
+        let files = vec![
+            b"one.txt\0".to_vec(),
+            b"../escape.txt\0".to_vec(),
+            b"two.txt\0".to_vec(),
+        ];
+        let options = HashMap::from([
+            ("current_folder", Variant::from(folder_opt)),
+            ("files", Variant::from(files)),
+        ]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "SaveFiles",
+                &(handle, "", "", "Save Batch", options),
+            )
+            .unwrap()
+    });
+    wait_for_explorer_text(&home, "files", "Select this folder");
+    viewer.key(36, true);
+    viewer.key(36, false);
+    let (response, results) = save_files_call.join().unwrap();
+    assert_eq!(response, 0);
+    let uris: Vec<String> = results
+        .get("uris")
+        .unwrap()
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let paths: Vec<_> = uris.iter().map(|u| percent_decode_path(u)).collect();
+    assert_eq!(paths, vec![root.join("one.txt"), root.join("two.txt")]);
+    until(|| find_floating_explorer(&home, "files").is_none());
+
+    // 6. Esc cancels OpenFile with response == 1.
+    let call_addr = addr.clone();
+    let folder_opt = folder_bytes.clone();
+    let esc_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc6").unwrap();
+        let options = HashMap::from([("current_folder", Variant::from(folder_opt))]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "OpenFile",
+                &(handle, "", "", "Cancel Esc", options),
+            )
+            .unwrap()
+    });
+    wait_for_explorer_text(&home, "files", "alpha.png");
+    viewer.key(9, true);
+    viewer.key(9, false);
+    let (response, results) = esc_call.join().unwrap();
+    assert_eq!(response, 1);
+    assert!(results.is_empty());
+    until(|| find_floating_explorer(&home, "files").is_none());
+
+    // 7. Request.Close cancels OpenFile and closes the chooser pane.
+    let close_path = "/org/freedesktop/portal/desktop/request/t/fc7";
+    let call_addr = addr.clone();
+    let folder_opt = folder_bytes.clone();
+    let close_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle = ObjectPath::try_from(close_path).unwrap();
+        let options = HashMap::from([("current_folder", Variant::from(folder_opt))]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "OpenFile",
+                &(handle, "", "", "Cancel Close", options),
+            )
+            .unwrap()
+    });
+    wait_for_explorer_text(&home, "files", "alpha.png");
+    let req_proxy = Proxy::new(&conn, NAME, close_path, REQUEST).unwrap();
+    req_proxy.call::<_, _, ()>("Close", &()).unwrap();
+    let (response, results) = close_call.join().unwrap();
+    assert_eq!(response, 1);
+    assert!(results.is_empty());
+    until(|| find_floating_explorer(&home, "files").is_none());
+
+    // 8. Reload toggles file_chooser back to "system" without error, and viewer detach cancels active dialogs.
+    home.config("[bar]\ncommand = []\n[compositor]\nfile_chooser = \"system\"\n");
+    home.run(&["-s", "files", "reload"]);
+    let call_addr = addr.clone();
+    let detach_call = thread::spawn(move || {
+        let conn = Builder::address(call_addr.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let proxy = Proxy::new(&conn, NAME, PATH, FILE_CHOOSER).unwrap();
+        let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/t/fc8").unwrap();
+        let options = HashMap::from([("current_folder", Variant::from(folder_bytes))]);
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "OpenFile",
+                &(handle, "", "", "Cancel Detach", options),
+            )
+            .unwrap()
+    });
+    wait_for_explorer_text(&home, "files", "alpha.png");
     drop(viewer);
     let (response, results) = detach_call.join().unwrap();
     assert_eq!(response, 1);
