@@ -24,6 +24,8 @@ scale = 1.0 # TTY only, 1.0 to 4.0. Restart or reattach to apply.
 TERM = "xterm-256color"
 XDG_SESSION_TYPE = "wayland"
 ELECTRON_OZONE_PLATFORM_HINT = "wayland"
+QT_QPA_PLATFORM = "wayland;xcb"
+# QT_QPA_PLATFORMTHEME = "xdgdesktopportal"
 
 # [window_groups]
 # firefox = [1, 2]

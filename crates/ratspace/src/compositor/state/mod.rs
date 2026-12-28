@@ -433,6 +433,7 @@ impl State {
             window_groups: config.window_groups.clone(),
             host: PaneHost {
                 headless,
+                tty: false,
                 signal,
                 display: socket_name,
                 x11_display: None,

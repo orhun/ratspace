@@ -238,6 +238,7 @@ impl State {
                     _ => 60_000, // Older viewers omit the refresh rate.
                 };
                 attachment.tty = tty;
+                self.host.tty = tty;
                 attachment.resize = Some((width, height, scale));
                 self.request_redraw();
             }

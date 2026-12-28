@@ -11,6 +11,7 @@ use std::{
 
 pub(crate) struct PaneHost {
     pub headless: bool,
+    pub tty: bool,
     pub display: OsString,
     pub x11_display: Option<String>,
     pub activation: Option<RefCell<XdgActivationState>>,
@@ -19,6 +20,28 @@ pub(crate) struct PaneHost {
 }
 
 impl PaneHost {
+    pub(crate) fn desktop_name(&self) -> Option<&'static str> {
+        Self::resolve_desktop_name(
+            self.headless,
+            self.tty,
+            self.environment.contains_key("XDG_CURRENT_DESKTOP"),
+            std::env::var_os("XDG_CURRENT_DESKTOP").as_deref(),
+        )
+    }
+
+    fn resolve_desktop_name(
+        headless: bool,
+        tty: bool,
+        configured: bool,
+        inherited: Option<&std::ffi::OsStr>,
+    ) -> Option<&'static str> {
+        if configured {
+            return None;
+        }
+        let unset = inherited.is_none_or(|v| v.is_empty());
+        ((headless && unset) || tty).then_some("ratspace")
+    }
+
     pub(super) fn set_pane_env(&self, command: &mut Command, id: super::PaneId) {
         self.set_workspace_env(command);
         command.env("RATSPACE_PANE", id.external());
@@ -54,6 +77,9 @@ impl PaneHost {
             .env_remove("WAYLAND_SOCKET")
             .env("WAYLAND_DISPLAY", &self.display)
             .env_remove("RATSPACE_PANE");
+        if let Some(desktop) = self.desktop_name() {
+            command.env("XDG_CURRENT_DESKTOP", desktop);
+        }
         if !self.environment.contains_key("DISPLAY") {
             if let Some(x11) = &self.x11_display {
                 command.env("DISPLAY", x11);
@@ -137,5 +163,36 @@ impl WakeOnDrop {
 impl Drop for WakeOnDrop {
     fn drop(&mut self) {
         self.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PaneHost;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn desktop_name_defaults_to_ratspace_only_when_unset_or_on_tty() {
+        assert_eq!(
+            PaneHost::resolve_desktop_name(true, false, false, None),
+            Some("ratspace")
+        );
+        assert_eq!(
+            PaneHost::resolve_desktop_name(true, false, false, Some(OsStr::new(""))),
+            Some("ratspace")
+        );
+        assert_eq!(
+            PaneHost::resolve_desktop_name(true, false, false, Some(OsStr::new("GNOME"))),
+            None
+        );
+        assert_eq!(
+            PaneHost::resolve_desktop_name(true, true, false, Some(OsStr::new("GNOME"))),
+            Some("ratspace")
+        );
+        assert_eq!(PaneHost::resolve_desktop_name(true, true, true, None), None);
+        assert_eq!(
+            PaneHost::resolve_desktop_name(false, false, false, None),
+            None
+        );
     }
 }
