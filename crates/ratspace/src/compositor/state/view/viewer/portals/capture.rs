@@ -9,9 +9,11 @@ use std::{
 };
 
 const ROUTES: &str = include_str!("../../../../../../config/ratspace-portals.conf");
-const ROUTES_EXPLORER: &str = "[preferred]\ndefault=gtk;kde;lxqt;*\norg.freedesktop.impl.portal.Settings=ratspace;gtk;kde;*\norg.freedesktop.impl.portal.Screenshot=ratspace\norg.freedesktop.impl.portal.FileChooser=ratspace;gtk;kde;lxqt;*\norg.freedesktop.impl.portal.ScreenCast=wlr\n";
+const ROUTES_EXPLORER: &str = "[preferred]\ndefault=gtk;kde;lxqt;*\norg.freedesktop.impl.portal.Settings=ratspace;gtk;kde\norg.freedesktop.impl.portal.Screenshot=ratspace\norg.freedesktop.impl.portal.FileChooser=ratspace;gtk;kde;lxqt;*\norg.freedesktop.impl.portal.ScreenCast=wlr\n";
 const LEGACY_ROUTES_P0: &str =
     "[preferred]\ndefault=gtk;kde;lxqt;*\norg.freedesktop.impl.portal.ScreenCast=wlr\n";
+const LEGACY_ROUTES_P2: &str = "[preferred]\ndefault=gtk;kde;lxqt;*\norg.freedesktop.impl.portal.Settings=ratspace;gtk;kde;*\norg.freedesktop.impl.portal.Screenshot=ratspace\norg.freedesktop.impl.portal.ScreenCast=wlr\n";
+const LEGACY_ROUTES_P3: &str = "[preferred]\ndefault=gtk;kde;lxqt;*\norg.freedesktop.impl.portal.Settings=ratspace;gtk;kde;*\norg.freedesktop.impl.portal.Screenshot=ratspace\norg.freedesktop.impl.portal.FileChooser=ratspace;gtk;kde;lxqt;*\norg.freedesktop.impl.portal.ScreenCast=wlr\n";
 const ROUTES_REL: &str = "xdg-desktop-portal/ratspace-portals.conf";
 
 const PORTAL: &str = include_str!("../../../../../../config/ratspace.portal");
@@ -59,6 +61,8 @@ fn is_managed_routes(text: &str) -> bool {
     trimmed == ROUTES.trim()
         || trimmed == ROUTES_EXPLORER.trim()
         || trimmed == LEGACY_ROUTES_P0.trim()
+        || trimmed == LEGACY_ROUTES_P2.trim()
+        || trimmed == LEGACY_ROUTES_P3.trim()
 }
 
 fn is_managed_portal(text: &str) -> bool {

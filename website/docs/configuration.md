@@ -174,7 +174,7 @@ To use an external terminal file chooser such as `xdg-desktop-portal-termfilecho
 ```ini
 [preferred]
 default=gtk;kde;lxqt;*
-org.freedesktop.impl.portal.Settings=ratspace;gtk;kde;*
+org.freedesktop.impl.portal.Settings=ratspace;gtk;kde
 org.freedesktop.impl.portal.Screenshot=ratspace
 org.freedesktop.impl.portal.FileChooser=termfilechooser
 org.freedesktop.impl.portal.ScreenCast=wlr
