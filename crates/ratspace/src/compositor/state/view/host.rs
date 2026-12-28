@@ -366,6 +366,8 @@ impl State {
         self.release_buttons();
         self.host_focus(false);
         self.cast.stop();
+        self.deactivate_portals();
+        self.host.tty = false;
         self.remove_viewer_clipboard();
         if let Some(writer) = &mut self.checkpoints {
             writer.due = Some(std::time::Instant::now());
@@ -429,11 +431,15 @@ impl State {
         true
     }
 
-    fn sync_viewer_cursor(&mut self) -> Result<()> {
-        let icon = match self.pointer_cursor() {
-            Some((_, CursorImageStatus::Named(icon))) => Some(icon),
-            Some(_) => None,
-            None => Some(CursorIcon::Default),
+    pub(in crate::compositor::state) fn sync_viewer_cursor(&mut self) -> Result<()> {
+        let icon = if let Some(icon) = self.cast.picker_cursor() {
+            Some(icon)
+        } else {
+            match self.pointer_cursor() {
+                Some((_, CursorImageStatus::Named(icon))) => Some(icon),
+                Some(_) => None,
+                None => Some(CursorIcon::Default),
+            }
         };
         if let Some(peer) = &mut self.attachment
             && peer.cursor != icon
@@ -480,6 +486,9 @@ impl State {
                 if first {
                     let tty = peer.tty;
                     self.activate_notifications(tty);
+                    if tty {
+                        self.activate_portals();
+                    }
                     self.wallpaper.load_or_warn();
                 }
                 self.set_output_size(width, height, scale)?;
@@ -513,6 +522,9 @@ impl State {
                 peer.stats.sent += 1;
             } else {
                 peer.stats.unchanged += 1;
+            }
+            if self.cast.has_pending_screenshot() {
+                self.finish_pending_screenshot();
             }
             if self.cast.active() {
                 self.present_cast(pending);

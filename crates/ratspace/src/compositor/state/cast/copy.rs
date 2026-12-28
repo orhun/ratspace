@@ -107,6 +107,52 @@ impl State {
         let (bytes, stride) = memory.pixels().context("missing front buffer")?;
         copy_shm(buffer, rect, bytes, stride, sprite)
     }
+
+    pub(super) fn read_front_pixels(&self, rect: Rect) -> Result<image::RgbaImage> {
+        ensure!(
+            !rect.is_empty() && Rect::from_size(self.output_size.into()).contains_rect(rect),
+            "invalid capture area"
+        );
+        let mut view = self
+            .attachment
+            .as_ref()
+            .and_then(|a| a.surface.as_ref())
+            .context("display detached")?
+            .borrow_mut();
+        let (w, h) = (rect.size.w as u32, rect.size.h as u32);
+        let memory = match &mut *view {
+            ViewSurface::Software(s) => s,
+            ViewSurface::Readback(s) => s.memory(),
+            ViewSurface::Direct(s) => {
+                let src = s.front().context("missing front buffer")?;
+                let gpu = self.session_gpu.as_ref().context("missing renderer")?;
+                let mut renderer = gpu.renderer.borrow_mut();
+                let src_target = renderer.bind(src)?;
+                let area = Rectangle::new(
+                    (rect.loc.x, rect.loc.y).into(),
+                    (rect.size.w, rect.size.h).into(),
+                );
+                let mapping = renderer.copy_framebuffer(&src_target, area, Fourcc::Abgr8888)?;
+                let pixels = renderer.map_texture(&mapping)?;
+                return image::RgbaImage::from_raw(w, h, pixels.to_owned())
+                    .context("incomplete capture");
+            }
+        };
+        let (pixels, pitch) = memory.pixels().context("missing front buffer")?;
+        let len = rect.size.w as usize * 4;
+        let start = rect.loc.y as usize * pitch + rect.loc.x as usize * 4;
+        ensure!(
+            start + (rect.size.h as usize - 1) * pitch + len <= pixels.len(),
+            "invalid frame bounds"
+        );
+        let mut out = vec![0u8; len * rect.size.h as usize];
+        for y in 0..rect.size.h as usize {
+            let src = start + y * pitch;
+            let dst = y * len;
+            out[dst..dst + len].copy_from_slice(&pixels[src..src + len]);
+        }
+        image::RgbaImage::from_raw(w, h, out).context("incomplete capture")
+    }
 }
 
 fn copy_dmabuf(

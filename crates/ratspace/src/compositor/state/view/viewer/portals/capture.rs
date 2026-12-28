@@ -9,6 +9,8 @@ use std::{
 
 const ROUTES: &str = include_str!("../../../../../../config/ratspace-portals.conf");
 const ROUTES_REL: &str = "xdg-desktop-portal/ratspace-portals.conf";
+const PORTAL: &str = include_str!("../../../../../../config/ratspace.portal");
+const PORTAL_REL: &str = "xdg-desktop-portal/portals/ratspace.portal";
 const PICKER: &str =
     "[screencast]\nchooser_type=simple\nchooser_cmd=exec \"$RATSPACE_PICKER\" portal-picker\n";
 
@@ -16,6 +18,8 @@ const PICKER: &str =
 pub(super) struct Setup {
     pub routes: bool,
     pub created_routes: bool,
+    pub portal: bool,
+    pub created_portal: bool,
     pub picker: Option<PathBuf>,
 }
 
@@ -80,6 +84,22 @@ fn configure_in(
             }
         }
     };
+    let has_portal = [data.to_path_buf()]
+        .into_iter()
+        .chain(env::split_paths(data_dirs))
+        .any(|p| p.join(PORTAL_REL).is_file());
+    let (portal, created_portal) = if has_portal {
+        (true, false)
+    } else {
+        let path = data.join(PORTAL_REL);
+        match install(&path, PORTAL) {
+            Ok(created) => (true, created),
+            Err(e) => {
+                eprintln!("ratspace: set up {}: {e}", path.display());
+                (false, false)
+            }
+        }
+    };
     let has_wlr = env::split_paths(data_dirs)
         .chain([data.to_path_buf()])
         .any(|p| p.join("xdg-desktop-portal/portals/wlr.portal").is_file());
@@ -96,6 +116,8 @@ fn configure_in(
     Setup {
         routes,
         created_routes,
+        portal,
+        created_portal,
         picker,
     }
 }
@@ -134,10 +156,13 @@ mod tests {
             Setup {
                 routes: true,
                 created_routes: true,
+                portal: true,
+                created_portal: true,
                 picker: None,
             }
         );
         assert_eq!(fs::read_to_string(data.join(ROUTES_REL)).unwrap(), ROUTES);
+        assert_eq!(fs::read_to_string(data.join(PORTAL_REL)).unwrap(), PORTAL);
         assert!(!config.join("xdg-desktop-portal-wlr/ratspace").exists());
 
         let second = configure_in(
@@ -148,6 +173,7 @@ mod tests {
             Some(exe.clone()),
         );
         assert!(!second.created_routes);
+        assert!(!second.created_portal);
 
         let wlr = sys_data.join("xdg-desktop-portal/portals/wlr.portal");
         fs::create_dir_all(wlr.parent().unwrap()).unwrap();
@@ -176,6 +202,9 @@ mod tests {
         let packaged = sys_data.join(ROUTES_REL);
         fs::create_dir_all(packaged.parent().unwrap()).unwrap();
         fs::write(&packaged, ROUTES).unwrap();
+        let packaged_portal = sys_data.join(PORTAL_REL);
+        fs::create_dir_all(packaged_portal.parent().unwrap()).unwrap();
+        fs::write(&packaged_portal, PORTAL).unwrap();
 
         let setup = configure_in(
             &config,
@@ -186,6 +215,9 @@ mod tests {
         );
         assert!(setup.routes);
         assert!(!setup.created_routes);
+        assert!(setup.portal);
+        assert!(!setup.created_portal);
         assert!(!data.join(ROUTES_REL).exists());
+        assert!(!data.join(PORTAL_REL).exists());
     }
 }

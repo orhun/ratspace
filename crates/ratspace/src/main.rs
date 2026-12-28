@@ -9,6 +9,7 @@ mod notifications;
 mod output;
 #[cfg(feature = "p2p")]
 mod p2p;
+mod portals;
 mod session;
 mod terminal;
 mod ui;

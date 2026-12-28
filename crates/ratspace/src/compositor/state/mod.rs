@@ -67,6 +67,7 @@ mod panes;
 mod pointer;
 mod polling;
 mod popups;
+mod portals;
 mod reload;
 mod workflows;
 pub(crate) use reload::Reload;
@@ -154,6 +155,10 @@ pub(crate) struct State {
     api: api::WorkspaceApi,
     inbox: crate::notifications::Inbox,
     notification_requests: Option<channel::SyncSender<crate::notifications::bus::Request>>,
+    portal: Option<portals::PortalService>,
+    portal_events: Option<channel::SyncSender<crate::portals::Event>>,
+    portal_generation: u64,
+    appearance: crate::portals::Appearance,
     xwayland: Option<xwayland::XWayland>,
     pub(super) checkpoints: Option<crate::session::store::Writer>,
     pub(super) lease: Option<crate::session::Lease>,
@@ -434,6 +439,7 @@ impl State {
             host: PaneHost {
                 headless,
                 tty: false,
+                portal_active: false,
                 signal,
                 display: socket_name,
                 x11_display: None,
@@ -474,6 +480,10 @@ impl State {
             api: api::WorkspaceApi::default(),
             inbox: crate::notifications::Inbox::new(config.notifications),
             notification_requests: None,
+            portal: None,
+            portal_events: None,
+            portal_generation: 0,
+            appearance: crate::portals::Appearance::from_config(config),
             xwayland: None,
             checkpoints: None,
             lease: None,

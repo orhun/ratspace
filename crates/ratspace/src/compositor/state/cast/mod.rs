@@ -10,6 +10,7 @@ pub(crate) use portal::choose;
 pub(super) use protocol::register;
 
 use super::State;
+use crate::portals::ScreenshotReply;
 use picker::Picker;
 use protocol::{Frame, Session};
 use smithay::{
@@ -28,12 +29,19 @@ struct Grant {
 
 type Rect = Rectangle<i32, Physical>;
 
+struct PendingScreenshot {
+    id: u64,
+    source: Source,
+    reply: async_channel::Sender<ScreenshotReply>,
+}
+
 #[derive(Default)]
 pub(super) struct Capture {
     #[cfg(feature = "tty")]
     cursors: cursor::Theme,
     managers: Vec<(i32, protocol::Manager)>,
     picker: Option<Box<Picker>>,
+    pending_screenshot: Option<PendingScreenshot>,
     grant: Option<Grant>,
     streams: Vec<Stream>,
     release: Option<u32>,
@@ -59,6 +67,10 @@ impl Capture {
         !self.streams.is_empty()
     }
 
+    pub(super) fn has_pending_screenshot(&self) -> bool {
+        self.pending_screenshot.is_some()
+    }
+
     pub(super) fn cursor_moved(&mut self) -> bool {
         let mut waiting = false;
         for stream in &mut self.streams {
@@ -79,6 +91,7 @@ impl Capture {
             }
         }
         self.picker = None;
+        self.pending_screenshot = None;
         self.grant = None;
         self.release = None;
         self.release_button = false;

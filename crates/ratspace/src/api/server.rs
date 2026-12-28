@@ -4,7 +4,7 @@ mod paste;
 pub(crate) mod stream;
 pub(crate) use paste::Paste;
 mod screenshot;
-pub(crate) use screenshot::{Frame, save_capture};
+pub(crate) use screenshot::{Frame, save_capture, save_png};
 mod session;
 mod subscription;
 pub(crate) use subscription::Subscriber;

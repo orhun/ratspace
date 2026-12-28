@@ -46,16 +46,21 @@ impl Frame {
 }
 
 // Encoding and disk I/O run on the calling client's worker, never the display loop.
-pub(crate) fn save_capture(image: image::RgbaImage) -> Result<Value> {
+pub(crate) fn save_png(image: &image::RgbaImage, prefix: &str) -> Result<std::path::PathBuf> {
     let dir = dirs::cache_dir()
         .context("no cache directory")?
         .join("ratspace/captures");
     std::fs::create_dir_all(&dir)?;
     let mut file = tempfile::Builder::new()
-        .prefix("window-")
+        .prefix(prefix)
         .suffix(".png")
         .tempfile_in(dir)?;
     image.write_to(&mut file, image::ImageFormat::Png)?;
     let (_, path) = file.keep()?;
+    Ok(path)
+}
+
+pub(crate) fn save_capture(image: image::RgbaImage) -> Result<Value> {
+    let path = save_png(&image, "window-")?;
     Ok(serde_json::json!({"path":path,"width":image.width(),"height":image.height()}))
 }

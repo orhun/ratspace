@@ -32,6 +32,7 @@ impl State {
             .and_then(x11_display)
             .or_else(|| self.host.environment.get("DISPLAY").cloned());
 
+        let qt_theme_configured = self.host.environment.contains_key("QT_QPA_PLATFORMTHEME");
         // Service activation can take seconds. Serialize rapid session switches
         // off the render thread and skip any that have already been superseded.
         static LATEST: AtomicU64 = AtomicU64::new(0);
@@ -42,7 +43,7 @@ impl State {
             .spawn(move || {
                 let _guard = UPDATE.lock().unwrap_or_else(|e| e.into_inner());
                 if LATEST.load(Ordering::Relaxed) == ticket {
-                    publish(&display, x11.as_deref());
+                    publish(&display, x11.as_deref(), qt_theme_configured);
                 }
             });
     }
@@ -62,7 +63,15 @@ fn x11_display(peer: &Path) -> Option<String> {
     (!display.is_empty()).then(|| display.to_owned())
 }
 
-fn publish(display: &Path, x11: Option<&str>) {
+fn should_set_qt_portal_theme(
+    portal_ready: bool,
+    configured: bool,
+    inherited: Option<&std::ffi::OsStr>,
+) -> bool {
+    portal_ready && !configured && inherited.is_none_or(|v| v.is_empty())
+}
+
+fn publish(display: &Path, x11: Option<&str>, qt_theme_configured: bool) {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let systemd = runtime
         .as_ref()
@@ -83,6 +92,15 @@ fn publish(display: &Path, x11: Option<&str>) {
     let setup = capture::configure();
     if let Some(exe) = &setup.picker {
         command.env("RATSPACE_PICKER", exe).arg("RATSPACE_PICKER");
+    }
+    if should_set_qt_portal_theme(
+        setup.routes && setup.portal,
+        qt_theme_configured,
+        env::var_os("QT_QPA_PLATFORMTHEME").as_deref(),
+    ) {
+        command
+            .env("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")
+            .arg("QT_QPA_PLATFORMTHEME");
     }
     publish_x11(&mut command, x11);
     let status = command
@@ -155,7 +173,11 @@ fn refresh_backend(display: &Path, service: &str, start_if_failed: bool, setup: 
         && pid != 0
         && let Ok(environ) = fs::read(format!("/proc/{pid}/environ"))
         && (if service == FRONTEND {
-            needs_routes(&environ, setup.created_routes, setup.picker.is_some())
+            needs_routes(
+                &environ,
+                setup.created_routes || setup.created_portal,
+                setup.picker.is_some(),
+            )
         } else {
             needs_rebind(&environ, display)
         })
@@ -245,6 +267,24 @@ mod tests {
         assert!(!needs_rebind(
             b"XDG_CURRENT_DESKTOP=sway\0WAYLAND_DISPLAY=wayland-1\0",
             &display
+        ));
+    }
+
+    #[test]
+    fn qt_portal_theme_export_respects_existing_configuration() {
+        use std::ffi::OsStr;
+        assert!(should_set_qt_portal_theme(true, false, None));
+        assert!(should_set_qt_portal_theme(
+            true,
+            false,
+            Some(OsStr::new(""))
+        ));
+        assert!(!should_set_qt_portal_theme(false, false, None));
+        assert!(!should_set_qt_portal_theme(true, true, None));
+        assert!(!should_set_qt_portal_theme(
+            true,
+            false,
+            Some(OsStr::new("kde"))
         ));
     }
 }

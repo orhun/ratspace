@@ -113,6 +113,8 @@
               postInstall = ''
                 install -Dm644 crates/ratspace/config/ratspace-portals.conf \
                   "$out/share/xdg-desktop-portal/ratspace-portals.conf"
+                install -Dm644 crates/ratspace/config/ratspace.portal \
+                  "$out/share/xdg-desktop-portal/portals/ratspace.portal"
                 install -Dm644 crates/ratspace/config/ratspace.desktop \
                   "$out/share/wayland-sessions/ratspace.desktop"
               '';
@@ -162,6 +164,7 @@
                 test -x '${systemdRun}'
                 grep -aFq '${systemdRun}' "$bin"
                 test -f '${ratspace}/share/xdg-desktop-portal/ratspace-portals.conf'
+                test -f '${ratspace}/share/xdg-desktop-portal/portals/ratspace.portal'
                 test -f '${ratspace}/share/wayland-sessions/ratspace.desktop'
 
                 # The session host must be the installed executable, not a wrapper's payload.

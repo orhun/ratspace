@@ -12,6 +12,7 @@ use std::{
 pub(crate) struct PaneHost {
     pub headless: bool,
     pub tty: bool,
+    pub portal_active: bool,
     pub display: OsString,
     pub x11_display: Option<String>,
     pub activation: Option<RefCell<XdgActivationState>>,
@@ -40,6 +41,27 @@ impl PaneHost {
         }
         let unset = inherited.is_none_or(|v| v.is_empty());
         ((headless && unset) || tty).then_some("ratspace")
+    }
+
+    pub(crate) fn qt_platform_theme(&self) -> Option<&'static str> {
+        Self::resolve_qt_platform_theme(
+            self.tty && self.portal_active,
+            self.environment.contains_key("QT_QPA_PLATFORMTHEME"),
+            std::env::var_os("QT_QPA_PLATFORMTHEME").as_deref(),
+        )
+    }
+
+    fn resolve_qt_platform_theme(
+        portal_active: bool,
+        configured: bool,
+        inherited: Option<&std::ffi::OsStr>,
+    ) -> Option<&'static str> {
+        if !portal_active || configured {
+            return None;
+        }
+        inherited
+            .is_none_or(|v| v.is_empty())
+            .then_some("xdgdesktopportal")
     }
 
     pub(super) fn set_pane_env(&self, command: &mut Command, id: super::PaneId) {
@@ -79,6 +101,9 @@ impl PaneHost {
             .env_remove("RATSPACE_PANE");
         if let Some(desktop) = self.desktop_name() {
             command.env("XDG_CURRENT_DESKTOP", desktop);
+        }
+        if let Some(theme) = self.qt_platform_theme() {
+            command.env("QT_QPA_PLATFORMTHEME", theme);
         }
         if !self.environment.contains_key("DISPLAY") {
             if let Some(x11) = &self.x11_display {
@@ -192,6 +217,27 @@ mod tests {
         assert_eq!(PaneHost::resolve_desktop_name(true, true, true, None), None);
         assert_eq!(
             PaneHost::resolve_desktop_name(false, false, false, None),
+            None
+        );
+    }
+
+    #[test]
+    fn qt_platform_theme_defaults_only_when_portal_active_and_unconfigured() {
+        assert_eq!(
+            PaneHost::resolve_qt_platform_theme(true, false, None),
+            Some("xdgdesktopportal")
+        );
+        assert_eq!(
+            PaneHost::resolve_qt_platform_theme(true, false, Some(OsStr::new(""))),
+            Some("xdgdesktopportal")
+        );
+        assert_eq!(
+            PaneHost::resolve_qt_platform_theme(false, false, None),
+            None
+        );
+        assert_eq!(PaneHost::resolve_qt_platform_theme(true, true, None), None);
+        assert_eq!(
+            PaneHost::resolve_qt_platform_theme(true, false, Some(OsStr::new("qt6ct"))),
             None
         );
     }

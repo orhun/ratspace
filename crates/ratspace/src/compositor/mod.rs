@@ -150,6 +150,7 @@ impl Compositor {
         headless::init(&event_loop, &mut state, size)?;
         state.start_api(&mut event_loop, &lease.info)?;
         state.start_notifications(&event_loop)?;
+        state.start_portals(&event_loop)?;
         state.lease = Some(lease);
         state.set_output_size(size.width, size.height, 1.0)?;
         state.terminal_renderer = Some(TerminalRenderer::new(
