@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Ratspace
+Comment=Terminal-first Wayland desktop with a built-in multiplexer
+Exec=ratspace
+Type=Application
+DesktopNames=ratspace

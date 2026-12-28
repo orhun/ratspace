@@ -110,11 +110,18 @@
                 export LD_LIBRARY_PATH=${dlopenPath}
                 export FONTCONFIG_FILE=${testFonts}
               '';
+              postInstall = ''
+                install -Dm644 crates/ratspace/config/ratspace-portals.conf \
+                  "$out/share/xdg-desktop-portal/ratspace-portals.conf"
+                install -Dm644 crates/ratspace/config/ratspace.desktop \
+                  "$out/share/wayland-sessions/ratspace.desktop"
+              '';
               postFixup = ''
                 # Add dlopen paths after fixup prunes unused entries, without exporting
                 # library paths to the shells and apps Ratspace starts.
                 patchelf --add-rpath ${dlopenPath} "$out/bin/ratspace"
               '';
+              passthru.providedSessions = [ "ratspace" ];
               meta = {
                 mainProgram = "ratspace";
                 description = "Terminal-first Wayland desktop with a built-in multiplexer";
@@ -154,6 +161,8 @@
                 # The sandbox has no systemd user manager, so verify the packaged path here.
                 test -x '${systemdRun}'
                 grep -aFq '${systemdRun}' "$bin"
+                test -f '${ratspace}/share/xdg-desktop-portal/ratspace-portals.conf'
+                test -f '${ratspace}/share/wayland-sessions/ratspace.desktop'
 
                 # The session host must be the installed executable, not a wrapper's payload.
                 (
