@@ -177,6 +177,32 @@ impl Pane {
         })
     }
 
+    pub(crate) fn file_chooser(
+        cwd: &Path,
+        host: &PaneHost,
+        id: PaneId,
+        source: Option<PaneId>,
+        request: &Path,
+        result: &Path,
+    ) -> Result<Self> {
+        let component = Component::spawn_file_chooser(cwd, host, id, source, request, result)?;
+        Ok(Self {
+            font_scale: 1.0,
+            explicit_tab: false,
+            pin_all: false,
+            title: title::initial_component("explorer", cwd),
+            label: None,
+            command: None,
+            resume: None,
+            destination: None,
+            sources: source.into_iter().collect(),
+            output: serde_json::Value::Null,
+            content: Content::Component(Box::new(component)),
+            editor: None,
+            open: true,
+        })
+    }
+
     pub(crate) fn component_config(&self) -> Option<&serde_json::Value> {
         match &self.content {
             Content::Component(c) if !c.config.is_null() => Some(&c.config),

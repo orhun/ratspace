@@ -170,6 +170,7 @@ keys = [
 
 [compositor]
 detach_on_close = false # Set to true to keep programs running after closing the window.
+# file_chooser = "system" # "system" (gtk/kde/lxqt) or "explorer" (built-in Explorer)
 
 [compositor.animations]
 enabled = true

@@ -2,6 +2,8 @@
 mod input;
 #[cfg(feature = "tty")]
 mod portals;
+#[cfg(feature = "tty")]
+pub(in crate::compositor::state) use portals::sync_file_chooser;
 mod switch;
 use super::State;
 use crate::{

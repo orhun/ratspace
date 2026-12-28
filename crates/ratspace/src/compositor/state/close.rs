@@ -251,6 +251,7 @@ impl State {
 
     pub(super) fn finish_close_pane(&mut self, pane_id: PaneId) -> Result<()> {
         let previous = self.multiplexer.as_ref().map(Multiplexer::active_pane_id);
+        self.finish_portal_file_chooser(pane_id);
         self.remove_imported(pane_id);
         self.forget_pane(pane_id)?;
         self.begin_pane_animation();

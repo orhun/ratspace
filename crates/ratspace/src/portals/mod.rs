@@ -1,29 +1,115 @@
 //! In-process XDG Desktop Portal backend for TTY sessions.
-//! Only state and pixels owned by Ratspace live here; heavy toolkit dialogs
-//! and PipeWire streaming stay in established portal backends.
+//! Only state, pixels, and built-in TUI dialogs owned by Ratspace live here;
+//! heavy toolkit dialogs and PipeWire streaming stay in established portal backends.
+pub(crate) mod file_chooser;
 pub(crate) mod screenshot;
 pub(crate) mod settings;
 
+pub(crate) use file_chooser::{
+    ChooserKind, FileChooserReply, FileChooserRequest, FileChooserResponse, FileFilter,
+};
 pub(crate) use screenshot::{ColorReply, ScreenshotReply};
 pub(crate) use settings::Appearance;
 
+use percent_encoding::{AsciiSet, CONTROLS, percent_encode};
 use smithay::reexports::calloop::channel;
 use std::{
-    sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
 };
 use zbus::{
     blocking::Connection,
-    zvariant::{OwnedValue, Structure, Value},
+    zvariant::{OwnedObjectPath, OwnedValue, Structure, Value},
 };
 
 pub(crate) const NAME: &str = "org.freedesktop.impl.portal.desktop.ratspace";
 pub(crate) const PATH: &str = "/org/freedesktop/portal/desktop";
 
+pub(super) const RESPONSE_OK: u32 = 0;
+pub(super) const RESPONSE_CANCELLED: u32 = 1;
+pub(super) const RESPONSE_OTHER: u32 = 2;
+
+// RFC 3986 path bytes: keep `/` unencoded while escaping spaces and delimiters.
+const PATH_ENCODE: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
+
+pub(crate) fn file_uri(path: &Path) -> String {
+    format!(
+        "file://{}",
+        percent_encode(path.as_os_str().as_bytes(), PATH_ENCODE)
+    )
+}
+
 pub(super) fn rgb_value(rgb: (f64, f64, f64)) -> OwnedValue {
     Value::Structure(Structure::from(rgb))
         .try_to_owned()
         .expect("rgb tuple value")
+}
+
+pub(super) struct PortalRequest {
+    id: u64,
+    cancelled: Arc<AtomicBool>,
+    events: channel::SyncSender<Event>,
+}
+
+#[zbus::interface(name = "org.freedesktop.impl.portal.Request")]
+impl PortalRequest {
+    fn close(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let _ = self.events.try_send(Event::Cancel(self.id));
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct RequestTracker {
+    next_id: Arc<AtomicU64>,
+    events: channel::SyncSender<Event>,
+}
+
+impl RequestTracker {
+    fn new(events: channel::SyncSender<Event>) -> Self {
+        Self {
+            next_id: Arc::new(AtomicU64::new(0)),
+            events,
+        }
+    }
+
+    pub(super) async fn register(
+        &self,
+        server: &zbus::ObjectServer,
+        handle: &OwnedObjectPath,
+    ) -> Option<(u64, Arc<AtomicBool>)> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let request = PortalRequest {
+            id,
+            cancelled: cancelled.clone(),
+            events: self.events.clone(),
+        };
+        match server.at(handle, request).await {
+            Ok(true) => Some((id, cancelled)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn send(&self, event: Event) -> bool {
+        self.events.try_send(event).is_ok()
+    }
 }
 
 pub(crate) enum Event {
@@ -38,6 +124,13 @@ pub(crate) enum Event {
         id: u64,
         cancelled: Arc<AtomicBool>,
         reply: async_channel::Sender<ColorReply>,
+    },
+    FileChooser {
+        id: u64,
+        parent_window: String,
+        request: FileChooserRequest,
+        cancelled: Arc<AtomicBool>,
+        reply: async_channel::Sender<FileChooserReply>,
     },
     Cancel(u64),
 }
@@ -54,10 +147,13 @@ fn serve(
 ) -> zbus::Result<()> {
     let conn = Connection::session()?;
     let appearance = Arc::new(Mutex::new(initial));
+    let tracker = RequestTracker::new(events.clone());
     conn.object_server()
         .at(PATH, settings::Settings::new(appearance.clone()))?;
     conn.object_server()
-        .at(PATH, screenshot::Screenshot::new(events.clone()))?;
+        .at(PATH, screenshot::Screenshot::new(tracker.clone()))?;
+    conn.object_server()
+        .at(PATH, file_chooser::FileChooser::new(tracker))?;
     // Queue behind a detaching TTY session so session handoff transfers
     // ownership atomically without polling or dropping callers.
     conn.request_name_with_flags(NAME, enumflags2::BitFlags::empty())?;
@@ -95,4 +191,22 @@ pub(crate) fn start(
             }
         })?;
     Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_uri;
+    use std::path::Path;
+
+    #[test]
+    fn encodes_file_uri_paths() {
+        assert_eq!(
+            file_uri(Path::new("/tmp/ratspace/screenshot-1.png")),
+            "file:///tmp/ratspace/screenshot-1.png"
+        );
+        assert_eq!(
+            file_uri(Path::new("/tmp/my shots/a#1%2.png")),
+            "file:///tmp/my%20shots/a%231%252.png"
+        );
+    }
 }

@@ -1,0 +1,276 @@
+//! xdg-foreign v2 protocol with compositor handle lookup for native portal dialogs.
+use super::State;
+use smithay::{
+    reexports::{
+        wayland_protocols::xdg::foreign::zv2::server::{
+            zxdg_exported_v2::{self, ZxdgExportedV2},
+            zxdg_exporter_v2::{self, ZxdgExporterV2},
+            zxdg_imported_v2::{self, ZxdgImportedV2},
+            zxdg_importer_v2::{self, ZxdgImporterV2},
+        },
+        wayland_server::{
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+            backend::ClientId, protocol::wl_surface::WlSurface,
+        },
+    },
+    wayland::{compositor, shell::xdg::XdgToplevelSurfaceData},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::Read,
+};
+
+struct Exported {
+    surface: WlSurface,
+    child: Option<(WlSurface, ZxdgImportedV2)>,
+    imported_by: HashSet<ZxdgImportedV2>,
+}
+
+pub(super) struct XdgForeign {
+    exported: HashMap<String, Exported>,
+}
+
+impl XdgForeign {
+    pub(super) fn new(display: &DisplayHandle) -> Self {
+        display.create_global::<State, ZxdgExporterV2, _>(1, ());
+        display.create_global::<State, ZxdgImporterV2, _>(1, ());
+        Self {
+            exported: HashMap::new(),
+        }
+    }
+
+    pub(super) fn exported_surface(&self, handle: &str) -> Option<WlSurface> {
+        self.exported
+            .get(handle)
+            .map(|entry| entry.surface.clone())
+            .filter(Resource::is_alive)
+    }
+}
+
+fn new_handle() -> String {
+    let mut bytes = [0u8; 16];
+    if File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_err()
+    {
+        bytes = fastrand::u128(..).to_ne_bytes();
+    }
+    let mut handle = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut handle, "{b:02x}");
+    }
+    handle
+}
+
+fn is_valid_parent(child: &WlSurface, parent: &WlSurface) -> bool {
+    if child == parent {
+        return false;
+    }
+    let mut current = Some(parent.clone());
+    for _ in 0..64 {
+        let Some(surface) = current else {
+            return true;
+        };
+        if surface == *child {
+            return false;
+        }
+        current = compositor::with_states(&surface, |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()?
+                .lock()
+                .ok()?
+                .parent
+                .clone()
+        });
+    }
+    false
+}
+
+fn invalidate_relationship(state: &mut State, handle: &str, only_for: Option<&ZxdgImportedV2>) {
+    let Some(entry) = state.xdg_foreign_state.exported.get_mut(handle) else {
+        return;
+    };
+    let Some((child, owner)) = entry.child.as_ref() else {
+        return;
+    };
+    if only_for.is_some_and(|res| res != owner) {
+        return;
+    }
+    let parent = entry.surface.clone();
+    let child = child.clone();
+    entry.child = None;
+    let mut changed = false;
+    compositor::with_states(&child, |states| {
+        if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
+            let mut role = data.lock().unwrap();
+            if role.parent.as_ref() == Some(&parent) {
+                role.parent = None;
+                changed = true;
+            }
+        }
+    });
+    if changed
+        && let Some(toplevel) = state
+            .xdg_shell_state
+            .toplevel_surfaces()
+            .iter()
+            .find(|toplevel| *toplevel.wl_surface() == child)
+            .cloned()
+    {
+        state.adopt_dialog(&toplevel);
+    }
+}
+
+impl GlobalDispatch<ZxdgExporterV2, ()> for State {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZxdgExporterV2>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZxdgExporterV2, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ZxdgExporterV2,
+        request: zxdg_exporter_v2::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let zxdg_exporter_v2::Request::ExportToplevel { id, surface } = request {
+            let handle = new_handle();
+            let exported = init.init(id, handle.clone());
+            exported.handle(handle.clone());
+            state.xdg_foreign_state.exported.insert(
+                handle,
+                Exported {
+                    surface,
+                    child: None,
+                    imported_by: HashSet::new(),
+                },
+            );
+        }
+    }
+}
+
+impl Dispatch<ZxdgExportedV2, String> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZxdgExportedV2,
+        _: zxdg_exported_v2::Request,
+        _: &String,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &ZxdgExportedV2, handle: &String) {
+        invalidate_relationship(state, handle, None);
+        if let Some(entry) = state.xdg_foreign_state.exported.remove(handle) {
+            for imported in entry.imported_by {
+                imported.destroyed();
+            }
+        }
+    }
+}
+
+impl GlobalDispatch<ZxdgImporterV2, ()> for State {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZxdgImporterV2>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZxdgImporterV2, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ZxdgImporterV2,
+        request: zxdg_importer_v2::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let zxdg_importer_v2::Request::ImportToplevel { id, handle } = request {
+            let imported = init.init(id, handle.clone());
+            if let Some(entry) = state.xdg_foreign_state.exported.get_mut(&handle) {
+                entry.imported_by.insert(imported);
+            } else {
+                imported.destroyed();
+            }
+        }
+    }
+}
+
+impl Dispatch<ZxdgImportedV2, String> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &ZxdgImportedV2,
+        request: zxdg_imported_v2::Request,
+        handle: &String,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if let zxdg_imported_v2::Request::SetParentOf { surface: child } = request
+            && let Some(entry) = state.xdg_foreign_state.exported.get_mut(handle)
+        {
+            let parent = entry.surface.clone();
+            let mut invalid = false;
+            let mut changed = false;
+            compositor::with_states(&child, |states| {
+                if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
+                    if is_valid_parent(&child, &parent) {
+                        let mut role = data.lock().unwrap();
+                        changed = role.parent.as_ref() != Some(&parent);
+                        role.parent = Some(parent.clone());
+                    } else {
+                        invalid = true;
+                    }
+                }
+            });
+            if invalid {
+                resource.post_error(
+                    zxdg_imported_v2::Error::InvalidSurface,
+                    "invalid parent relationship",
+                );
+                return;
+            }
+            entry.child = Some((child.clone(), resource.clone()));
+            if changed
+                && let Some(toplevel) = state
+                    .xdg_shell_state
+                    .toplevel_surfaces()
+                    .iter()
+                    .find(|toplevel| *toplevel.wl_surface() == child)
+                    .cloned()
+            {
+                state.adopt_dialog(&toplevel);
+            }
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, resource: &ZxdgImportedV2, handle: &String) {
+        if let Some(entry) = state.xdg_foreign_state.exported.get_mut(handle) {
+            entry.imported_by.remove(resource);
+        }
+        invalidate_relationship(state, handle, Some(resource));
+    }
+}

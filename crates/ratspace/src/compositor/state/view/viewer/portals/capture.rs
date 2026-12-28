@@ -1,4 +1,5 @@
 //! Install TTY-only portal defaults without overriding user configuration.
+use crate::config::FileChooserMode;
 use std::{
     env,
     ffi::OsStr,
@@ -8,9 +9,15 @@ use std::{
 };
 
 const ROUTES: &str = include_str!("../../../../../../config/ratspace-portals.conf");
+const ROUTES_EXPLORER: &str = "[preferred]\ndefault=gtk;kde;lxqt;*\norg.freedesktop.impl.portal.Settings=ratspace;gtk;kde;*\norg.freedesktop.impl.portal.Screenshot=ratspace\norg.freedesktop.impl.portal.FileChooser=ratspace;gtk;kde;lxqt;*\norg.freedesktop.impl.portal.ScreenCast=wlr\n";
+const LEGACY_ROUTES_P0: &str =
+    "[preferred]\ndefault=gtk;kde;lxqt;*\norg.freedesktop.impl.portal.ScreenCast=wlr\n";
 const ROUTES_REL: &str = "xdg-desktop-portal/ratspace-portals.conf";
+
 const PORTAL: &str = include_str!("../../../../../../config/ratspace.portal");
+const LEGACY_PORTAL_P2: &str = "[portal]\nDBusName=org.freedesktop.impl.portal.desktop.ratspace\nInterfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Screenshot;\nUseIn=ratspace\n";
 const PORTAL_REL: &str = "xdg-desktop-portal/portals/ratspace.portal";
+
 const PICKER: &str =
     "[screencast]\nchooser_type=simple\nchooser_cmd=exec \"$RATSPACE_PICKER\" portal-picker\n";
 
@@ -38,7 +45,28 @@ fn install(path: &Path, contents: &str) -> std::io::Result<bool> {
     }
 }
 
-pub(super) fn configure() -> Setup {
+fn replace_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(contents.as_bytes())?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn is_managed_routes(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed == ROUTES.trim()
+        || trimmed == ROUTES_EXPLORER.trim()
+        || trimmed == LEGACY_ROUTES_P0.trim()
+}
+
+fn is_managed_portal(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed == PORTAL.trim() || trimmed == LEGACY_PORTAL_P2.trim()
+}
+
+pub(super) fn configure(file_chooser: FileChooserMode) -> Setup {
     let Some(config) = dirs::config_dir() else {
         return Setup::default();
     };
@@ -57,7 +85,95 @@ pub(super) fn configure() -> Setup {
         &config_dirs,
         &data_dirs,
         env::current_exe().ok(),
+        file_chooser,
     )
+}
+
+fn sync_routes(
+    path: &Path,
+    has_config_override: bool,
+    has_sys_routes: bool,
+    file_chooser: FileChooserMode,
+) -> (bool, bool) {
+    // Explicit $XDG_CONFIG_HOME / $XDG_CONFIG_DIRS overrides always win.
+    if has_config_override {
+        return (true, false);
+    }
+    let desired = match file_chooser {
+        FileChooserMode::System => ROUTES,
+        FileChooserMode::Explorer => ROUTES_EXPLORER,
+    };
+    if let Ok(existing) = fs::read_to_string(path) {
+        if !is_managed_routes(&existing) {
+            return (true, false);
+        }
+        if file_chooser == FileChooserMode::System && has_sys_routes {
+            return match fs::remove_file(path) {
+                Ok(()) => (true, true),
+                Err(e) => {
+                    eprintln!("ratspace: remove {}: {e}", path.display());
+                    (true, false)
+                }
+            };
+        }
+        if existing.trim() == desired.trim() {
+            return (true, false);
+        }
+        return match replace_atomic(path, desired) {
+            Ok(()) => (true, true),
+            Err(e) => {
+                eprintln!("ratspace: update {}: {e}", path.display());
+                (true, false)
+            }
+        };
+    }
+    if file_chooser == FileChooserMode::System && has_sys_routes {
+        return (true, false);
+    }
+    match install(path, desired) {
+        Ok(created) => (true, created),
+        Err(e) => {
+            eprintln!("ratspace: set up {}: {e}", path.display());
+            (false, false)
+        }
+    }
+}
+
+fn sync_portal(path: &Path, has_sys_portal: bool) -> (bool, bool) {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if !is_managed_portal(&existing) {
+            return (true, false);
+        }
+        if has_sys_portal {
+            return match fs::remove_file(path) {
+                Ok(()) => (true, true),
+                Err(e) => {
+                    eprintln!("ratspace: remove {}: {e}", path.display());
+                    (true, false)
+                }
+            };
+        }
+        if existing.trim() == PORTAL.trim() {
+            return (true, false);
+        }
+        return match replace_atomic(path, PORTAL) {
+            Ok(()) => (true, true),
+            Err(e) => {
+                eprintln!("ratspace: update {}: {e}", path.display());
+                (true, false)
+            }
+        };
+    }
+    if has_sys_portal {
+        return (true, false);
+    }
+    match install(path, PORTAL) {
+        Ok(created) => (true, created),
+        Err(e) => {
+            eprintln!("ratspace: set up {}: {e}", path.display());
+            (false, false)
+        }
+    }
 }
 
 fn configure_in(
@@ -66,40 +182,23 @@ fn configure_in(
     config_dirs: &OsStr,
     data_dirs: &OsStr,
     exe: Option<PathBuf>,
+    file_chooser: FileChooserMode,
 ) -> Setup {
-    let has_routes = [config.to_path_buf(), data.to_path_buf()]
+    let has_config_routes = [config.to_path_buf()]
         .into_iter()
         .chain(env::split_paths(config_dirs))
-        .chain(env::split_paths(data_dirs))
         .any(|p| p.join(ROUTES_REL).is_file());
-    let (routes, created_routes) = if has_routes {
-        (true, false)
-    } else {
-        let path = data.join(ROUTES_REL);
-        match install(&path, ROUTES) {
-            Ok(created) => (true, created),
-            Err(e) => {
-                eprintln!("ratspace: set up {}: {e}", path.display());
-                (false, false)
-            }
-        }
-    };
-    let has_portal = [data.to_path_buf()]
-        .into_iter()
-        .chain(env::split_paths(data_dirs))
-        .any(|p| p.join(PORTAL_REL).is_file());
-    let (portal, created_portal) = if has_portal {
-        (true, false)
-    } else {
-        let path = data.join(PORTAL_REL);
-        match install(&path, PORTAL) {
-            Ok(created) => (true, created),
-            Err(e) => {
-                eprintln!("ratspace: set up {}: {e}", path.display());
-                (false, false)
-            }
-        }
-    };
+    let has_sys_routes = env::split_paths(data_dirs).any(|p| p.join(ROUTES_REL).is_file());
+    let (routes, created_routes) = sync_routes(
+        &data.join(ROUTES_REL),
+        has_config_routes,
+        has_sys_routes,
+        file_chooser,
+    );
+
+    let has_sys_portal = env::split_paths(data_dirs).any(|p| p.join(PORTAL_REL).is_file());
+    let (portal, created_portal) = sync_portal(&data.join(PORTAL_REL), has_sys_portal);
+
     let has_wlr = env::split_paths(data_dirs)
         .chain([data.to_path_buf()])
         .any(|p| p.join("xdg-desktop-portal/portals/wlr.portal").is_file());
@@ -150,6 +249,7 @@ mod tests {
             sys_cfg.as_os_str(),
             sys_data.as_os_str(),
             Some(exe.clone()),
+            FileChooserMode::System,
         );
         assert_eq!(
             first,
@@ -171,6 +271,7 @@ mod tests {
             sys_cfg.as_os_str(),
             sys_data.as_os_str(),
             Some(exe.clone()),
+            FileChooserMode::System,
         );
         assert!(!second.created_routes);
         assert!(!second.created_portal);
@@ -184,6 +285,7 @@ mod tests {
             sys_cfg.as_os_str(),
             sys_data.as_os_str(),
             Some(exe.clone()),
+            FileChooserMode::System,
         );
         assert_eq!(third.picker, Some(exe));
         assert_eq!(
@@ -212,6 +314,7 @@ mod tests {
             sys_cfg.as_os_str(),
             sys_data.as_os_str(),
             None,
+            FileChooserMode::System,
         );
         assert!(setup.routes);
         assert!(!setup.created_routes);
@@ -219,5 +322,107 @@ mod tests {
         assert!(!setup.created_portal);
         assert!(!data.join(ROUTES_REL).exists());
         assert!(!data.join(PORTAL_REL).exists());
+    }
+
+    #[test]
+    fn explorer_file_chooser_toggles_managed_routes_without_clobbering_user_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let data = dir.path().join("data");
+        let sys_cfg = dir.path().join("etc");
+        let sys_data = dir.path().join("share");
+        let packaged = sys_data.join(ROUTES_REL);
+        fs::create_dir_all(packaged.parent().unwrap()).unwrap();
+        fs::write(&packaged, ROUTES).unwrap();
+
+        // Opting into Explorer writes a managed $XDG_DATA_HOME override above /usr/share.
+        let enabled = configure_in(
+            &config,
+            &data,
+            sys_cfg.as_os_str(),
+            sys_data.as_os_str(),
+            None,
+            FileChooserMode::Explorer,
+        );
+        assert!(enabled.routes && enabled.created_routes);
+        assert_eq!(
+            fs::read_to_string(data.join(ROUTES_REL)).unwrap(),
+            ROUTES_EXPLORER
+        );
+
+        // Switching back to System removes the managed override so packaged routes win again.
+        let reverted = configure_in(
+            &config,
+            &data,
+            sys_cfg.as_os_str(),
+            sys_data.as_os_str(),
+            None,
+            FileChooserMode::System,
+        );
+        assert!(reverted.routes && reverted.created_routes);
+        assert!(!data.join(ROUTES_REL).exists());
+
+        // An explicit $XDG_CONFIG_HOME override (e.g. termfilechooser) is never overridden.
+        let user_cfg = config.join(ROUTES_REL);
+        fs::create_dir_all(user_cfg.parent().unwrap()).unwrap();
+        fs::write(
+            &user_cfg,
+            "[preferred]\norg.freedesktop.impl.portal.FileChooser=termfilechooser\n",
+        )
+        .unwrap();
+        let respected = configure_in(
+            &config,
+            &data,
+            sys_cfg.as_os_str(),
+            sys_data.as_os_str(),
+            None,
+            FileChooserMode::Explorer,
+        );
+        assert!(respected.routes && !respected.created_routes);
+        assert!(!data.join(ROUTES_REL).exists());
+    }
+
+    #[test]
+    fn upgrades_managed_legacy_files_but_keeps_custom_data_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let data = dir.path().join("data");
+        let sys_cfg = dir.path().join("etc");
+        let sys_data = dir.path().join("share");
+
+        let routes = data.join(ROUTES_REL);
+        fs::create_dir_all(routes.parent().unwrap()).unwrap();
+        fs::write(&routes, LEGACY_ROUTES_P0).unwrap();
+        let portal = data.join(PORTAL_REL);
+        fs::create_dir_all(portal.parent().unwrap()).unwrap();
+        fs::write(&portal, LEGACY_PORTAL_P2).unwrap();
+
+        let upgraded = configure_in(
+            &config,
+            &data,
+            sys_cfg.as_os_str(),
+            sys_data.as_os_str(),
+            None,
+            FileChooserMode::System,
+        );
+        assert!(upgraded.created_routes);
+        assert!(upgraded.created_portal);
+        assert_eq!(fs::read_to_string(&routes).unwrap(), ROUTES);
+        assert_eq!(fs::read_to_string(&portal).unwrap(), PORTAL);
+
+        fs::write(&routes, "[preferred]\ndefault=custom\n").unwrap();
+        let custom = configure_in(
+            &config,
+            &data,
+            sys_cfg.as_os_str(),
+            sys_data.as_os_str(),
+            None,
+            FileChooserMode::Explorer,
+        );
+        assert!(!custom.created_routes);
+        assert_eq!(
+            fs::read_to_string(&routes).unwrap(),
+            "[preferred]\ndefault=custom\n"
+        );
     }
 }

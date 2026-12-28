@@ -760,11 +760,28 @@ impl Multiplexer {
     /// Add a focused pane floating over the active tab at `size` cells, centered, as a dialog
     /// is: the tiled layout (a manually resized one too) stays as it is.
     pub(crate) fn open_floating(&mut self, pane: Pane, size: (u16, u16)) -> Option<PaneId> {
+        self.open_dialog_pane(None, pane, size)
+    }
+
+    /// Open a floating dialog pane centered in its parent's tab (or the active tab).
+    pub(crate) fn open_dialog_pane(
+        &mut self,
+        parent: Option<PaneId>,
+        pane: Pane,
+        size: (u16, u16),
+    ) -> Option<PaneId> {
         let id = self.next_pane_id();
-        let tab = self.active_tab_mut();
+        let tab_index = parent
+            .and_then(|p| self.tab_for_pane(p))
+            .unwrap_or(self.active_tab);
+        self.active_tab = tab_index;
+        let tab = &mut self.tabs[tab_index];
+        let anchor = parent
+            .filter(|p| tab.layout.contains(*p))
+            .unwrap_or(tab.active_pane);
         if tab.layout.is_empty() {
             tab.layout = PaneLayout::new(id);
-        } else if !tab.layout.split(tab.active_pane, id, SplitAxis::LeftRight) {
+        } else if !tab.layout.split(anchor, id, SplitAxis::LeftRight) {
             return None;
         }
         tab.floating.insert(id);

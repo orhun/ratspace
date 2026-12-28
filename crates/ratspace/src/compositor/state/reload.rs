@@ -163,6 +163,13 @@ impl State {
         }
         self.inbox.configure(config.notifications);
         self.update_portal_appearance(appearance);
+        if config.compositor.file_chooser != self.file_chooser {
+            self.file_chooser = config.compositor.file_chooser;
+            #[cfg(feature = "tty")]
+            if self.host.tty {
+                super::view::sync_file_chooser(self.file_chooser);
+            }
+        }
         if renderer_changed {
             self.resize_terminal()?;
             self.schedule_save();

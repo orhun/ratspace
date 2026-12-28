@@ -49,6 +49,35 @@ impl Component {
         id: PaneId,
         source: Option<PaneId>,
     ) -> Result<Self> {
+        Self::spawn_inner(launch, cwd, host, id, source, None)
+    }
+
+    pub fn spawn_file_chooser(
+        cwd: &Path,
+        host: &PaneHost,
+        id: PaneId,
+        source: Option<PaneId>,
+        request: &Path,
+        result: &Path,
+    ) -> Result<Self> {
+        let launch = crate::components::Launch {
+            name: "explorer",
+            confirm: false,
+            scope: ratspace_component::workspace::Scope::Pane,
+            file: None,
+            position: None,
+        };
+        Self::spawn_inner(launch, cwd, host, id, source, Some((request, result)))
+    }
+
+    fn spawn_inner(
+        launch: crate::components::Launch<'_>,
+        cwd: &Path,
+        host: &PaneHost,
+        id: PaneId,
+        source: Option<PaneId>,
+        chooser: Option<(&Path, &Path)>,
+    ) -> Result<Self> {
         let crate::components::Launch {
             name,
             scope,
@@ -87,6 +116,12 @@ impl Component {
         command.env_remove("RATSPACE_SOURCE_PANE");
         if let Some(source) = source {
             command.env("RATSPACE_SOURCE_PANE", source.external());
+        }
+        command.env_remove("RATSPACE_FILE_CHOOSER_REQUEST");
+        command.env_remove("RATSPACE_FILE_CHOOSER_RESULT");
+        if let Some((request, result)) = chooser {
+            command.env("RATSPACE_FILE_CHOOSER_REQUEST", request);
+            command.env("RATSPACE_FILE_CHOOSER_RESULT", result);
         }
         let mut child = command
             .current_dir(cwd)

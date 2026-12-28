@@ -1,4 +1,5 @@
 //! Git-aware project browser. This runs as an ordinary SDK component.
+mod chooser;
 pub(super) mod diff;
 pub(super) mod project;
 mod view;
@@ -40,6 +41,7 @@ struct Explorer {
     tree: Tree,
     preview: Option<Preview>,
     document: Option<super::document::Preview>,
+    chooser: Option<chooser::Chooser>,
     list: Ratcn<Tree, Message>,
     theme: Theme,
     rows: usize,
@@ -47,6 +49,16 @@ struct Explorer {
 }
 
 pub(crate) fn run() -> anyhow::Result<()> {
+    if let (Some(req_path), Some(res_path)) = (
+        std::env::var_os("RATSPACE_FILE_CHOOSER_REQUEST"),
+        std::env::var_os("RATSPACE_FILE_CHOOSER_RESULT"),
+    ) {
+        let data = std::fs::read_to_string(&req_path)?;
+        let request: crate::portals::FileChooserRequest = serde_json::from_str(&data)?;
+        let explorer = Explorer::new_chooser(request, Some(res_path.into()));
+        ratspace_component::run(explorer)?;
+        return Ok(());
+    }
     let cwd = std::env::current_dir()?;
     let mut explorer = Explorer::new(Project::new(&cwd));
     if let Some(path) = std::env::var_os("RATSPACE_PREVIEW_FILE") {
@@ -85,6 +97,7 @@ impl Explorer {
             list: Ratcn::new(),
             preview: None,
             document: None,
+            chooser: None,
             rows: 1,
             published: None,
             theme,
@@ -93,8 +106,32 @@ impl Explorer {
         explorer
     }
 
+    fn new_chooser(
+        request: crate::portals::FileChooserRequest,
+        result_path: Option<std::path::PathBuf>,
+    ) -> Self {
+        let cwd = request
+            .current_folder
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        let mut explorer = Self::new(Project::browse(&cwd));
+        explorer.chooser = Some(chooser::Chooser::new(request, result_path));
+        explorer.tree.entries.clear();
+        explorer.tree.cursor = 0;
+        explorer.tree.offset = 0;
+        explorer.rebuild();
+        explorer
+    }
+
     fn rebuild(&mut self) {
-        self.set_entries(self.project.entries());
+        let entries = self.project.entries();
+        let entries = match &self.chooser {
+            Some(chooser) => chooser.filter_entries(&self.project.cwd, entries),
+            None => entries,
+        };
+        self.set_entries(entries);
     }
 
     fn set_entries(&mut self, entries: Vec<Entry>) {
@@ -102,10 +139,22 @@ impl Explorer {
         let cursor = old
             .and_then(|old| entries.iter().position(|entry| entry.path == old.path))
             .unwrap_or(self.tree.cursor.min(entries.len().saturating_sub(1)));
+        let accept_dir = self
+            .chooser
+            .as_ref()
+            .and_then(|c| c.accept_label.as_deref())
+            .unwrap_or("Select this folder");
+        let chooser_mode = self.chooser.is_some();
         let labels = entries
             .iter()
             .enumerate()
             .map(|(index, entry)| {
+                if chooser_mode && entry.path == Path::new(".") {
+                    return ratcn::ListItem::new(index, clean(accept_dir));
+                }
+                if chooser_mode && entry.path == Path::new("..") {
+                    return ratcn::ListItem::new(index, "▴ ..".to_owned());
+                }
                 let name = if self.project.changed_only {
                     entry.path.as_os_str()
                 } else {
@@ -231,6 +280,10 @@ impl Explorer {
         let available = self.project.status_available;
         self.project.refresh();
         let entries = self.project.entries();
+        let entries = match &self.chooser {
+            Some(chooser) => chooser.filter_entries(&self.project.cwd, entries),
+            None => entries,
+        };
         if !force
             && available == self.project.status_available
             && count == self.project.count()
@@ -301,6 +354,9 @@ impl Explorer {
 
 impl Component for Explorer {
     fn snapshot_config(&self) -> serde_json::Value {
+        if self.chooser.is_some() {
+            return serde_json::Value::Null;
+        }
         let path = self
             .tree
             .entries
@@ -313,12 +369,18 @@ impl Component for Explorer {
     }
 
     fn restore_config(&mut self, config: &serde_json::Value) {
+        if self.chooser.is_some() {
+            return;
+        }
         self.project.recent = config["recent"] == true;
         self.project.changed_only = config["changed_only"] == true && self.project.git;
         self.reveal_file(config["selected"].as_str().map(Path::new));
     }
 
     fn ports(&self) -> Ports {
+        if self.chooser.is_some() {
+            return Ports::default();
+        }
         Ports::new()
             .input(super::FILE)
             .input(super::REFRESH)
@@ -329,6 +391,14 @@ impl Component for Explorer {
     }
 
     fn render(&mut self, buffer: &mut Buffer) {
+        if self.chooser.is_some() {
+            if let Some(doc) = &mut self.document {
+                doc.render(buffer);
+            } else {
+                self.draw_chooser(buffer);
+            }
+            return;
+        }
         let selected = if let Some(doc) = &mut self.document {
             doc.render(buffer);
             doc.selected().map(Path::to_owned)
@@ -376,6 +446,26 @@ impl Component for Explorer {
     }
 
     fn event(&mut self, mut event: Event) -> bool {
+        if self.chooser.is_some() {
+            if let Some(doc) = &mut self.document {
+                return match event {
+                    Event::Key(KeyEvent {
+                        code: KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q'),
+                        ..
+                    })
+                    | Event::Mouse(MouseEvent {
+                        kind: MouseEventKind::Down(MouseButton::Left),
+                        row: 0,
+                        ..
+                    }) => {
+                        self.document = None;
+                        true
+                    }
+                    _ => doc.event(event),
+                };
+            }
+            return self.chooser_event(event);
+        }
         if super::output::shortcut(&event, &["file"]) {
             return true;
         }
@@ -489,6 +579,13 @@ impl Component for Explorer {
     }
 
     fn tick(&mut self) -> bool {
+        if self.chooser.is_some() {
+            return if let Some(doc) = &mut self.document {
+                doc.tick()
+            } else {
+                self.refresh(false)
+            };
+        }
         self.follow_source()
             || if let Some(doc) = &mut self.document {
                 doc.tick()

@@ -15,6 +15,7 @@ use std::{
 };
 
 use super::State;
+use crate::config::FileChooserMode;
 
 impl State {
     pub(crate) fn activate_tty_portals(&self) {
@@ -33,6 +34,7 @@ impl State {
             .or_else(|| self.host.environment.get("DISPLAY").cloned());
 
         let qt_theme_configured = self.host.environment.contains_key("QT_QPA_PLATFORMTHEME");
+        let file_chooser = self.file_chooser;
         // Service activation can take seconds. Serialize rapid session switches
         // off the render thread and skip any that have already been superseded.
         static LATEST: AtomicU64 = AtomicU64::new(0);
@@ -43,10 +45,27 @@ impl State {
             .spawn(move || {
                 let _guard = UPDATE.lock().unwrap_or_else(|e| e.into_inner());
                 if LATEST.load(Ordering::Relaxed) == ticket {
-                    publish(&display, x11.as_deref(), qt_theme_configured);
+                    publish(&display, x11.as_deref(), qt_theme_configured, file_chooser);
                 }
             });
     }
+}
+
+pub(in crate::compositor::state) fn sync_file_chooser(mode: FileChooserMode) {
+    let _ = thread::Builder::new()
+        .name("ratspace-portal-routes".into())
+        .spawn(move || {
+            let setup = capture::configure(mode);
+            if !(setup.created_routes || setup.created_portal) {
+                return;
+            }
+            let systemd = env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .is_some_and(|p| p.join("systemd/private").exists());
+            if systemd {
+                refresh_backend(Path::new(""), FRONTEND, true, &setup);
+            }
+        });
 }
 
 // The viewer socket follows session handoffs, including ones received by FD.
@@ -71,7 +90,12 @@ fn should_set_qt_portal_theme(
     portal_ready && !configured && inherited.is_none_or(|v| v.is_empty())
 }
 
-fn publish(display: &Path, x11: Option<&str>, qt_theme_configured: bool) {
+fn publish(
+    display: &Path,
+    x11: Option<&str>,
+    qt_theme_configured: bool,
+    file_chooser: FileChooserMode,
+) {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let systemd = runtime
         .as_ref()
@@ -89,7 +113,7 @@ fn publish(display: &Path, x11: Option<&str>, qt_theme_configured: bool) {
     if systemd {
         command.arg("--systemd");
     }
-    let setup = capture::configure();
+    let setup = capture::configure(file_chooser);
     if let Some(exe) = &setup.picker {
         command.env("RATSPACE_PICKER", exe).arg("RATSPACE_PICKER");
     }

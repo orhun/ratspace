@@ -53,6 +53,20 @@ impl Project {
         project
     }
 
+    /// Plain filesystem browsing rooted directly at `dir` without running Git.
+    pub fn browse(dir: &Path) -> Self {
+        Self {
+            git: false,
+            status_available: false,
+            root: dir.to_owned(),
+            cwd: dir.to_owned(),
+            changes: BTreeMap::new(),
+            expanded: HashSet::new(),
+            changed_only: false,
+            recent: false,
+        }
+    }
+
     pub fn refresh(&mut self) {
         if self.git
             && let Some(bytes) = git(
