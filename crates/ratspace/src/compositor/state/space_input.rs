@@ -540,7 +540,11 @@ impl State {
         }
     }
 
-    pub(super) fn space_motion(&mut self, location: (f64, f64), time: u32) {
+    fn space_motion(&mut self, location: (f64, f64), time: u32) {
+        self.space_motion_at(location, time, false);
+    }
+
+    pub(super) fn space_motion_at(&mut self, location: (f64, f64), time: u32, camera_dirty: bool) {
         let old = self.pointer_location.unwrap_or(location);
         self.set_pointer_location(location);
         self.update_hover_focus();
@@ -675,7 +679,7 @@ impl State {
                     }
                 }
             });
-            if changed {
+            if changed && !camera_dirty {
                 if !cascade && let Some(surface) = self.space.resizing_app() {
                     // This drag only changes the app's extent. The terminal behind
                     // it stays hidden and the other windows haven't moved.

@@ -39,7 +39,8 @@ impl Space {
         let mut i = 0;
         while i < n {
             let a = panes[i].1;
-            for j in n..panes.len() {
+            let unseen = n..panes.len();
+            for j in unseen {
                 let b = panes[j].1;
                 let neighbor = match axis {
                     Some(k) => touches(a, b, k),

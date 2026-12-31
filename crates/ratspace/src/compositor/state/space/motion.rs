@@ -33,7 +33,7 @@ impl Motion {
 }
 
 fn edge(x: f64, w: f64) -> f64 {
-    let zone = (w * 0.08).min(48.).max(1.);
+    let zone = (w * 0.08).clamp(1., 48.);
     let ramp = |d: f64| (1. - d / zone).clamp(0., 1.).powi(2);
     ramp(w - x) - ramp(x)
 }
@@ -119,7 +119,9 @@ impl State {
                 start.0 -= dx * cw;
                 start.1 -= dy * ch;
             }
-            self.space_motion(pointer, 0);
+            // The camera is already dirty. Recompute the world-space grab,
+            // then perform exactly one placement pass for this tick.
+            self.space_motion_at(pointer, 0, true);
         }
         self.update_space_placements(false)?;
         self.request_redraw();
