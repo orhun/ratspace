@@ -39,7 +39,14 @@ impl Capture {
     fn finish(self, state: &mut State, result: Result<image::RgbaImage>) {
         match self.reply {
             Reply::Screenshot(tx) => {
-                tx.send(result.map(Screenshot::Window));
+                if state
+                    .window_pane_id(&self.surface)
+                    .is_some_and(|id| state.private_pane(id))
+                {
+                    tx.send(Err(anyhow::anyhow!("window hidden from capture")));
+                } else {
+                    tx.send(result.map(Screenshot::Window));
+                }
             }
             Reply::Viewer { peer, pane } => state.stream_picture(peer, pane, result.ok()),
         }

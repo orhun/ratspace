@@ -34,7 +34,9 @@ impl State {
             || self.fullscreen_zoom.is_some()
             || self.window_fade.is_some()
             || !self.pane_animations.is_empty()
+            || self.floating_exit.is_some()
             || !self.space.exits.is_empty()
+            || !self.space.terminal_entrances.is_empty()
             || self.minimap_overlay().is_some()
             || self.gravity.is_some()
             || self.jump.is_some()
@@ -70,9 +72,10 @@ impl State {
                 for clip in clips(rect, &self.cast.masks) {
                     for y in clip.loc.y..clip.loc.y + clip.size.h {
                         let i = 4 * (y * rect.size.w + clip.loc.x) as usize;
-                        for p in bytes[i..i + 4 * clip.size.w as usize].chunks_exact_mut(4) {
-                            p.copy_from_slice(&[17, 24, 39, 255]);
-                        }
+                        bytes[i..i + 4 * clip.size.w as usize]
+                            .as_chunks_mut::<4>()
+                            .0
+                            .fill([17, 24, 39, 255]);
                     }
                 }
                 Ok(vec![smithay::utils::Rectangle::from_size(

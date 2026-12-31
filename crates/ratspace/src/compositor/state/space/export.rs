@@ -64,6 +64,7 @@ impl State {
         ensure!(!plan.is_empty(), "No panes available for capture");
         let mut tiles = Vec::with_capacity(plan.len());
         let mut bytes = 0;
+        let mut grids = 0;
         for (id, area) in plan {
             let frame = if let Some(app) = self.visible_app(id).cloned() {
                 let image = self.export_window(&app)?;
@@ -77,7 +78,8 @@ impl State {
                     .and_then(|m| m.pane(id))
                     .context("Pane closed")?;
                 let (w, h) = pane.size();
-                ensure!(usize::from(w) * usize::from(h) <= 131072, "Pane too large");
+                grids += usize::from(w) * usize::from(h);
+                ensure!(grids <= 160_000, "Pane grid too large");
                 self.terminal_renderer
                     .as_ref()
                     .context("Missing renderer")?
