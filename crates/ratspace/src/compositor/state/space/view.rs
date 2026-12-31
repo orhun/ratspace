@@ -8,6 +8,7 @@ use super::{SpaceItem, Target, spaced_tabs, tab_grid_position};
 
 impl State {
     pub(in crate::compositor::state) fn toggle_space(&mut self, fit_tab: bool) -> Result<()> {
+        self.space.motion = Default::default();
         if self.space.transition.is_some() {
             return Ok(());
         }

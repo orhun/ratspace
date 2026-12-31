@@ -40,6 +40,7 @@ impl State {
         }
         self.sync_panel(now);
         if self.fullscreen.is_none() && self.space.visible {
+            self.tick_motion(now)?;
             self.update_space_zoom()?;
             self.animate_space()?;
         }

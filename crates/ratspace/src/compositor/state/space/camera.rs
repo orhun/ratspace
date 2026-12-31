@@ -321,6 +321,7 @@ impl State {
     }
 
     pub(in crate::compositor::state) fn cancel_space_camera(&mut self) {
+        self.space.motion = Default::default();
         self.space.camera_animation = None;
     }
 

@@ -14,6 +14,7 @@ mod camera;
 mod layout;
 pub(in crate::compositor) mod links;
 mod marquee;
+mod motion;
 mod navigation;
 mod organize;
 mod placement;
@@ -169,6 +170,7 @@ pub(super) struct CameraAnimation {
 
 #[derive(Default)]
 pub(in crate::compositor) struct Space {
+    pub(super) motion: motion::Motion,
     pub(super) widget_press: Option<(links::Handle, (f64, f64))>,
     pub(in crate::compositor) widgets: super::api::widgets::Widgets,
     pub(in crate::compositor) bookmarks: Vec<crate::session::store::Bookmark>,

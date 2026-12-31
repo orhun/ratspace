@@ -74,6 +74,9 @@ impl State {
                 None
             }
             InputEvent::PointerButton { event } => {
+                if event.state() == ButtonState::Pressed {
+                    self.space.motion = Default::default();
+                }
                 let location = self.pointer_location.unwrap_or((0.0, 0.0));
                 let time = Event::time(&event) as u32;
                 if self.space.snapshots.is_some() {
@@ -109,6 +112,9 @@ impl State {
                     };
                     if ends_drag {
                         match self.space.drag.take() {
+                            Some(super::space::Drag::Pan { .. }) if self.animations.enabled => {
+                                self.space.motion.release()
+                            }
                             Some(super::space::Drag::Snapshot { panes, offset, .. }) => {
                                 if offset == (0., 0.) {
                                     if let Err(error) = self.focus_snapshot(&panes) {
@@ -498,7 +504,7 @@ impl State {
         }
     }
 
-    fn space_motion(&mut self, location: (f64, f64), time: u32) {
+    pub(super) fn space_motion(&mut self, location: (f64, f64), time: u32) {
         let old = self.pointer_location.unwrap_or(location);
         self.set_pointer_location(location);
         self.update_hover_focus();
@@ -538,9 +544,11 @@ impl State {
             let changed;
             let mut guides_changed = false;
             let bypass = || {
-                self.seat
-                    .get_keyboard()
-                    .is_some_and(|k| k.modifier_state().ctrl)
+                self.space.motion.edge.is_some()
+                    || self
+                        .seat
+                        .get_keyboard()
+                        .is_some_and(|k| k.modifier_state().ctrl)
             };
             self.space.drag = Some(match drag {
                 super::space::Drag::Snapshot {
@@ -561,6 +569,7 @@ impl State {
                 }
                 super::space::Drag::Pan { button } => {
                     let before = (self.space.x.floor(), self.space.y.floor());
+                    self.space.motion.sample((-delta.0, -delta.1));
                     self.space.x -= delta.0;
                     self.space.y -= delta.1;
                     changed = before != (self.space.x.floor(), self.space.y.floor());

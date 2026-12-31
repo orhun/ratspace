@@ -163,6 +163,9 @@ pub(in crate::compositor) struct Wire {
 }
 
 impl Wire {
+    pub(super) fn pointer_drag(self) -> bool {
+        !self.keyboard && self.pressed_at.is_some()
+    }
     fn start(hover: Hover, pressed_at: (f64, f64)) -> Self {
         let from = match hover.connection {
             Some(c) if c.source == hover.handle => c.target,
