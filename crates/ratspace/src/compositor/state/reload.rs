@@ -86,6 +86,7 @@ impl State {
         // Resolve every fallible setting before replacing any live state.
         let bindings = compositor_input::Bindings::resolve(&config.bindings)?;
         let pane_style = PaneStyle::new(&config.compositor.style)?;
+        let appearance = crate::portals::Appearance::from_config(&config);
         let old = self
             .terminal_renderer
             .as_ref()
@@ -214,6 +215,8 @@ impl State {
         }
         self.alerts.stop();
         self.inbox.configure(config.notifications);
+        self.update_portal_appearance(appearance);
+        self.update_file_chooser(config.compositor.file_chooser);
         if renderer_changed || bar_changed {
             self.resize_terminal()?;
             self.schedule_save();

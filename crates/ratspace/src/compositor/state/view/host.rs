@@ -286,6 +286,7 @@ impl State {
                     _ => 60_000, // Older viewers omit the refresh rate.
                 };
                 attachment.tty = tty;
+                self.host.tty = tty;
                 attachment.resize = Some((width, height, scale));
                 self.request_redraw();
             }
@@ -430,6 +431,8 @@ impl State {
         self.host_focus(false);
         self.seat.remove_touch();
         self.cast.stop();
+        self.deactivate_portals();
+        self.host.tty = false;
         self.remove_viewer_clipboard();
         if let Some(writer) = &mut self.checkpoints {
             writer.due = Some(std::time::Instant::now());
@@ -497,11 +500,15 @@ impl State {
         true
     }
 
-    fn sync_viewer_cursor(&mut self) -> Result<()> {
-        let icon = match self.pointer_cursor() {
-            Some((_, CursorImageStatus::Named(icon))) => Some(icon),
-            Some(_) => None,
-            None => Some(CursorIcon::Default),
+    pub(in crate::compositor::state) fn sync_viewer_cursor(&mut self) -> Result<()> {
+        let icon = if let Some(icon) = self.cast.picker_cursor() {
+            Some(icon)
+        } else {
+            match self.pointer_cursor() {
+                Some((_, CursorImageStatus::Named(icon))) => Some(icon),
+                Some(_) => None,
+                None => Some(CursorIcon::Default),
+            }
         };
         if let Some(peer) = &mut self.attachment
             && peer.cursor != icon
@@ -548,6 +555,9 @@ impl State {
                 if first {
                     let tty = peer.tty;
                     self.activate_notifications(tty);
+                    if tty {
+                        self.activate_portals();
+                    }
                     self.wallpapers.load_or_warn();
                 }
                 self.set_output_size(width, height, scale)?;

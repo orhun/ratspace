@@ -5,8 +5,7 @@ use std::sync::{Arc, Mutex};
 use smithay::{
     backend::allocator::dmabuf::Dmabuf,
     delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
-    delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_foreign,
-    delegate_xdg_shell,
+    delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
     input::{Seat, SeatHandler, SeatState},
     reexports::wayland_server::{
         Client, Resource,
@@ -26,7 +25,6 @@ use smithay::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
         },
         shm::{ShmHandler, ShmState},
-        xdg_foreign::{XdgForeignHandler, XdgForeignState},
     },
 };
 
@@ -167,17 +165,8 @@ delegate_dmabuf!(State);
 delegate_seat!(State);
 delegate_output!(State);
 delegate_xdg_shell!(State);
-delegate_xdg_foreign!(State);
 delegate_data_device!(State);
 delegate_viewporter!(State);
-
-/// A file chooser can belong to a portal process on another Wayland connection.
-/// Its exported parent lets it use the same pane handling as a native dialog.
-impl XdgForeignHandler for State {
-    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
-        &mut self.xdg_foreign_state
-    }
-}
 
 /// Handles client initiated drag-and-drop requests.
 impl ClientDndGrabHandler for State {}
@@ -285,6 +274,7 @@ impl XdgShellHandler for State {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface();
+        self.xdg_foreign_state.remove_toplevel(wl_surface);
         self.pending_toplevels
             .retain(|t| t.wl_surface() != wl_surface);
         let number = self.api.app_number(wl_surface);

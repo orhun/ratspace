@@ -7,7 +7,7 @@ pub(crate) mod stream;
 pub(crate) use paste::Paste;
 mod screenshot;
 mod snapshot;
-pub(crate) use screenshot::{Frame, save_capture};
+pub(crate) use screenshot::{Frame, save_capture, save_png};
 pub(crate) use snapshot::{RemoteInfo, Restore};
 mod session;
 mod subscription;

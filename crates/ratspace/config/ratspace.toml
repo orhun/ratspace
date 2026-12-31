@@ -12,6 +12,7 @@ size = 32.0
 
 [compositor]
 detach_on_close = false # Set to true to keep programs running after closing the window.
+# file_chooser = "system" # "system" (gtk/kde/lxqt) or "explorer" (built-in Explorer)
 
 [compositor.style]
 border = "rounded" # none, plain, rounded, double, or thick
@@ -39,6 +40,8 @@ bar_out_ms = 200
 TERM = "xterm-256color"
 XDG_SESSION_TYPE = "wayland"
 ELECTRON_OZONE_PLATFORM_HINT = "wayland"
+QT_QPA_PLATFORM = "wayland;xcb"
+# QT_QPA_PLATFORMTHEME = "xdgdesktopportal"
 
 [autostart]
 commands = [

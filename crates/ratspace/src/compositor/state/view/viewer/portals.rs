@@ -15,6 +15,7 @@ use std::{
 };
 
 use super::State;
+use crate::config::FileChooserMode;
 
 impl State {
     pub(crate) fn activate_tty_portals(&self) {
@@ -32,6 +33,8 @@ impl State {
             .and_then(x11_display)
             .or_else(|| self.host.environment.get("DISPLAY").cloned());
 
+        let qt_theme_configured = self.host.environment.contains_key("QT_QPA_PLATFORMTHEME");
+        let file_chooser = self.file_chooser;
         // Service activation can take seconds. Serialize rapid session switches
         // off the render thread and skip any that have already been superseded.
         static LATEST: AtomicU64 = AtomicU64::new(0);
@@ -42,10 +45,27 @@ impl State {
             .spawn(move || {
                 let _guard = UPDATE.lock().unwrap_or_else(|e| e.into_inner());
                 if LATEST.load(Ordering::Relaxed) == ticket {
-                    publish(&display, x11.as_deref());
+                    publish(&display, x11.as_deref(), qt_theme_configured, file_chooser);
                 }
             });
     }
+}
+
+pub(in crate::compositor::state) fn sync_file_chooser(mode: FileChooserMode) {
+    let _ = thread::Builder::new()
+        .name("ratspace-portal-routes".into())
+        .spawn(move || {
+            let setup = capture::configure(mode);
+            if !(setup.created_routes || setup.created_portal) {
+                return;
+            }
+            let systemd = env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .is_some_and(|p| p.join("systemd/private").exists());
+            if systemd {
+                refresh_backend(Path::new(""), FRONTEND, true, &setup);
+            }
+        });
 }
 
 // The viewer socket follows session handoffs, including ones received by FD.
@@ -62,7 +82,20 @@ fn x11_display(peer: &Path) -> Option<String> {
     (!display.is_empty()).then(|| display.to_owned())
 }
 
-fn publish(display: &Path, x11: Option<&str>) {
+fn should_set_qt_portal_theme(
+    portal_ready: bool,
+    configured: bool,
+    inherited: Option<&std::ffi::OsStr>,
+) -> bool {
+    portal_ready && !configured && inherited.is_none_or(|v| v.is_empty())
+}
+
+fn publish(
+    display: &Path,
+    x11: Option<&str>,
+    qt_theme_configured: bool,
+    file_chooser: FileChooserMode,
+) {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let systemd = runtime
         .as_ref()
@@ -80,9 +113,18 @@ fn publish(display: &Path, x11: Option<&str>) {
     if systemd {
         command.arg("--systemd");
     }
-    let capture = capture::configure();
-    if let Some(exe) = &capture {
+    let setup = capture::configure(file_chooser);
+    if let Some(exe) = &setup.picker {
         command.env("RATSPACE_PICKER", exe).arg("RATSPACE_PICKER");
+    }
+    if should_set_qt_portal_theme(
+        setup.routes && setup.portal,
+        qt_theme_configured,
+        env::var_os("QT_QPA_PLATFORMTHEME").as_deref(),
+    ) {
+        command
+            .env("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")
+            .arg("QT_QPA_PLATFORMTHEME");
     }
     publish_x11(&mut command, x11);
     let status = command
@@ -94,10 +136,15 @@ fn publish(display: &Path, x11: Option<&str>) {
     if !status.is_ok_and(|s| s.success()) {
         eprintln!("ratspace: could not publish the TTY display to D-Bus");
     } else if systemd {
-        refresh_backend(display, GTK);
-        if capture.is_some() {
-            refresh_backend(display, "xdg-desktop-portal-wlr.service");
-            refresh_backend(display, FRONTEND);
+        refresh_backend(display, GTK, true, &setup);
+        for service in FALLBACKS {
+            refresh_backend(display, service, false, &setup);
+        }
+        if setup.picker.is_some() {
+            refresh_backend(display, WLR, true, &setup);
+        }
+        if setup.routes {
+            refresh_backend(display, FRONTEND, true, &setup);
         }
     }
 }
@@ -112,8 +159,13 @@ fn publish_x11(command: &mut Command, display: Option<&str>) {
 
 const FRONTEND: &str = "xdg-desktop-portal.service";
 const GTK: &str = "xdg-desktop-portal-gtk.service";
+const WLR: &str = "xdg-desktop-portal-wlr.service";
+const FALLBACKS: [&str; 2] = [
+    "plasma-xdg-desktop-portal-kde.service",
+    "xdg-desktop-portal-lxqt.service",
+];
 
-fn refresh_backend(display: &Path, service: &str) {
+fn refresh_backend(display: &Path, service: &str, start_if_failed: bool, setup: &capture::Setup) {
     let Ok(result) = Command::new("systemctl")
         .args([
             "--user",
@@ -134,16 +186,22 @@ fn refresh_backend(display: &Path, service: &str) {
         let _ = Command::new("systemctl")
             .args(["--user", "reset-failed", service])
             .output();
-        let _ = Command::new("systemctl")
-            .args(["--user", "--no-block", "start", service])
-            .output();
+        if start_if_failed {
+            let _ = Command::new("systemctl")
+                .args(["--user", "--no-block", "start", service])
+                .output();
+        }
     } else if let Some(pid) = properties
         .lines()
         .find_map(|line| line.strip_prefix("MainPID=")?.parse::<u32>().ok())
         && pid != 0
         && let Ok(environ) = fs::read(format!("/proc/{pid}/environ"))
         && (if service == FRONTEND {
-            needs_routes(&environ)
+            needs_routes(
+                &environ,
+                setup.created_routes || setup.created_portal,
+                setup.picker.is_some(),
+            )
         } else {
             needs_rebind(&environ, display)
         })
@@ -158,16 +216,17 @@ fn refresh_backend(display: &Path, service: &str) {
 
 // A portal started before login may have no desktop or an older Ratspace
 // configuration. Reload its routes once, never on a normal session switch.
-fn needs_routes(environ: &[u8]) -> bool {
+fn needs_routes(environ: &[u8], created_routes: bool, has_picker: bool) -> bool {
     let mut vars = environ.split(|b| *b == 0);
-    if vars.clone().any(|v| v.starts_with(b"RATSPACE_PICKER=")) {
-        return false;
-    }
     if let Some(desktop) = vars
         .clone()
         .find_map(|v| v.strip_prefix(b"XDG_CURRENT_DESKTOP="))
     {
-        return desktop == b"ratspace";
+        if desktop != b"ratspace" {
+            return false;
+        }
+        let picker_loaded = vars.any(|v| v.starts_with(b"RATSPACE_PICKER="));
+        return created_routes || (has_picker && !picker_loaded);
     }
     !vars.any(|v| v.starts_with(b"DISPLAY=") || v.starts_with(b"WAYLAND_DISPLAY="))
 }
@@ -203,13 +262,18 @@ mod tests {
 
     #[test]
     fn only_reload_missing_desktop_routes() {
-        assert!(needs_routes(b"HOME=/tmp"));
-        assert!(needs_routes(b"XDG_CURRENT_DESKTOP=ratspace"));
+        assert!(needs_routes(b"HOME=/tmp", false, false));
+        assert!(needs_routes(b"HOME=/tmp", false, true));
+        assert!(needs_routes(b"XDG_CURRENT_DESKTOP=ratspace", true, false));
+        assert!(!needs_routes(b"XDG_CURRENT_DESKTOP=ratspace", false, false));
+        assert!(needs_routes(b"XDG_CURRENT_DESKTOP=ratspace", false, true));
         assert!(!needs_routes(
-            b"XDG_CURRENT_DESKTOP=ratspace\0RATSPACE_PICKER=/usr/bin/ratspace"
+            b"XDG_CURRENT_DESKTOP=ratspace\0RATSPACE_PICKER=/usr/bin/ratspace",
+            false,
+            true,
         ));
-        assert!(!needs_routes(b"XDG_CURRENT_DESKTOP=sway"));
-        assert!(!needs_routes(b"WAYLAND_DISPLAY=wayland-0"));
+        assert!(!needs_routes(b"XDG_CURRENT_DESKTOP=sway", true, true));
+        assert!(!needs_routes(b"WAYLAND_DISPLAY=wayland-0", false, true));
     }
 
     #[test]
@@ -227,6 +291,24 @@ mod tests {
         assert!(!needs_rebind(
             b"XDG_CURRENT_DESKTOP=sway\0WAYLAND_DISPLAY=wayland-1\0",
             &display
+        ));
+    }
+
+    #[test]
+    fn qt_portal_theme_export_respects_existing_configuration() {
+        use std::ffi::OsStr;
+        assert!(should_set_qt_portal_theme(true, false, None));
+        assert!(should_set_qt_portal_theme(
+            true,
+            false,
+            Some(OsStr::new(""))
+        ));
+        assert!(!should_set_qt_portal_theme(false, false, None));
+        assert!(!should_set_qt_portal_theme(true, true, None));
+        assert!(!should_set_qt_portal_theme(
+            true,
+            false,
+            Some(OsStr::new("kde"))
         ));
     }
 }

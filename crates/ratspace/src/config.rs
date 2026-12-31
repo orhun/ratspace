@@ -452,11 +452,23 @@ pub(crate) struct AnsiColors {
     pub(crate) white: String,
 }
 
+/// Desktop portal file chooser preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FileChooserMode {
+    /// Route FileChooser to system graphical backends (`gtk;kde;lxqt`).
+    #[default]
+    System,
+    /// Route FileChooser to Ratspace's built-in Explorer dialog pane.
+    Explorer,
+}
+
 /// Compositor behavior and appearance.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct CompositorConfig {
     pub(crate) detach_on_close: bool,
+    pub(crate) file_chooser: FileChooserMode,
     pub(crate) animations: Animations,
     /// Pane borders and focus colors.
     pub(crate) style: PaneStyleConfig,

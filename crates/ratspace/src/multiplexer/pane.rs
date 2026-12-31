@@ -169,11 +169,20 @@ impl Pane {
         source: Option<PaneId>,
     ) -> Result<Self> {
         let component = Component::spawn(launch, cwd, host, id, source)?;
-        Ok(Self {
+        Ok(Self::component_pane(launch.name, cwd, source, component))
+    }
+
+    fn component_pane(
+        name: &str,
+        cwd: &Path,
+        source: Option<PaneId>,
+        component: Component,
+    ) -> Self {
+        Self {
             font_scale: 1.0,
             explicit_tab: false,
             pin_all: false,
-            title: title::initial_component(launch.name, cwd),
+            title: title::initial_component(name, cwd),
             label: None,
             command: None,
             resume: None,
@@ -185,7 +194,19 @@ impl Pane {
             editor: None,
             collapsed: false,
             open: true,
-        })
+        }
+    }
+
+    pub(crate) fn file_chooser(
+        cwd: &Path,
+        host: &PaneHost,
+        id: PaneId,
+        source: Option<PaneId>,
+        request: &Path,
+        result: &Path,
+    ) -> Result<Self> {
+        let component = Component::spawn_file_chooser(cwd, host, id, source, request, result)?;
+        Ok(Self::component_pane("explorer", cwd, source, component))
     }
 
     pub(crate) fn component_config(&self) -> Option<&serde_json::Value> {

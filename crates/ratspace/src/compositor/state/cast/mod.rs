@@ -11,6 +11,7 @@ pub(crate) use portal::choose;
 pub(super) use protocol::register;
 
 use super::State;
+use crate::portals::ScreenshotReply;
 use picker::Picker;
 use protocol::{Frame, Session};
 use smithay::{
@@ -29,12 +30,21 @@ struct Grant {
 
 type Rect = Rectangle<i32, Physical>;
 
+enum PendingScreenshot {
+    Local(Source),
+    Portal {
+        id: u64,
+        source: Source,
+        reply: async_channel::Sender<ScreenshotReply>,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct Capture {
     cursors: cursor::Theme,
     managers: Vec<(i32, protocol::Manager)>,
     picker: Option<Box<Picker>>,
-    screenshot: Option<Source>,
+    screenshot: Option<PendingScreenshot>,
     grant: Option<Grant>,
     streams: Vec<Stream>,
     release: Option<u32>,
@@ -89,8 +99,8 @@ impl Capture {
 impl State {
     // Called after presentation, never while a new scene is being composed.
     pub(super) fn present_cast(&mut self, changed: bool) {
-        if let Some(source) = self.cast.screenshot.take() {
-            self.capture_screenshot(source);
+        if let Some(screenshot) = self.cast.screenshot.take() {
+            self.capture_screenshot(screenshot);
         }
         let mut streams = std::mem::take(&mut self.cast.streams);
         streams.retain_mut(|s| {

@@ -3,6 +3,8 @@
 mod cast;
 #[path = "viewer/notifications.rs"]
 mod notifications;
+#[path = "viewer/portals.rs"]
+mod portals;
 #[path = "viewer/remote.rs"]
 mod remote;
 #[path = "viewer/screenshot.rs"]

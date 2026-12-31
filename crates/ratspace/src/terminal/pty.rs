@@ -156,6 +156,12 @@ impl PtySession {
         for (name, value) in &host.environment {
             command.env(name, value);
         }
+        if let Some(desktop) = host.desktop_name() {
+            command.env("XDG_CURRENT_DESKTOP", desktop);
+        }
+        if let Some(theme) = host.qt_platform_theme() {
+            command.env("QT_QPA_PLATFORMTHEME", theme);
+        }
         command.env_remove("WAYLAND_SOCKET");
         if !host.environment.contains_key("DISPLAY") {
             if let Some(x11) = &host.x11_display {

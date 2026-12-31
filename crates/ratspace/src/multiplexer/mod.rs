@@ -883,11 +883,29 @@ impl Multiplexer {
         size: (u16, u16),
         axis: SplitAxis,
     ) -> Option<PaneId> {
+        self.open_dialog_pane(None, pane, size, axis)
+    }
+
+    /// Open a floating dialog pane centered in its parent's tab (or the active tab).
+    pub(crate) fn open_dialog_pane(
+        &mut self,
+        parent: Option<PaneId>,
+        pane: Pane,
+        size: (u16, u16),
+        axis: SplitAxis,
+    ) -> Option<PaneId> {
         let id = self.next_pane_id();
-        let tab = self.active_tab_mut();
+        let tab_index = parent
+            .and_then(|p| self.tab_for_pane(p))
+            .unwrap_or(self.active_tab);
+        self.active_tab = tab_index;
+        let tab = &mut self.tabs[tab_index];
+        let anchor = parent
+            .filter(|p| tab.layout.contains(*p))
+            .unwrap_or(tab.active_pane);
         if tab.layout.is_empty() {
             tab.layout = PaneLayout::new(id);
-        } else if !tab.layout.split(tab.active_pane, id, axis) {
+        } else if !tab.layout.split(anchor, id, axis) {
             return None;
         }
         tab.floating.insert(id);

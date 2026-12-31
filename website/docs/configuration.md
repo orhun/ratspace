@@ -284,3 +284,27 @@ background_image = "~/Pictures/space.jpg"
 ```
 
 `pane_opacity` ranges from `0.0` (transparent) to `1.0` (opaque). It only affects the multiplexer. Remove the Space wallpaper to restore the starfield. Relative paths start at the config directory.
+
+## Desktop portals
+
+In TTY sessions, Ratspace registers a native `org.freedesktop.impl.portal.desktop.ratspace` backend for `Settings` (dark/light appearance and accent color derived from `[theme]` and `[compositor.style]`), `Screenshot` (with explicit user-consent picker and `PickColor`), and optional `FileChooser`.
+
+By default, file dialogs use your installed graphical portal (`gtk`, `kde`, or `lxqt`). To use Ratspace's built-in Explorer component in a floating dialog pane instead, enable it in `ratspace.toml` and run `ratspace reload`:
+
+```toml
+[compositor]
+file_chooser = "explorer"
+```
+
+Explorer matches MIME filters by filename extension. It rejects the entire `SaveFiles` request if a proposed name is invalid or contains a directory. Switching back to `system` closes pending Explorer dialogs. If your portal frontend runs without a systemd user manager, restart it after changing routes.
+
+Ratspace upgrades its own defaults in `$XDG_DATA_HOME/xdg-desktop-portal` and leaves custom routes unchanged. To use an external terminal file chooser such as `xdg-desktop-portal-termfilechooser` (`yazi` / `lf`), override the route in `~/.config/xdg-desktop-portal/ratspace-portals.conf`:
+
+```ini
+[preferred]
+default=gtk;kde;lxqt
+org.freedesktop.impl.portal.Settings=ratspace;gtk;kde
+org.freedesktop.impl.portal.Screenshot=ratspace
+org.freedesktop.impl.portal.FileChooser=termfilechooser
+org.freedesktop.impl.portal.ScreenCast=wlr
+```

@@ -1,11 +1,22 @@
 //! One-shot captures use the same physical pixels and region picker as screencasts.
-use super::{Capture, Source, State, source::Bounds};
-use crate::{multiplexer::MultiplexerAction, notifications::appearance::Kind};
+use super::{Capture, PendingScreenshot, Rect, Source, State, source::Bounds};
+use crate::{
+    multiplexer::MultiplexerAction, notifications::appearance::Kind, portals::ScreenshotReply,
+};
 use anyhow::{Context, Result};
 
 impl Capture {
     pub(in crate::compositor::state) fn taking_screenshot(&self) -> bool {
         self.screenshot.is_some()
+    }
+}
+
+impl Source {
+    pub(super) fn screenshot_rect(&self, state: &State) -> Option<Rect> {
+        match self.bounds(state) {
+            Bounds::Visible(rect) | Bounds::Clipped(rect) => Some(rect),
+            Bounds::Hidden | Bounds::Gone => None,
+        }
     }
 }
 
@@ -46,22 +57,39 @@ impl State {
             }
             _ => return,
         };
-        self.cast.screenshot = Some(source);
+        self.cast.screenshot = Some(PendingScreenshot::Local(source));
         self.request_redraw();
     }
 
     // Wait for the first frame without the picker, outline or leader overlay.
-    pub(super) fn capture_screenshot(&mut self, source: Source) {
-        if let Err(e) = self.save_frame(source) {
-            self.notify(Kind::Warning, "Screenshot failed", e.to_string(), None);
+    pub(super) fn capture_screenshot(&mut self, screenshot: PendingScreenshot) {
+        match screenshot {
+            PendingScreenshot::Local(source) => {
+                if let Err(e) = self.save_frame(source) {
+                    self.notify(Kind::Warning, "Screenshot failed", e.to_string(), None);
+                }
+            }
+            PendingScreenshot::Portal { source, reply, .. } => {
+                let result = match source.screenshot_rect(self) {
+                    Some(rect) => match self.read_front_pixels(rect) {
+                        Ok(image) => ScreenshotReply::Captured(image),
+                        Err(error) => {
+                            eprintln!("ratspace: screenshot capture: {error:#}");
+                            ScreenshotReply::Failed
+                        }
+                    },
+                    None => ScreenshotReply::Failed,
+                };
+                let _ = reply.try_send(result);
+            }
         }
         self.request_redraw();
     }
 
     fn save_frame(&mut self, source: Source) -> Result<()> {
-        let (Bounds::Visible(rect) | Bounds::Clipped(rect)) = source.bounds(self) else {
-            anyhow::bail!("The selected area is no longer visible");
-        };
+        let rect = source
+            .screenshot_rect(self)
+            .context("The selected area is no longer visible")?;
         let pixels = self
             .snapshot_region(rect)
             .context("Could not read the display")?;

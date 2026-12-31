@@ -44,6 +44,7 @@ impl Workspace {
             .env_remove("XKB_DEFAULT_LAYOUT")
             .env_remove("XKB_DEFAULT_OPTIONS")
             .env_remove("XKB_DEFAULT_VARIANT")
+            .env_remove("XDG_CURRENT_DESKTOP")
             .env_remove("XDG_RUNTIME_DIR")
             .env_remove("DISPLAY")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
@@ -157,13 +158,13 @@ fn shells_advertise_wayland_even_when_started_from_a_tty() {
         "-b",
         "pane-1",
         "--submit",
-        r#"echo "$XDG_SESSION_TYPE/$ELECTRON_OZONE_PLATFORM_HINT""#,
+        r#"echo "$XDG_SESSION_TYPE/$ELECTRON_OZONE_PLATFORM_HINT/$QT_QPA_PLATFORM/$XDG_CURRENT_DESKTOP""#,
     ]);
     until(|| {
         host.cli(&["capture", "-b", "pane-1"])["text"]
             .as_str()
             .unwrap()
-            .contains("wayland/wayland")
+            .contains("wayland/wayland/wayland;xcb/ratspace")
     });
 }
 

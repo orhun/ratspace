@@ -7,6 +7,8 @@ use super::State;
 pub(super) use host::Attachment;
 pub(in crate::compositor) use host::LiveViewer;
 pub(in crate::compositor) use viewer::Viewer;
+#[cfg(feature = "tty")]
+pub(in crate::compositor::state) use viewer::sync_file_chooser;
 
 pub(in crate::compositor) enum Role {
     Session(std::path::PathBuf),

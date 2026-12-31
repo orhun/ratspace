@@ -98,12 +98,21 @@ pub(super) fn save_with_clipboard(
     image: image::RgbaImage,
     copy: Option<super::CopyImage>,
 ) -> Result<Value> {
+    let path = save_png(&image, "window-", copy)?;
+    Ok(serde_json::json!({"path":path,"width":image.width(),"height":image.height()}))
+}
+
+pub(crate) fn save_png(
+    image: &image::RgbaImage,
+    prefix: &str,
+    copy: Option<super::CopyImage>,
+) -> Result<std::path::PathBuf> {
     let dir = dirs::cache_dir()
         .context("no cache directory")?
         .join("ratspace/captures");
     std::fs::create_dir_all(&dir)?;
     let mut file = tempfile::Builder::new()
-        .prefix("window-")
+        .prefix(prefix)
         .suffix(".png")
         .tempfile_in(dir)?;
     if let Some(copy) = copy {
@@ -116,5 +125,5 @@ pub(super) fn save_with_clipboard(
         image.write_to(&mut file, image::ImageFormat::Png)?;
     }
     let (_, path) = file.keep()?;
-    Ok(serde_json::json!({"path":path,"width":image.width(),"height":image.height()}))
+    Ok(path)
 }
