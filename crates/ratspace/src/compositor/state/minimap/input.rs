@@ -121,7 +121,8 @@ impl State {
         &mut self,
         event: &InputEvent<I>,
     ) -> bool {
-        if self.jump.is_none()
+        let navigating = self.jump.is_some() || self.space.bookmark_menu.is_some();
+        if !navigating
             && (self.minimap.is_none()
                 || self.space.drag.is_some()
                 || self.dragged_pane.is_some()
@@ -156,7 +157,7 @@ impl State {
             }
             _ => return false,
         };
-        if self.jump.is_some() {
+        if navigating {
             self.set_pointer_location(location);
             return true;
         }

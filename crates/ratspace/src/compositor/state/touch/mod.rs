@@ -192,6 +192,8 @@ impl State {
         }
         self.touchscreen.gesture = if self.space.visible
             && self.fullscreen.is_none()
+            && self.jump.is_none()
+            && self.space.bookmark_menu.is_none()
             && self.space.snapshots.is_none()
             && self.cast.picker_cursor().is_none()
             && self.space.transition.is_none()

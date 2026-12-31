@@ -344,3 +344,22 @@ fn double_tap_in_space_allows_finger_drift_but_not_a_drag() {
     assert!(peer.receive().0["Frame"].is_object());
     assert_eq!(count(), 2);
 }
+
+#[test]
+fn tapping_a_window_jump_tile_selects_another_tab_and_touch_interrupts_a_tour() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nbar.command = []\nfont.size = 20.0");
+    let peer = attach(&home.run(&["open", "work"]), false);
+    let active = || home.run(&["pane", "inspect"])["id"].clone();
+    peer.shortcut(28, false); // Super+T
+    until(|| active() == "pane-2");
+    peer.shortcut(44, false); // Super+J
+    peer.down(1, 0.42, 0.5);
+    peer.up(1);
+    until(|| active() == "pane-1");
+    home.run(&["mode", "space"]);
+    home.run(&["tour", "start", "--loop"]);
+    peer.down(2, 0.35, 0.4);
+    until(|| home.run(&["tour", "status"])["running"] == false);
+    peer.up(2);
+}

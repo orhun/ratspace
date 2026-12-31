@@ -118,6 +118,49 @@ impl State {
         ))
     }
 
+    pub(in crate::compositor::state) fn bookmark_click(
+        &mut self,
+        button: Option<smithay::backend::input::MouseButton>,
+    ) {
+        use smithay::backend::input::MouseButton;
+        let Some((_, rect)) = self.bookmark_panel() else {
+            return;
+        };
+        let Some((x, y)) = self.pointer_location else {
+            return;
+        };
+        let scale = self
+            .output
+            .as_ref()
+            .map_or(1., |o| o.current_scale().fractional_scale());
+        let point = (x * scale, y * scale);
+        if !rect.to_f64().contains(point) {
+            self.bookmark_key(KeyCode::Esc);
+            return;
+        }
+        let menu = self.space.bookmark_menu.as_mut().unwrap();
+        let height = menu.renderer.cell_pixel_size().1;
+        let visible = rect.size.h as usize / height - 2;
+        let row = (point.1 - f64::from(rect.loc.y)) as usize / height;
+        if !(1..=visible).contains(&row) {
+            return;
+        }
+        let start = (menu.selected + 1).saturating_sub(visible);
+        let selected = start + row - 1;
+        if selected > self.space.bookmarks.len() {
+            return;
+        }
+        menu.selected = selected;
+        match button {
+            Some(MouseButton::Left) if selected > 0 => self.bookmark_key(KeyCode::Enter),
+            Some(MouseButton::Right) if selected > 0 => self.bookmark_key(KeyCode::Tab),
+            _ => {
+                let _ = menu.draw(&self.space.bookmarks, self.output_size);
+                self.request_redraw();
+            }
+        }
+    }
+
     pub(in crate::compositor::state) fn bookmark_key(&mut self, key: KeyCode) {
         let Some(mut menu) = self.space.bookmark_menu.take() else {
             return;

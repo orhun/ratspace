@@ -5383,6 +5383,18 @@ fn bookmarks_can_be_named_recolored_and_removed_in_space() {
     tap(36);
     until(|| list()[0]["color"] != color);
     peer.shortcut(56, false);
+    let after_tab = list()[0]["color"].clone();
+    // With one bookmark its row starts at the middle of the menu.
+    peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.5,0.51]}}}));
+    for code in [273, 272] {
+        for pressed in [true, false] {
+            peer.send(
+                json!({"Pointer":{"Button":{"time":2,"data":{"code":code,"pressed":pressed}}}}),
+            );
+        }
+    }
+    until(|| list()[0]["color"] != after_tab);
+    peer.shortcut(56, false);
     tap(116);
     tap(119); // Delete
     tap(9);

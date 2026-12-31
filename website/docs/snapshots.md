@@ -52,7 +52,7 @@ For a file you trust, add `--trust-remotes` to `snapshot import` to allow automa
 
 A bookmark remembers your position and zoom in this session. It leaves the panes alone.
 
-In Space, press <kbd>Super</kbd>+<kbd>B</kbd>, type a name and press <kbd>Enter</kbd>. Click the sign to return. You can also open the menu again and use the arrows to choose a bookmark. Press <kbd>Enter</kbd> to visit, <kbd>Tab</kbd> to change its color or <kbd>Delete</kbd> to remove it.
+In Space, press <kbd>Super</kbd>+<kbd>B</kbd>, type a name and press <kbd>Enter</kbd>. Click the sign or its menu entry to return. Right-click either to change its color. You can also open the menu again and use the arrows to choose a bookmark. Press <kbd>Enter</kbd> to visit, <kbd>Tab</kbd> to change its color or <kbd>Delete</kbd> to remove it.
 
 ```sh
 ratspace bookmark save frontend --color mint

@@ -21,7 +21,10 @@ impl State {
             return Gesture::Splash(start);
         }
         let pointer = Gesture::Pending { start, cell: None };
-        if self.cast.picker_cursor().is_some()
+        self.stop_tour(false);
+        if self.jump.is_some()
+            || self.space.bookmark_menu.is_some()
+            || self.cast.picker_cursor().is_some()
             || self.over_minimap(start)
             || self.space.snapshots.is_some()
             || self.space.wire.is_some()
