@@ -5527,3 +5527,41 @@ fn bookmark_save_during_flight_uses_the_destination() {
     assert_eq!(list[0]["center"], list[2]["center"]);
     assert_eq!(list[0]["font"], list[2]["font"]);
 }
+
+#[test]
+fn zero_gravity_intercepts_shortcuts_and_restores_the_same_workspace() {
+    let home = Home::new();
+    home.config("bar.command=[]");
+    let info = home.run(&["open", "work"]);
+    let peer = Viewer::attach(&info);
+    let list = || home.run(&["pane", "list"]).as_array().unwrap().len();
+    peer.shortcut(65, true);
+    peer.shortcut(57, false);
+    peer.send(json!("Ready"));
+    let mut hidden = false;
+    for _ in 0..5 {
+        let msg = peer.receive().0;
+        if msg.get("Cursor") == Some(&Value::Null) {
+            hidden = true;
+            break;
+        }
+        if msg["Frame"].is_object() {
+            peer.send(json!("Ready"));
+        }
+    }
+    assert!(hidden);
+    assert_eq!(list(), 1);
+    peer.key(9, true);
+    peer.key(9, false);
+    for _ in 0..120 {
+        let msg = peer.receive().0;
+        if msg["Frame"].is_object() {
+            peer.send(json!("Ready"));
+        }
+        if msg["Cursor"].is_string() {
+            break;
+        }
+    }
+    peer.shortcut(57, false);
+    until(|| list() == 2);
+}
