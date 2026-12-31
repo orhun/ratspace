@@ -6,53 +6,46 @@ use std::time::Instant;
 type Point = (f32, f32);
 type Ink = [u8; 4];
 
-struct Glyph {
-    home: Point,
-    pos: Point,
-    velocity: Point,
-    ink: Ink,
-    rows: [u8; 8],
-    cluster: usize,
+pub(super) struct Theme {
+    pub background: [u8; 3],
+    pub foreground: [u8; 3],
+    pub wallpaper: bool,
+    pub animations: bool,
 }
 
-#[derive(Default)]
-struct Cloud {
-    offset: Point,
-    velocity: Point,
+struct Glyph {
+    pos: Point,
+    drift: Point,
+    impulse: Point,
+    ink: Ink,
+    rows: [u8; 8],
 }
 
 pub(super) struct Universe {
     width: usize,
     height: usize,
-    still: Vec<u8>,
+    theme: Theme,
     glyphs: Vec<Glyph>,
-    clouds: Vec<Cloud>,
     routes: Vec<(usize, usize)>,
-    centers: Vec<Point>,
+    anchors: Vec<Option<usize>>,
     wake: [Point; 12],
-    pickup: Option<(Point, f32)>,
     mouse: Point,
-    pan: Point,
     zoom: f32,
     target: f32,
-    held: Option<usize>,
-    shock: Option<(Point, f32)>,
-    cheese: [Point; 6],
-    seed: u32,
-    score: u32,
+    held: bool,
+    click: Option<(Point, f32, bool)>,
     rat: image::RgbaImage,
     last: Instant,
     age: f32,
-    pub(super) returning: Option<f32>,
 }
 
 fn random(seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
     (*seed >> 8) as f32 / 16777216.
 }
-fn smooth(v: f32) -> f32 {
-    let t = v.clamp(0., 1.);
-    t * t * (3. - 2. * t)
+
+fn rgba([r, g, b]: [u8; 3]) -> Ink {
+    [r, g, b, 255]
 }
 
 impl Universe {
@@ -69,31 +62,13 @@ impl Universe {
         size: (i32, i32),
         cells: &ratatui::buffer::Buffer,
         regions: &[(ratatui::layout::Rect, bool)],
+        theme: Theme,
     ) -> Self {
         let (w, h) = Self::size(size);
         let (width, height) = (w as usize, h as usize);
         let (sw, sh) = (size.0 as usize, size.1 as usize);
-        let mut still = vec![0; 4 * width * height];
-        if (width, height) == (sw, sh) {
-            still.copy_from_slice(src);
-        } else {
-            for (i, p) in still.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let at = ((i / width * sh / height) * sw + (i % width * sw / width)) * 4;
-                p.copy_from_slice(&src[at..at + 4]);
-            }
-        }
         let mut seed = 0x5ca1ab1e;
         let mut glyphs = Vec::with_capacity(width * height / 88);
-        let mut clouds = Vec::with_capacity(regions.len() + 1);
-        for _ in 0..=regions.len() {
-            clouds.push(Cloud {
-                offset: (0., 0.),
-                velocity: (
-                    (random(&mut seed) - 0.5) * 29.,
-                    (random(&mut seed) - 0.5) * 20.,
-                ),
-            });
-        }
         let cols = (width / 8).max(1);
         let rows = (height / 11).max(1);
         let mut owners = vec![None; cols * rows];
@@ -118,30 +93,34 @@ impl Universe {
                 owners[y * cols + x0..y * cols + x1].fill(Some((index, *app)));
             }
         }
-        // Sample highlights for contrast and use the actual terminal glyph
-        // when there is one. Dim large uniform areas on light pages.
+        // A connection follows a single free character at each end. No pane
+        // geometry participates in the simulation after the initial sampling.
+        let mut anchors = vec![None; regions.len()];
+        let mut nearest = vec![f32::INFINITY; regions.len()];
+        let [red, green, blue] = theme.background;
         for j in 0..rows {
             for i in 0..cols {
-                let x = i * width / cols;
-                let y = j * height / rows;
-                let x1 = (i + 1) * width / cols;
-                let y1 = (j + 1) * height / rows;
-                let mut max = 0;
-                let mut min = 765;
-                let mut ink = [0, 0, 0, 255];
-                for v in (y..y1).step_by(((y1 - y) / 14).max(1)) {
-                    let row = &still[4 * (v * width + x)..4 * (v * width + x1)];
-                    for pixel in row
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .step_by(((x1 - x) / 10).max(1))
+                let x = i * sw / cols;
+                let y = j * sh / rows;
+                let x1 = (i + 1) * sw / cols;
+                let y1 = (j + 1) * sh / rows;
+                let mut contrast = 0;
+                let mut lowest = 765;
+                let mut ink = rgba(theme.foreground);
+                // Pick the pixel furthest from the background, including dark
+                // letters on light themes. Bound sampling on high-DPI screens.
+                for v in (y..y1).step_by((y1 - y).div_ceil(14)) {
+                    let row = &src[4 * (v * sw + x)..4 * (v * sw + x1)];
+                    for &[r, g, b, _] in
+                        row.as_chunks::<4>().0.iter().step_by((x1 - x).div_ceil(10))
                     {
-                        let l = pixel[0] as u32 + pixel[1] as u32 + pixel[2] as u32;
-                        min = min.min(l);
-                        if l > max {
-                            max = l;
-                            ink.copy_from_slice(pixel);
+                        let d = usize::from(r.abs_diff(red))
+                            + usize::from(g.abs_diff(green))
+                            + usize::from(b.abs_diff(blue));
+                        lowest = lowest.min(d);
+                        if d > contrast {
+                            contrast = d;
+                            ink = [r, g, b, 255];
                         }
                     }
                 }
@@ -160,80 +139,73 @@ impl Universe {
                 let ch = terminal
                     .and_then(|c| c.symbol().chars().next())
                     .filter(char::is_ascii_graphic);
-                if ch.is_some() {
+                let ascii = if let Some(ch) = ch {
                     if duplicate {
                         continue;
                     }
-                    if let Some(ratatui::style::Color::Rgb(r, g, b)) = terminal.map(|c| c.fg) {
-                        ink = [r, g, b, 255];
-                    } else if max < 150 {
-                        ink = [184, 209, 239, 255];
+                    ink = match terminal.map(|c| c.fg) {
+                        Some(ratatui::style::Color::Rgb(r, g, b)) => [r, g, b, 255],
+                        _ if contrast < 36 => rgba(theme.foreground),
+                        _ => ink,
+                    };
+                    ch
+                } else {
+                    if contrast < 36 || (theme.wallpaper && region.is_none()) {
+                        continue;
+                    }
+                    let ramp = b".:;=+ox#%@";
+                    // Flat fills use sparse marks so text and edges stand out.
+                    char::from(ramp[(contrast - lowest * 2 / 3) * ramp.len() / 766])
+                };
+                let pos = (
+                    (i as f32 + 0.5) * w as f32 / cols as f32,
+                    (j as f32 + 0.5) * h as f32 / rows as f32,
+                );
+                if let Some((index, _)) = region {
+                    let (u, v) = centers[index];
+                    let d = (pos.0 - u).powi(2) + (pos.1 - v).powi(2);
+                    if d < nearest[index] {
+                        nearest[index] = d;
+                        anchors[index] = Some(glyphs.len());
                     }
                 }
-                if max < 138 && ch.is_none() && random(&mut seed) > 0.025 {
-                    continue;
-                }
-                let ramp = b"  .:;=+ox#%@";
-                let idx = ((max - min / 2) as usize * ramp.len() / 766).max(2);
-                let ascii = ch.unwrap_or(char::from(ramp[idx]));
-                for c in &mut ink[..3] {
-                    *c = if min > 540 {
-                        (*c as f32 * 0.52) as u8
-                    } else {
-                        c.saturating_add(17)
-                    };
-                }
-                ink[3] = 255;
-                let home = (((x + x1) / 2) as f32, ((y + y1) / 2) as f32);
+                let angle = random(&mut seed) * std::f32::consts::TAU;
+                let (dy, dx) = angle.sin_cos();
+                let speed = 5. + random(&mut seed) * 29.;
                 glyphs.push(Glyph {
-                    home,
-                    pos: home,
+                    pos,
                     ink,
                     rows: BASIC_FONTS.get(ascii).unwrap_or_default(),
-                    velocity: (
-                        (random(&mut seed) - 0.5) * 32.,
-                        (random(&mut seed) - 0.5) * 24.,
-                    ),
-                    cluster: region.map_or(0, |(n, _)| n + 1),
+                    drift: (dx * speed, dy * speed),
+                    impulse: (0., 0.),
                 });
             }
         }
-        let cheese = std::array::from_fn(|_| {
-            (
-                (0.07 + random(&mut seed) * 0.86) * w as f32,
-                (0.07 + random(&mut seed) * 0.86) * h as f32,
-            )
-        });
         Self {
             width,
             height,
-            still,
+            theme,
             glyphs,
-            clouds,
-            centers,
+            anchors,
             wake: [(w as f32 / 2., h as f32 / 2.); 12],
-            pickup: None,
             routes: Vec::new(),
-            cheese,
-            seed,
-            score: 0,
             rat: image::load_from_memory(include_bytes!("rat.png"))
                 .expect("bundled mascot")
                 .into_rgba8(),
             mouse: (w as f32 / 2., h as f32 / 2.),
-            pan: (0., 0.),
             zoom: 1.,
             target: 1.,
-            held: None,
-            shock: None,
+            held: false,
+            click: None,
             last: Instant::now(),
             age: 0.,
-            returning: None,
         }
     }
 
     pub(super) fn route(&mut self, a: usize, b: usize) {
-        self.routes.push((a, b));
+        if let (Some(a), Some(b)) = (self.anchors[a], self.anchors[b]) {
+            self.routes.push((a, b));
+        }
     }
 
     pub(super) fn pointer(&mut self, normalized: (f64, f64)) {
@@ -244,85 +216,50 @@ impl Universe {
         if self.age == 0. {
             self.wake.fill(next);
         }
-        if let Some(i) = self.held {
-            let d = (
-                (next.0 - self.mouse.0) / self.zoom,
-                (next.1 - self.mouse.1) / self.zoom,
-            );
-            let cloud = &mut self.clouds[i];
-            cloud.offset.0 += d.0;
-            cloud.offset.1 += d.1;
-            cloud.velocity = (
-                (d.0 * 38.).clamp(-450., 450.),
-                (d.1 * 38.).clamp(-450., 450.),
-            );
-        }
         self.mouse = next;
     }
+
     pub(super) fn scroll(&mut self, amount: f64) {
         self.target = (self.target * (-amount as f32 * 0.009).exp()).clamp(0.45, 2.4);
     }
-    fn world(&self) -> Point {
-        let a = (self.width as f32 * 0.5, self.height as f32 * 0.5);
-        (
-            (self.mouse.0 - a.0) / self.zoom + a.0 + self.pan.0,
-            (self.mouse.1 - a.1) / self.zoom + a.1 + self.pan.1,
-        )
-    }
+
     pub(super) fn button(&mut self, left: bool, pressed: bool) {
-        let (x, y) = self.world();
         if left {
-            self.held = if pressed {
-                self.glyphs
-                    .iter()
-                    .min_by_key(|g| ((g.pos.0 - x).powi(2) + (g.pos.1 - y).powi(2)) as u32)
-                    .map(|g| g.cluster)
-            } else {
-                None
-            };
-        } else if pressed {
-            self.shock = Some((self.mouse, self.age));
-            for g in &mut self.glyphs {
-                let (dx, dy) = (g.pos.0 - x, g.pos.1 - y);
-                let power = 90000. / (dx * dx + dy * dy + 2600.);
-                g.velocity.0 += dx * power;
-                g.velocity.1 += dy * power;
-            }
+            self.held = pressed;
+        }
+        if !pressed {
+            return;
+        }
+        self.click = Some((self.mouse, self.age, left));
+        let radius = if left { 68. } else { 145. };
+        for glyph in &mut self.glyphs {
+            glyph.push(self.mouse, radius, if left { 1.4 } else { 2.6 });
         }
     }
 
-    pub(super) fn draw(&mut self, now: Instant, buf: &mut [u8]) -> bool {
+    pub(super) fn draw(&mut self, now: Instant, buf: &mut [u8]) {
         let dt = now
             .saturating_duration_since(self.last)
             .as_secs_f32()
             .min(0.05);
         self.last = now;
         self.age += dt;
-        if let Some(t) = &mut self.returning {
-            *t += dt;
-        }
-        let ret = self.returning.unwrap_or(0.);
-        let back = smooth(ret / 0.64);
         let (w, h) = (self.width as f32, self.height as f32);
-        let edge = |x: f32| ((x - 0.94).max(0.) + (x - 0.06).min(0.)) * 5100.;
-        self.pan.0 += edge(self.mouse.0 / w) * dt / self.zoom;
-        self.pan.1 += edge(self.mouse.1 / h) * dt / self.zoom;
+        let edge = |x: f32| ((x - 0.94).max(0.) + (x - 0.06).min(0.)) * 3100. * dt;
+        let pan = (edge(self.mouse.0 / w), edge(self.mouse.1 / h));
+        let previous = self.zoom;
         self.zoom += (self.target - self.zoom) * (dt * 9.).min(1.);
-        let (mx, my) = self.world();
-        let pan = self.pan;
-        let zoom = self.zoom;
-        let screen = |(x, y): Point| {
-            (
-                (x - pan.0 - w / 2.) * zoom + w / 2.,
-                (y - pan.1 - h / 2.) * zoom + h / 2.,
-            )
-        };
+        let scale = self.zoom / previous;
         let mut canvas = Canvas {
             buf,
             w: self.width as i32,
             h: self.height as i32,
         };
-        let bg = [6, 11, 26, 255];
+        let bg = if self.theme.wallpaper {
+            [0; 4]
+        } else {
+            rgba(self.theme.background)
+        };
         let first = canvas.w as usize * 4;
         canvas.buf[..first].as_chunks_mut::<4>().0.fill(bg);
         let mut filled = first;
@@ -331,131 +268,103 @@ impl Universe {
             canvas.buf.copy_within(..n, filled);
             filled += n;
         }
-        let mut seed = 42;
-        for _ in 0..310 {
-            let depth = random(&mut seed);
-            let x = (random(&mut seed) * w - pan.0 * depth - self.age * 7. * depth).rem_euclid(w);
-            let y = (random(&mut seed) * h - pan.1 * depth).rem_euclid(h);
-            let b = (95. + 65. * (depth * 472. + self.age * 2.).sin()) as u8;
-            canvas.put(x as i32, y as i32, [b / 2, b, b.saturating_add(52), 255]);
-        }
-        let drift = smooth((self.age - 0.42) / 0.88);
-        for (i, c) in self.clouds.iter_mut().enumerate() {
-            if self.held != Some(i) {
-                let a = self.age * 0.74 + i as f32 * 2.7;
-                c.offset.0 += (c.velocity.0 + 9. * a.cos()) * dt * drift;
-                c.offset.1 += (c.velocity.1 + 6. * a.sin()) * dt * drift;
-                c.velocity.0 *= 1. - dt * 0.6;
-                c.velocity.1 *= 1. - dt * 0.6;
-            }
-        }
-        let attract = self.held.is_some();
-        let relax = 1. - dt * 1.65;
+        // One short entrance jolt, independent of the particles' trajectories.
+        let jolt = if self.theme.animations {
+            4. * (1. - self.age / 0.16).max(0.)
+        } else {
+            0.
+        };
+        let shake = (
+            jolt * (self.age * 108.).sin(),
+            jolt * (self.age * 86.).cos(),
+        );
+        let decay = 1. - dt * 1.55;
+        let (radius, force) = if self.held { (84., 8.) } else { (46., 3.5) };
+        let offset = (
+            w * 0.5 * (1. - scale) - pan.0,
+            h * 0.5 * (1. - scale) - pan.1,
+        );
         for g in &mut self.glyphs {
-            let c = &self.clouds[g.cluster];
-            let dx = mx - g.pos.0;
-            let dy = my - g.pos.1;
-            let r = dx * dx + dy * dy;
-            let strength = if attract {
-                170000. / (r + 4200.)
-            } else {
-                -52000. / (r + 1800.)
-            };
-            let tx = g.home.0 + c.offset.0;
-            let ty = g.home.1 + c.offset.1;
-            g.velocity.0 = g.velocity.0 * relax
-                + dt * ((tx - g.pos.0) * 3.1 + dx * strength - dy * strength * 0.46);
-            g.velocity.1 = g.velocity.1 * relax
-                + dt * ((ty - g.pos.1) * 3.1 + dy * strength + dx * strength * 0.46);
-            g.pos.0 += dt * g.velocity.0 * drift;
-            g.pos.1 += dt * g.velocity.1 * drift;
-            let (x, y) = screen(g.pos);
-            let x = x + (g.home.0 - x) * back;
-            let y = y + (g.home.1 - y) * back;
-            canvas.glyph(x as i32, y as i32, &g.rows, g.ink);
+            g.push(self.mouse, radius, force * dt);
+            // Only the extra impulse fades. There is no spring or home position.
+            g.pos.0 = wrap(
+                g.pos.0 * scale + offset.0 + dt * (g.drift.0 * self.zoom + g.impulse.0),
+                w,
+            );
+            g.pos.1 = wrap(
+                g.pos.1 * scale + offset.1 + dt * (g.drift.1 * self.zoom + g.impulse.1),
+                h,
+            );
+            g.impulse.0 *= decay;
+            g.impulse.1 *= decay;
+            canvas.glyph(
+                (g.pos.0 + shake.0) as i32,
+                (g.pos.1 + shake.1) as i32,
+                &g.rows,
+                g.ink,
+            );
         }
-        if let Some(((x, y), t)) = self.shock
-            && self.age - t < 0.6
-        {
-            for i in 0..100 {
-                let a = i as f32 * std::f32::consts::TAU / 100.;
-                let radius = (self.age - t) * 540.;
-                canvas.put(
-                    (x + a.cos() * radius) as i32,
-                    (y + a.sin() * radius) as i32,
-                    [255, 203, 100, 255],
-                );
-            }
+        for (i, &(a, b)) in self.routes.iter().enumerate() {
+            let (x, y) = self.glyphs[a].pos;
+            let (u, v) = self.glyphs[b].pos;
+            let t = (self.age * 0.28 + i as f32 * 0.37).fract();
+            canvas.mouse(
+                (x + t * (u - x)) as i32,
+                (y + t * (v - y) + 6. * (t * 19.).sin()) as i32,
+            );
         }
-        if ret == 0. && self.age > 0.52 {
-            for (i, c) in self.cheese.iter_mut().enumerate() {
-                let (mut x, mut y) = screen(*c);
-                x = x.rem_euclid(w);
-                y = (y + (self.age * 1.6 + i as f32).sin() * 7.).rem_euclid(h);
-                if (x - self.mouse.0).hypot(y - self.mouse.1) < 26. {
-                    self.pickup = Some(((x, y), self.age));
-                    self.score = self.score.saturating_add(1);
-                    *c = (
-                        mx + (random(&mut self.seed) - 0.5) * w,
-                        my + (random(&mut self.seed) - 0.5) * h,
+        for i in 0..4usize.saturating_sub(self.routes.len()) {
+            let x = (self.age * (48. + i as f32 * 7.) + w * i as f32 * 0.31).rem_euclid(w);
+            let y = h * (0.14 + i as f32 * 0.24) + (x * 0.02 + i as f32).sin() * 18.;
+            canvas.mouse(x as i32, y as i32);
+        }
+        self.wake.rotate_right(1);
+        self.wake[0] = self.mouse;
+        for (i, &(x, y)) in self.wake.iter().enumerate() {
+            let b = 230 - i as u8 * 16;
+            canvas.put(x as i32 - 12, y as i32 + 3, [b / 2, b, b, 255]);
+        }
+        let mut kick = 0.;
+        if let Some(((x, y), when, left)) = self.click {
+            let t = ((self.age - when) / 0.34).min(1.);
+            kick = (std::f32::consts::PI * t).sin() * (1. - t) * 1.6;
+            if !left && t < 1. {
+                for i in 0..52 {
+                    let a = i as f32 * std::f32::consts::TAU / 52.;
+                    let radius = t * 145.;
+                    canvas.put(
+                        (x + a.cos() * radius) as i32,
+                        (y + a.sin() * radius) as i32,
+                        rgba(self.theme.foreground),
                     );
-                } else {
-                    canvas.cheese(x as i32, y as i32);
                 }
             }
-            if let Some(((x, y), when)) = self.pickup {
-                let t = (self.age - when) / 0.42;
-                if t < 1. {
-                    for i in 0..12 {
-                        let angle = std::f32::consts::TAU * i as f32 / 12.;
-                        let radius = 52. * smooth(t);
-                        canvas.put(
-                            (x + radius * angle.cos()) as i32,
-                            (y + radius * angle.sin()) as i32,
-                            [255, 210, 90, 255],
-                        );
-                    }
-                }
+            if t >= 1. {
+                self.click = None;
             }
-            self.wake.rotate_right(1);
-            self.wake[0] = self.mouse;
-            for (i, &(x, y)) in self.wake.iter().enumerate() {
-                let b = 230 - i as u8 * 16;
-                canvas.put(x as i32 - 12, y as i32 + 3, [b / 2, b, b, 255]);
-            }
-            for (i, &(a, b)) in self.routes.iter().enumerate() {
-                let center = |n: usize| {
-                    let p = self.centers[n];
-                    let c = self.clouds[n + 1].offset;
-                    screen((p.0 + c.0, p.1 + c.1))
-                };
-                let (x, y) = center(a);
-                let (u, v) = center(b);
-                let t = (self.age * 0.28 + i as f32 * 0.37).fract();
-                canvas.mouse(
-                    (x + t * (u - x)) as i32,
-                    (y + t * (v - y) + 6. * (t * 19.).sin()) as i32,
-                );
-            }
-            for i in 0..4usize.saturating_sub(self.routes.len()) {
-                let x = (self.age * (48. + i as f32 * 7.) + w * i as f32 * 0.31).rem_euclid(w);
-                let y = h * (0.14 + i as f32 * 0.24) + (x * 0.02 + i as f32).sin() * 18.;
-                canvas.mouse(x as i32, y as i32);
-            }
-            let scale = 1. + self.score.min(10) as f32 * 0.08;
-            canvas.astronaut(&self.rat, self.mouse, scale);
         }
-        // CRT sweep in either direction. A rapid escape reverses at the current row.
-        let scan = (smooth(self.age / 0.55) * (1. - smooth((ret - 0.38) / 0.4)) * h) as usize;
-        if scan < self.height {
-            let at = scan * first;
-            canvas.buf[at..].copy_from_slice(&self.still[at..]);
-            canvas.buf[at..at + first]
-                .as_chunks_mut::<4>()
-                .0
-                .fill([139, 218, 250, 255]);
+        canvas.astronaut(&self.rat, self.mouse, kick);
+    }
+}
+
+impl Glyph {
+    fn push(&mut self, origin: Point, radius: f32, force: f32) {
+        let (dx, dy) = (self.pos.0 - origin.0, self.pos.1 - origin.1);
+        let falloff = 1. - (dx * dx + dy * dy) / (radius * radius);
+        if falloff > 0. {
+            let amount = force * falloff * falloff;
+            self.impulse.0 += dx * amount;
+            self.impulse.1 += dy * amount;
         }
-        ret >= 0.78
+    }
+}
+
+// Recycle only after the entire glyph has crossed the edge.
+fn wrap(x: f32, extent: f32) -> f32 {
+    if x < -4. || x >= extent + 4. {
+        (x + 4.).rem_euclid(extent + 8.) - 4.
+    } else {
+        x
     }
 }
 
@@ -488,25 +397,6 @@ impl Canvas<'_> {
             }
         }
     }
-    fn cheese(&mut self, x: i32, y: i32) {
-        for j in -7..7 {
-            for i in (-9..=9).filter(|i| j >= 0 || *i >= -9 - j * 2) {
-                let hole = (i + 3) * (i + 3) + (j - 3) * (j - 3) < 5
-                    || (i - 4) * (i - 4) + (j + 2) * (j + 2) < 4;
-                self.put(
-                    x + i,
-                    y + j,
-                    if hole {
-                        [207, 119, 38, 255]
-                    } else if j < 0 {
-                        [255, 236, 132, 255]
-                    } else {
-                        [255, 184, 55, 255]
-                    },
-                );
-            }
-        }
-    }
     fn mouse(&mut self, x: i32, y: i32) {
         for (j, b) in [0x30u16, 0x78, 0xfc, 0x1fe, 0xfffc, 0x4000]
             .iter()
@@ -519,49 +409,112 @@ impl Canvas<'_> {
             }
         }
     }
-    fn astronaut(&mut self, rat: &image::RgbaImage, (x, y): Point, s: f32) {
-        for j in 0..(48. * s) as i32 {
-            for i in 0..(56. * s) as i32 {
-                let pixel = rat.get_pixel((i as f32 / s) as u32, (j as f32 / s) as u32);
-                if pixel.0[3] > 127 {
-                    self.put(
-                        x as i32 + i - (28. * s) as i32,
-                        y as i32 + j - (24. * s) as i32,
-                        pixel.0,
-                    );
-                }
+    fn astronaut(&mut self, rat: &image::RgbaImage, (x, y): Point, kick: f32) {
+        // Fire the jetpack and kick the astronaut up and forward, keeping its
+        // pixel art sharp even at the peak of the jump.
+        let x = x as i32 + (kick * 5.) as i32;
+        let y = y as i32 - (kick * 8.) as i32;
+        for i in 0..(kick * 23.) as i32 {
+            let half = (23 - i) / 5;
+            for dy in -half..=half {
+                let color = if dy.abs() < half && i < 10 {
+                    [255, 240, 159, 255]
+                } else {
+                    [255, 145, 67, 255]
+                };
+                self.put(x - 16 - i, y + 5 + i / 3 + dy, color);
+            }
+        }
+        for (i, j, pixel) in rat.enumerate_pixels() {
+            if pixel.0[3] > 127 {
+                self.put(x + i as i32 - 28, y + j as i32 - 24, pixel.0);
             }
         }
     }
 }
 
-#[test]
-fn bounded_grid_scatter_and_return() {
+#[cfg(test)]
+mod tests {
+    use super::*;
     use ratatui::{buffer::Buffer, layout::Rect};
-    assert_eq!(Universe::size((7680, 4320)), (1440, 810));
-    let rect = Rect::new(0, 0, 10, 5);
-    let mut buffer = Buffer::empty(rect);
-    buffer[(2, 3)].set_symbol("R");
-    let mut pixels = vec![255; 80 * 60 * 4];
-    let mut scene = Universe::new(&pixels, (80, 60), &buffer, &[(rect, false)]);
-    assert!(
-        scene
-            .glyphs
-            .iter()
-            .any(|g| g.rows == BASIC_FONTS.get('R').unwrap())
-    );
-    scene.pointer((0.3, 0.6));
-    scene.button(false, true);
-    let start = scene.last;
-    let tick = std::time::Duration::from_millis(32);
-    for i in 1..50 {
-        assert!(!scene.draw(start + tick * i, &mut pixels));
+    use std::time::Duration;
+
+    fn sample() -> Universe {
+        let area = Rect::new(0, 0, 40, 20);
+        let mut cells = Buffer::empty(area);
+        cells[(2, 3)].set_symbol("R");
+        cells[(3, 3)].set_symbol("A");
+        let theme = Theme {
+            background: [242, 235, 221],
+            foreground: [32, 29, 42],
+            wallpaper: false,
+            animations: true,
+        };
+        let mut pixels = vec![rgba(theme.background); 320 * 220];
+        pixels[80 * 320 + 200] = [21, 17, 44, 255];
+        Universe::new(
+            pixels.as_flattened(),
+            (320, 220),
+            &cells,
+            &[
+                (Rect::new(0, 0, 20, 20), false),
+                (Rect::new(20, 0, 20, 20), true),
+            ],
+            theme,
+        )
     }
-    scene.returning = Some(0.);
-    for i in 50..80 {
-        if scene.draw(start + tick * i, &mut pixels) {
-            return;
+
+    #[test]
+    fn immediate_ascii_uses_terminal_glyphs_and_dark_app_ink_on_light_themes() {
+        assert_eq!(Universe::size((7680, 4320)), (1440, 810));
+        let mut scene = sample();
+        assert_eq!(scene.glyphs.len(), 3);
+        assert_eq!(scene.glyphs[0].rows, BASIC_FONTS.get('R').unwrap());
+        assert_eq!(scene.glyphs[2].ink, [21, 17, 44, 255]);
+        let mut pixels = vec![0; 320 * 220 * 4];
+        scene.draw(scene.last, &mut pixels);
+        assert_eq!(&pixels[..4], &rgba(scene.theme.background));
+        assert!(pixels.as_chunks::<4>().0.contains(&scene.glyphs[2].ink));
+        scene.theme.wallpaper = true;
+        scene.draw(scene.last, &mut pixels);
+        assert_eq!(&pixels[..4], &[0; 4]);
+    }
+
+    #[test]
+    fn same_pane_characters_drift_apart_and_never_spring_home() {
+        let mut scene = sample();
+        scene.pointer((0.8, 0.8));
+        assert_ne!(scene.glyphs[0].drift, scene.glyphs[1].drift);
+        scene.glyphs[0].drift = (20., 0.);
+        scene.glyphs[1].drift = (-10., 0.);
+        let start = scene.glyphs[0].pos.0;
+        let mut pixels = vec![0; 320 * 220 * 4];
+        for _ in 0..80 {
+            scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
         }
+        assert!((scene.glyphs[0].pos.0 - start - 80.).abs() < 0.01);
+        assert!(scene.glyphs[1].pos.0 > 290.);
     }
-    panic!("failed to return");
+
+    #[test]
+    fn clicking_reacts_locally_and_the_jetpack_stops() {
+        let mut scene = sample();
+        let pos = scene.glyphs[0].pos;
+        scene.mouse = (pos.0 - 10., pos.1);
+        scene.button(true, true);
+        scene.button(true, false);
+        assert!(scene.glyphs[0].impulse.0 > 0.);
+        assert_eq!(scene.glyphs[2].impulse, (0., 0.));
+        let mut pixels = vec![0; 320 * 220 * 4];
+        scene.pointer((0.5, 0.5));
+        for _ in 0..2 {
+            scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
+        }
+        assert!(pixels.as_chunks::<4>().0.contains(&[255, 145, 67, 255]));
+        for _ in 0..6 {
+            scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
+        }
+        assert!(scene.click.is_none());
+        assert!(!pixels.as_chunks::<4>().0.contains(&[255, 145, 67, 255]));
+    }
 }

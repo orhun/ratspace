@@ -312,6 +312,10 @@ pub(super) struct TerminalRenderer {
 }
 
 impl TerminalRenderer {
+    pub(super) fn space_background_rgb(&self) -> [u8; 3] {
+        self.ui.space_background
+    }
+
     pub(super) fn background_rgba(&self) -> [f32; 4] {
         let [r, g, b] = self.palette.background_rgb();
         [

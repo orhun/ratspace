@@ -23,8 +23,8 @@ pub(super) struct Gravity {
 
 impl State {
     pub(super) fn toggle_gravity(&mut self) {
-        if let Some(g) = self.gravity.as_mut() {
-            g.scene.returning.get_or_insert(0.);
+        if self.gravity.take().is_some() {
+            self.queue_terminal_redraw();
             return;
         }
         if self.touchscreen.active()
@@ -80,9 +80,25 @@ impl State {
                 })
                 .collect()
         };
+        let theme = scene::Theme {
+            background: if self.space.visible && self.fullscreen.is_none() {
+                renderer.space_background_rgb()
+            } else {
+                renderer.palette.background_rgb()
+            },
+            foreground: renderer.palette.foreground_rgb(),
+            wallpaper: self.wallpaper().is_some(),
+            animations: self.animations.enabled,
+        };
         let mut scene = None;
         let _ = raw.render().draw::<_, ()>(|pixels| {
-            scene = Some(Universe::new(pixels, size, renderer.last_cells(), &regions));
+            scene = Some(Universe::new(
+                pixels,
+                size,
+                renderer.last_cells(),
+                &regions,
+                theme,
+            ));
             Ok(Vec::new())
         });
         let Some(mut scene) = scene else { return };
@@ -144,16 +160,11 @@ impl State {
         if now < g.next {
             return;
         }
-        let mut complete = false;
         let _ = g.frame.render().draw::<_, ()>(|buf| {
-            complete = g.scene.draw(now, buf);
+            g.scene.draw(now, buf);
             Ok(vec![Rectangle::from_size(g.size.into())])
         });
         g.next = now + Duration::from_millis(16);
-        if complete {
-            self.gravity = None;
-            self.queue_terminal_redraw();
-        }
     }
 
     pub(super) fn gravity_input<I: InputBackend>(&mut self, event: InputEvent<I>) {

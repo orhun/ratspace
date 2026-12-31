@@ -65,6 +65,9 @@ where
             )
             .context("upload fullscreen surface")?,
         ));
+        if !state.locked() {
+            add_wallpaper(state, renderer, output, &mut elements)?;
+        }
         return Ok(elements);
     }
     let transition = if state.viewing_session() {
@@ -504,6 +507,21 @@ where
             .into_iter()
             .map(OutputElement::Layer),
     );
+    add_wallpaper(state, renderer, output, &mut elements)?;
+    Ok(elements)
+}
+
+fn add_wallpaper<R>(
+    state: &State,
+    renderer: &mut R,
+    output: &Output,
+    elements: &mut Vec<OutputElement<R>>,
+) -> Result<()>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+    R::Error: std::error::Error + Send + Sync + 'static,
+{
     if let Some(image) = state.wallpaper() {
         let size = state
             .output_geometry_size(output)
@@ -521,7 +539,7 @@ where
             .context("upload wallpaper")?,
         ));
     }
-    Ok(elements)
+    Ok(())
 }
 
 // Collapse the raster vertically before pinching the remaining scanline shut.
