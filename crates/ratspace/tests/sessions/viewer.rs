@@ -5419,3 +5419,36 @@ fn tours_follow_the_requested_order_without_stealing_focus() {
     peer.shortcut(42, false);
     until(|| status()["running"] == false);
 }
+
+#[test]
+fn tour_recording_stops_with_the_viewer_and_never_blocks_desktop_requests() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled=false\nbar.command=[]");
+    let info = home.run(&["open", "work"]);
+    let record = |opts| {
+        request(
+            UnixStream::connect(info["socket"].as_str().unwrap()).unwrap(),
+            "tour.record",
+            &opts,
+        )
+    };
+    assert!(record(json!({})).is_err());
+    let peer = Viewer::attach(&info);
+    home.run(&["mode", "space"]);
+    assert!(record(json!({"repeat":true})).is_err());
+    let (meta, mut stream) = record(json!({"hold":10})).unwrap();
+    assert_eq!(meta["size"], json!([800, 480]));
+    assert_eq!(meta["fps"], 24);
+    let mut tag = [0; 8];
+    stream.read_exact(&mut tag).unwrap();
+    assert!(u64::from_le_bytes(tag) < 1 << 62);
+    // Keep the worker blocked on its socket while canceling through a separate connection.
+    assert_eq!(home.run(&["tour", "status"])["running"], true);
+    peer.send(json!({"Focus":false}));
+    until(|| home.run(&["tour", "status"])["running"] == false);
+    let mut pixels = vec![0; 800 * 480 * 4];
+    stream.read_exact(&mut pixels).unwrap();
+    assert!(pixels.chunks_exact(4).any(|p| p != &pixels[..4]));
+    stream.read_exact(&mut tag).unwrap();
+    assert_ne!(u64::from_le_bytes(tag) & (1 << 63), 0);
+}

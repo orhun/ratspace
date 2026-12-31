@@ -247,6 +247,9 @@ impl State {
                             state.copy_png(bytes);
                             Ok(json!({"copied": true}))
                         }
+                        server::Transport::Record(recorder) => {
+                            state.record_tour(&request, recorder)
+                        }
                         server::Transport::Capture(sender) => {
                             let copy = (request.params["clipboard"] != false)
                                 .then(|| state.clipboard.screenshot_copy());
@@ -487,6 +490,7 @@ impl State {
                 {"method":"session.delete", "description":"Stop this session and discard its checkpoint"},
                 {"method":"session.rename", "description":"Rename this running session and its checkpoint (name, new_name)"},
                 {"method":"session.get", "description":"Inspect this session"},
+                {"method":"tour.record","description":"Record a Space tour to a local frame stream"},
                 {"method":"tour.list","description":"Preview a Space tour route"},
                 {"method":"tour.start","description":"Play a Space tour"},
                 {"method":"tour.stop","description":"Stop the tour and return to the starting view"},

@@ -2,7 +2,10 @@
 //! geometry so a moved pane is never visited at an obsolete position.
 use super::{Space, State, Target};
 use crate::{
-    api::{Request, RpcError},
+    api::{
+        Request, RpcError,
+        server::recording::{FPS, Recorder},
+    },
     multiplexer::PaneId,
     session::Name,
 };
@@ -43,6 +46,7 @@ struct Stop {
 }
 
 pub(in crate::compositor::state) struct Tour {
+    recorder: Option<Box<Recorder>>,
     stops: Vec<Stop>,
     index: usize,
     origin: ((f64, f64), f32),
@@ -122,6 +126,40 @@ impl Space {
 }
 
 impl State {
+    pub(in crate::compositor::state) fn record_tour(
+        &mut self,
+        req: &Request,
+        recorder: Recorder,
+    ) -> Result<Value, RpcError> {
+        if self
+            .attachment
+            .as_ref()
+            .is_none_or(|peer| peer.surface.is_none())
+            || self.locked()
+        {
+            return Err(RpcError::invalid(
+                "recording requires an unlocked graphical viewer",
+            ));
+        }
+        if req.params["repeat"] == true {
+            return Err(RpcError::invalid("recording requires a finite route"));
+        }
+        self.tour_request(req)?;
+        self.space.tour.as_mut().unwrap().recorder = Some(Box::new(recorder));
+        Ok(json!({"size":self.output_size,"fps":FPS}))
+    }
+
+    pub(in crate::compositor::state) fn mark_tour_damage(&mut self) {
+        if let Some(record) = self
+            .space
+            .tour
+            .as_mut()
+            .and_then(|tour| tour.recorder.as_mut())
+        {
+            record.dirty = true;
+        }
+    }
+
     fn visit_stop(&mut self, stop: &Stop, flight: Duration) -> Result<bool> {
         let bounds = match &stop.view {
             TargetView::Place(name) => {
@@ -252,6 +290,7 @@ impl State {
         ensure!(self.visit_stop(&stops[0], flight)?, "tour stop unavailable");
         let hold = Duration::from_secs_f64(hold);
         self.space.tour = Some(Tour {
+            recorder: None,
             stops,
             index: 0,
             origin: (center, font),
@@ -274,14 +313,20 @@ impl State {
     }
 
     pub(in crate::compositor::state) fn tick_tour(&mut self, now: Instant) -> Result<()> {
-        let Some(tour) = &self.space.tour else {
-            return Ok(());
-        };
-        if !self.space.visible || self.fullscreen.is_some() || self.space.transition.is_some() {
+        if self.locked()
+            || !self.space.visible
+            || self.fullscreen.is_some()
+            || self.space.transition.is_some()
+        {
             self.stop_tour(false);
             return Ok(());
         }
-        if now < tour.deadline {
+        if let Some(mut recorder) = self.space.tour.as_mut().and_then(|t| t.recorder.take()) {
+            let frame = smithay::utils::Rectangle::from_size(self.output_size.into());
+            recorder.capture(|| self.snapshot_region(frame))?;
+            self.space.tour.as_mut().unwrap().recorder = Some(recorder);
+        }
+        if self.space.tour.as_ref().is_none_or(|t| now < t.deadline) {
             return Ok(());
         }
         let mut tour = self.space.tour.take().unwrap();

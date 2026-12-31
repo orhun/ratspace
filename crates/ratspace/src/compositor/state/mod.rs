@@ -633,6 +633,7 @@ impl State {
     ) -> Result<()> {
         let old_size = self.output_size;
         if old_size != (width, height) {
+            self.stop_tour(false);
             self.jump = None;
             self.space.bookmark_menu = None;
         }

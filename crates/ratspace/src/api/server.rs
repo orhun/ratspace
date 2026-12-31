@@ -2,6 +2,7 @@
 mod clipboard;
 pub(crate) mod files;
 mod paste;
+pub(crate) mod recording;
 pub(crate) mod source;
 pub(crate) mod stream;
 pub(crate) use paste::Paste;
@@ -89,6 +90,7 @@ pub(crate) struct Message {
 }
 
 pub(crate) enum Transport {
+    Record(recording::Recorder),
     Restore(Box<Restore>),
     Retry {
         opened: Box<crate::session::remote::Opened>,
@@ -247,7 +249,11 @@ fn serve(
     let _slot = if let Ok(req) = &request
         && matches!(
             req.method.as_str(),
-            "session.stream" | "events.subscribe" | "component.watch" | "approval.request"
+            "tour.record"
+                | "session.stream"
+                | "events.subscribe"
+                | "component.watch"
+                | "approval.request"
         ) {
         let Some(slot) = Slot::acquire(&PERSISTENT, MAX_PERSISTENT) else {
             return write_response(
@@ -264,6 +270,9 @@ fn serve(
         None
     };
     let response = match request {
+        Ok(request) if request.method == "tour.record" => {
+            return recording::serve(request, sender, stream);
+        }
         Ok(request)
             if matches!(
                 request.method.as_str(),

@@ -472,8 +472,27 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             return crate::p2p::manage(json!({"cmd":"revoke","host":host}), json_output);
         }
         Command::Tour { action } => {
-            let (method, options) = action.request()?;
-            params = options;
+            let method = match action {
+                tour::Action::Start { options, repeat } => {
+                    params = options.params()?;
+                    params["repeat"] = json!(repeat);
+                    "tour.start"
+                }
+                tour::Action::Record { file, options } => {
+                    return tour::save(
+                        connect(session, socket.or(inherited_socket))?,
+                        &file,
+                        &options.params()?,
+                        json_output,
+                    );
+                }
+                tour::Action::List(route) => {
+                    params = serde_json::to_value(route)?;
+                    "tour.list"
+                }
+                tour::Action::Stop => "tour.stop",
+                tour::Action::Status => "tour.status",
+            };
             (method.into(), None)
         }
         Command::Bookmark { action } => {

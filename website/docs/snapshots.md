@@ -82,3 +82,13 @@ stops = ["frontend", "tests"]
 hold = 4 # seconds at each stop
 speed = 1.0 # double this to travel twice as fast
 ```
+
+### Record a tour
+
+With FFmpeg installed, run this from a terminal while Space is visible.
+
+```sh
+ratspace tour record demo.mp4 --source panes
+```
+
+This saves one pass as a silent MP4, including any visible notifications. Press <kbd>Esc</kbd> to finish early. Resizing or detaching the viewer also ends the recording.
