@@ -25,13 +25,16 @@ Press <kbd>Super</kbd>+<kbd>C</kbd> and choose **Snapshots**.
 | <kbd>Enter</kbd> | Open a fresh copy in a new tab |
 | <kbd>n</kbd> | Draw a new snapshot |
 | <kbd>d</kbd> | Duplicate a snapshot |
+| <kbd>x</kbd> then <kbd>y</kbd> | Close the latest open group and keep the saved snapshot |
 | <kbd>Delete</kbd> | Delete the snapshot and leave its panes open |
+
+Closing a group leaves remote programs running and keeps panes shared with other tabs open.
 
 ## What comes back?
 
 Snapshots restore layout, directories, component settings and connections. Shells start fresh. Ratspace asks before relaunching apps, agents or commands saved with `--resume`.
 
-For [remote panes](remotes.md#import-into-your-current-desktop), keep the original connection open. Restoring a snapshot won't reconnect to the server.
+Ratspace reconnects [remote panes](remotes.md#import-into-your-current-desktop) automatically, even after you remove them locally. The original panes must still be running in the same remote session.
 
 ## Share a workflow
 
@@ -40,5 +43,7 @@ ratspace snapshot export review review.json
 ratspace snapshot import review.json team-review
 ratspace snapshot restore team-review
 ```
+
+For a file you trust, add `--trust-remotes` to `snapshot import` to allow automatic connections to the hosts in the file.
 
 **Check the JSON before sharing.** It may contain paths, agent IDs, commands and prompt templates.

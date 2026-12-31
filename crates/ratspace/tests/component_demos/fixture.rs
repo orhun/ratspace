@@ -218,12 +218,25 @@ fi
             if name == "processes" || name == "window-capture" {
                 snapshot["apps"] = json!([{"id":"app-1","pane":"pane-1","title":if name=="processes"{"Orbit"}else{"Ratspace · Firefox"},"app_id":"orbit","frontmost":true,"pid":pid}]);
             }
+            let mut settings = json!({
+                "enabled":true, "position":"top-right","timeout":5,
+                "width":46,"margin":12,"max_visible":3,"muted":false
+            });
             let mut notices = json!([{
                 "id":1, "revision":1, "app":"Discord", "summary":"Ada",
                 "body":"Can you review the expiry fix?", "urgent":false, "expired":false,
                 "pane":null, "window":null, "actions":["Open","Mark as read"]
             }]);
             let mut imported = json!({"pane-1":"pane-4"});
+            let mut catalog = json!({"generation":"demo","tabs":[
+                {"id":"tab-1","number":"1","panes":[
+                    {"id":"pane-1","title":"npm run dev","kind":"terminal"},
+                    {"id":"pane-2","title":"server logs","kind":"terminal"}
+                ]},
+                {"id":"tab-2","number":"2","panes":[
+                    {"id":"pane-3","title":"cargo test","kind":"terminal"}
+                ]}
+            ]});
             for conn in socket.incoming() {
                 let mut stream = conn.unwrap();
                 let mut line = String::new();
@@ -236,12 +249,13 @@ fi
                         json!([{"id":"pane-1","title":"Codex","data":{}},{"id":"pane-2","title":"Runner","component":"runner","data":{},"state":{"errors":"test expired failed: expected false, got true","diff":"-    now <= expiry\n+    now < expiry"}}])
                     }
                     "component.snapshot" | "workspace.snapshot" => snapshot.clone(),
-                    "notification.settings" => json!({
-                        "enabled":true, "position":"top-right","timeout":5,
-                        "width":46,"margin":12,"max_visible":3
-                    }),
+                    "notification.settings" => settings.clone(),
+                    "notification.configure" => {
+                        settings = req["params"].clone();
+                        settings.clone()
+                    }
                     "snapshot.list" => json!(["checks", "docs", "review"]),
-                    "notification.list" => notices.clone(),
+                    "notification.list" => json!({"muted":settings["muted"],"notices":notices}),
                     "notification.invoke" | "notification.dismiss" => {
                         notices = json!([]);
                         json!(true)
@@ -260,23 +274,27 @@ fi
                         session("stardust", &["Firefox"])
                     ]),
                     "session.saved" => json!(["milky-way"]),
-                    "clipboard.list" => json!([
+                    "clipboard.list" => json!({"revision": [0, 0], "entries": [
                         {"id":"clip-4","text":"cargo test expired","lines":1},
                         {"id":"clip-3","text":"https://ratatui.rs/","lines":1},
                         {"id":"clip-2","text":"pub fn valid(now: u64, expiry: u64) -> bool {\n    now < expiry\n}\n","lines":3},
                         {"id":"clip-1","text":"cargo build --release","lines":1}
-                    ]),
+                    ]}),
                     "component.emit" => json!({"delivered":1,"dropped":0,"sequence":1}),
                     "app.capture" => json!({"path":"../orbit.png"}),
-                    "workspace.browse" => json!({"generation":"demo","tabs":[
-                        {"id":"tab-1","number":"1","panes":[
-                            {"id":"pane-1","title":"npm run dev","kind":"terminal"},
-                            {"id":"pane-2","title":"server logs","kind":"terminal"}
-                        ]},
-                        {"id":"tab-2","number":"2","panes":[
-                            {"id":"pane-3","title":"cargo test","kind":"terminal"}
-                        ]}
-                    ]}),
+                    "workspace.browse" => catalog.clone(),
+                    "workspace.spawn" => {
+                        assert_eq!(
+                            req["params"],
+                            json!({"target":"server:work","generation":"demo","pane":"pane-2","parent_tab":"tab-1"})
+                        );
+                        catalog["tabs"][0]["panes"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"id":"pane-4","title":"bash","kind":"terminal"}));
+                        imported["pane-4"] = json!("pane-6");
+                        json!({"target":"server:work","remote_pane":"pane-4","id":"pane-6"})
+                    }
                     "workspace.import" => {
                         assert_eq!(
                             req["params"],
@@ -286,7 +304,7 @@ fi
                         json!({"panes":1,"tabs":1})
                     }
                     "workspace.imports" => json!([
-                        {"target":"server:work","panes":imported,"transport":"p2p","clipboard":true,"connected":true,"forwards":[{"local":3000,"remote":3000}]},
+                        {"target":"server:work","panes":imported,"catalog_revision":catalog["tabs"][0]["panes"].as_array().unwrap().len(),"transport":"p2p","clipboard":true,"connected":true,"forwards":[{"local":3000,"remote":3000}]},
                         {"target":"staging:build","connected":false,"transport":"ssh","forwards":[]}
                     ]),
                     "cost.list" => json!({"sessions":[

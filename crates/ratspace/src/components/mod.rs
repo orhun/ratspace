@@ -4,7 +4,8 @@ mod clipboard;
 mod compare;
 mod costs;
 mod document;
-mod explorer;
+mod emoji;
+pub(crate) mod explorer;
 mod images;
 mod monitor;
 mod notifications;
@@ -17,13 +18,55 @@ mod remotes;
 mod runner;
 mod sessions;
 mod snapshots;
+mod voice;
 mod watcher;
 mod window_capture;
 mod worktrees;
 
 use clap::ValueEnum;
-pub(crate) use monitor::PANEL;
+pub(crate) use emoji::valid_icon;
+pub(crate) use images::fit_image;
+pub(crate) use monitor::{PANEL, pinned_monitors};
+pub(crate) use notifications::signal_notice;
 use ratspace_component::{ports::Port, workspace::Scope};
+
+pub(crate) fn check_executable(name: &str) -> Result<(), crate::api::RpcError> {
+    use crate::api::RpcError;
+    use std::{os::unix::fs::MetadataExt, path::Path};
+    let path = Path::new(name);
+    if !path.is_absolute() || name.chars().any(char::is_control) {
+        return Err(RpcError::invalid(
+            "expected a built-in component or an absolute executable path",
+        ));
+    }
+    if std::env::current_exe().is_ok_and(|bin| bin == path) {
+        return Err(RpcError::invalid(
+            "use a built-in component or a component executable, not Ratspace itself",
+        ));
+    }
+    let metadata = path
+        .metadata()
+        .map_err(|_| RpcError::not_found("executable"))?;
+    if !metadata.is_file()
+        || metadata.mode() & 0o100 == 0
+        || metadata.uid() != smithay::reexports::rustix::process::geteuid().as_raw()
+    {
+        return Err(RpcError::invalid(
+            "expected an executable owned by the Ratspace user",
+        ));
+    }
+    Ok(())
+}
+
+// Editors decide when a plain c is a command rather than typed text.
+fn collapse() {
+    if let Ok(id) = std::env::var("RATSPACE_PANE") {
+        let _ = ratspace_component::workspace::call(
+            "component.collapse",
+            &serde_json::json!({"id":id}),
+        );
+    }
+}
 
 const DIFF: Port<String> = Port::state("diff");
 const TEXT_INPUT: Port<String> = Port::state("text");
@@ -76,7 +119,9 @@ pub(crate) enum Builtin {
     Notifications,
     /// Compose prompts from inputs
     PromptBuilder,
-    /// Capture a window or region
+    /// Dictate or read text aloud
+    Voice,
+    /// Capture an app, terminal or component
     WindowCapture,
     /// Inspect sockets and local services
     Ports,
@@ -88,6 +133,8 @@ pub(crate) enum Builtin {
     Costs,
     /// Search and reuse recent copies
     Clipboard,
+    /// Insert emoji, kaomoji, Unicode or Nerd Font icons
+    Emoji,
     /// Switch or create sessions
     Sessions,
     /// Connect to SSH and P2P desktops
@@ -123,11 +170,13 @@ impl Builtin {
             Self::Runner => runner::run(),
             Self::Watcher => watcher::run(),
             Self::PromptBuilder => prompt_builder::run(),
+            Self::Voice => voice::run(),
             Self::WindowCapture => window_capture::run(),
             Self::Processes => monitor::system(false),
             Self::Worktrees => monitor::project("No worktrees", worktrees::rows, worktrees::open),
             Self::Costs => monitor::costs(),
             Self::Clipboard => clipboard::run(),
+            Self::Emoji => emoji::run(),
             Self::Sessions => sessions::run(),
             Self::Remotes => remotes::run(),
             Self::Snapshots => snapshots::run(),

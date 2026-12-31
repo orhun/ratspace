@@ -47,9 +47,15 @@ enum Link {
 }
 
 fn link_at(pane: &Pane, row: u16, col: u16) -> Option<Link> {
-    let terminal = pane.terminal()?;
+    let Some(terminal) = pane.terminal() else {
+        let (id, uri) = pane.remote()?.link(row, col)?;
+        return Some(Link::Web(id, uri.into()));
+    };
     if let Some((id, uri)) = terminal.web_link(row, col) {
         return Some(Link::Web(id, uri));
+    }
+    if pane.remote().is_some() {
+        return None;
     }
     terminal
         .file_reference(row, col, pane.working_directory().as_deref())
@@ -74,27 +80,32 @@ impl State {
     // entering or leaving a link, not for each pixel crossed inside its label.
     pub(super) fn update_link_hover(&mut self, position: Option<(PaneId, u16, u16)>) -> bool {
         let next = position.and_then(|(id, row, col)| {
-            let terminal = self.multiplexer.as_ref()?.pane(id)?.terminal()?;
-            terminal.web_id(row, col).map(|key| (id, key))
+            let pane = self.multiplexer.as_ref()?.pane(id)?;
+            let key = if let Some(terminal) = pane.terminal() {
+                terminal.web_id(row, col)?
+            } else {
+                pane.remote()?.link(row, col)?.0
+            };
+            Some((id, key))
         });
         let Some(mux) = self.multiplexer.as_mut() else {
             return self.hovered_terminal.take().is_some();
         };
         if let Some(old) = self.hovered_terminal
-            && let Some(t) = mux.pane_mut(old).and_then(Pane::terminal_mut)
+            && let Some(t) = mux.pane_mut(old)
         {
-            if t.hovered_link.map(|key| (old, key)) == next {
+            if next.is_some() && t.hovered_link().map(|key| (old, key)) == next {
                 return false;
             }
-            t.hovered_link = None;
+            t.set_hovered_link(None);
         } else if next.is_none() {
             return self.hovered_terminal.take().is_some();
         }
         self.hovered_terminal = next.map(|(id, _)| id);
         if let Some((id, key)) = next
-            && let Some(t) = mux.pane_mut(id).and_then(Pane::terminal_mut)
+            && let Some(t) = mux.pane_mut(id)
         {
-            t.hovered_link = Some(key);
+            t.set_hovered_link(Some(key));
         }
         true
     }
@@ -149,7 +160,7 @@ impl State {
                         position: file.position,
                         confirm: false,
                     };
-                    match self.open_component_for_pane(launch, id) {
+                    match self.open_component_for_pane(launch, id, None) {
                         Ok(_) => self.schedule_save(),
                         Err(error) => {
                             eprintln!("ratspace: open file in Explorer: {}", error.message);
@@ -181,7 +192,10 @@ impl State {
         self.request_redraw();
     }
 
-    fn terminal_pointer_position(&self, location: (f64, f64)) -> Option<(PaneId, u16, u16)> {
+    pub(super) fn terminal_pointer_position(
+        &self,
+        location: (f64, f64),
+    ) -> Option<(PaneId, u16, u16)> {
         if self.selecting.is_none() && self.surface_at_pointer(location).is_some() {
             return None;
         }
@@ -283,6 +297,7 @@ impl State {
             .expect("keyboard was created")
             .modifier_state();
         if let Some(pane) = self.multiplexer.as_ref().and_then(|mux| mux.pane(id))
+            && pane.terminal().is_none()
             && pane.component_name().is_some()
         {
             use crossterm::event::{Event, MouseButton as Button, MouseEventKind as Kind};
@@ -339,6 +354,40 @@ impl State {
         true
     }
 
+    pub(super) fn file_drop_target(&self) -> Option<PaneId> {
+        let location = self.pointer_location?;
+        if self.space.visible && self.fullscreen.is_none() {
+            let (x, y) = self.space_point(location);
+            match self
+                .space
+                .at(x, y, &self.window_panes, &self.terminal_visible_panes)?
+            {
+                Target::Terminal(id) => Some(id),
+                Target::App(surface) => self
+                    .window_panes
+                    .iter()
+                    .find(|(s, _)| s == &surface)
+                    .map(|(_, id)| *id),
+            }
+        } else {
+            self.pane_at_pointer(location).map(|h| h.id)
+        }
+    }
+
+    fn explorer_drag(&self) -> Option<(PaneId, u16)> {
+        let (id, MouseButton::Left, row, _) = self.terminal_mouse_button? else {
+            return None;
+        };
+        let pane = self.multiplexer.as_ref()?.pane(id)?;
+        let row = pane.remote().map_or(row, |remote| remote.source_row(row));
+        (row > 0 && pane.component_name() == Some("explorer")).then_some((id, row))
+    }
+
+    pub(super) fn dragging_file(&self) -> bool {
+        self.explorer_drag()
+            .is_some_and(|(id, _)| self.file_drop_target().is_some_and(|dest| dest != id))
+    }
+
     pub(super) fn terminal_pointer_button(&mut self, button: u32, pressed: bool) -> bool {
         let button = match button {
             0x110 => MouseButton::Left,
@@ -350,6 +399,14 @@ impl State {
             && let Some((id, held, row, col)) = self.terminal_mouse_button
             && held == button
         {
+            if let Some((_, source_row)) = self.explorer_drag()
+                && let Some(dest) = self.file_drop_target().filter(|dest| *dest != id)
+            {
+                self.terminal_mouse_button = None;
+                self.drop_explorer(id, source_row, dest);
+                self.request_redraw();
+                return true;
+            }
             self.terminal_mouse_button = None;
             self.terminal_mouse_event(id, row, col, MouseAction::Release(Some(button)));
             return true;
@@ -412,6 +469,10 @@ impl State {
             return;
         }
         if let Some((id, button, old_row, old_col)) = self.terminal_mouse_button {
+            if self.explorer_drag().is_some() {
+                // Keep the grab anchored on the original file, including its row.
+                return;
+            }
             let (row, col) = position
                 .filter(|(pane, _, _)| *pane == id)
                 .map(|(_, row, col)| (row, col))
@@ -444,19 +505,7 @@ impl State {
             return false;
         }
         let smooth = wheel.is_none() && touchpad::continuous(event.source());
-        let rows = smooth
-            && self
-                .multiplexer
-                .as_ref()
-                .and_then(|mux| mux.pane(id))
-                .and_then(|pane| pane.terminal())
-                .is_some_and(|terminal| {
-                    let screen = terminal.screen();
-                    terminal.vi_active()
-                        || screen.mouse_protocol_mode() == fux_vt::MouseProtocolMode::None
-                            && !(screen.mode(fux_vt::Mode::AlternateScroll)
-                                && screen.mode(fux_vt::Mode::AlternateScreenSaveCursor))
-                });
+        let rows = smooth && self.scroll_by_row(id);
         // Scrollback can move one row at a time. TUIs and components consume
         // whole wheel events, each of which can move several rows.
         let (unit, delta) = if rows {
@@ -473,8 +522,32 @@ impl State {
             )
         };
         let steps = self.terminal_scroll.steps(id, unit, delta);
+        self.scroll_pane((id, row, col), steps, rows);
+        true
+    }
+
+    pub(super) fn scroll_by_row(&self, id: PaneId) -> bool {
+        self.multiplexer
+            .as_ref()
+            .and_then(|mux| mux.pane(id))
+            .and_then(|pane| pane.terminal())
+            .is_some_and(|terminal| {
+                let screen = terminal.screen();
+                terminal.vi_active()
+                    || screen.mouse_protocol_mode() == fux_vt::MouseProtocolMode::None
+                        && !(screen.mode(fux_vt::Mode::AlternateScroll)
+                            && screen.mode(fux_vt::Mode::AlternateScreenSaveCursor))
+            })
+    }
+
+    pub(super) fn scroll_pane(
+        &mut self,
+        (id, row, col): (PaneId, u16, u16),
+        steps: i32,
+        rows: bool,
+    ) {
         if steps == 0 {
-            return true;
+            return;
         }
         let button = if steps < 0 {
             MouseButton::WheelUp
@@ -499,7 +572,6 @@ impl State {
                 self.queue_terminal_redraw();
             }
         }
-        true
     }
 }
 

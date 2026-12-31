@@ -41,6 +41,7 @@ pub(super) fn rows(snapshot: &Snapshot, scope: Scope) -> anyhow::Result<Vec<Row>
             detail = format!("{}  {detail}", snapshot.title(owner.pane));
         }
         rows.push(Row {
+            time: None,
             review: None,
             key: socket.inode.to_string(),
             target: owner.app.unwrap_or(owner.pane).to_owned(),

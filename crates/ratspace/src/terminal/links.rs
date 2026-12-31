@@ -14,7 +14,10 @@ pub(crate) enum WebId {
 }
 
 pub(super) fn is_web_link(link: &Hyperlink) -> bool {
-    let uri = link.uri();
+    is_web_uri(link.uri())
+}
+
+pub(crate) fn is_web_uri(uri: &str) -> bool {
     // Bound the work per cell even for long, non-web OSC 8 destinations.
     ["https://", "http://"].iter().any(|prefix| {
         uri.get(..prefix.len())

@@ -1,9 +1,9 @@
 //! Local session management also works before the first workspace exists.
-use std::{os::unix::net::UnixStream, path::Path, time::Instant};
+use std::{os::unix::net::UnixStream, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
-use ratspace_component::workspace::{REQUEST_TIMEOUT, request};
+use ratspace_component::workspace::request;
 
 use crate::{
     output::headless::VirtualSize,
@@ -53,6 +53,15 @@ pub(crate) enum SessionCommand {
     List,
     /// Print the API socket, Wayland display and virtual output size.
     Inspect { name: Name },
+    /// Replace a running host with the installed binary and keep terminal jobs alive.
+    Upgrade {
+        name: Name,
+        /// Ask graphical apps to close and disconnect remaining background Wayland clients.
+        #[arg(long)]
+        close_apps: bool,
+    },
+    /// Save the layout, close programs and start a detached session with this binary.
+    Restart { name: Name },
     /// End the named session and close its panes and apps.
     Stop { name: Name },
 }
@@ -99,10 +108,9 @@ pub(super) fn attach(
         }
     };
     if tui {
-        let socket = ratspace_client::local(&info.socket)?;
-        return ratspace_tui::run(
-            ratspace_client::Client::connect(socket)?,
+        return ratspace_tui::run_reconnecting(
             &crate::Config::load()?.keyboard.tui_leader,
+            move || ratspace_client::Client::connect(ratspace_client::local(&info.socket)?),
         );
     }
     view(info, tty || crate::output::detect_tty(), current)
@@ -162,18 +170,7 @@ fn describe(info: &Info, json: bool) -> Result<()> {
 }
 
 fn stop(name: Name, json: bool) -> Result<()> {
-    let info = existing(&name)?;
-    let socket = UnixStream::connect(&info.socket).context("connect to session")?;
-    request(socket, "session.stop", &serde_json::json!({"name": name}))?;
-    // Allow immediate recreation. Don't wait for a replacement using the same name.
-    let deadline = Instant::now() + REQUEST_TIMEOUT;
-    while session::lookup(&name)?.is_some_and(|s| s.socket == info.socket) {
-        ensure!(
-            Instant::now() < deadline,
-            "session '{name}' is still stopping"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    existing(&name)?.stop()?;
     if json {
         println!("{}", serde_json::json!({"stopped":name}));
     } else {
@@ -268,6 +265,54 @@ pub(super) fn run(command: SessionCommand, json: bool) -> Result<()> {
             Ok(())
         }
         SessionCommand::Inspect { name } => describe(&existing(&name)?, json),
+        SessionCommand::Upgrade { name, close_apps } => {
+            let info = existing(&name)?;
+            let (result, _) = request(
+                UnixStream::connect(&info.socket)?,
+                "session.upgrade",
+                &serde_json::json!({"name": name, "close_apps": close_apps}),
+            ).map_err(|e| {
+                if e.to_string() == "method not found" {
+                    anyhow::anyhow!("the running host predates live upgrades. Save your work before a one-time session restart, which closes programs")
+                } else if e.to_string().starts_with("close Wayland apps first") {
+                    let apps = if info.app_names.is_empty() {
+                        "a background Wayland client (possibly the desktop portal)".to_owned()
+                    } else {
+                        info.app_names.join(", ")
+                    };
+                    anyhow::anyhow!("This older host requires manually closing {apps} before upgrading. It does not support --close-apps yet.")
+                } else {
+                    e.into()
+                }
+            })?;
+            if json {
+                println!("{result}");
+            } else {
+                println!(
+                    "Upgraded {name}. Kept {} terminals running.",
+                    result["terminals"]
+                );
+            }
+            Ok(())
+        }
+        SessionCommand::Restart { name } => {
+            let previous = existing(&name)?;
+            let info = session::Host {
+                name: Some(name),
+                restart_from: Some(previous.socket),
+                ..Default::default()
+            }
+            .launch()?;
+            if json {
+                describe(&info, true)
+            } else {
+                println!(
+                    "Restarted {}. Reconnect with `ratspace attach {}`.",
+                    info.name, info.name
+                );
+                Ok(())
+            }
+        }
         SessionCommand::Stop { name } => stop(name, json),
     }
 }
@@ -359,14 +404,14 @@ pub(super) fn remote_view(target: &str, tty: bool, current: Option<&Path>) -> Re
         |method, params| request(UnixStream::connect(&info.socket)?, method, &params).map(|r| r.0);
     let project = || -> Result<()> {
         let start = call("workspace.snapshot", serde_json::json!({}))?;
+        // Release tab 1 before projecting the server's numbered tabs.
+        if let Some(pane) = start["panes"].as_array().and_then(|a| a.first()) {
+            call("pane.close", serde_json::json!({"id":pane["id"]}))?;
+        }
         call(
             "workspace.import",
             serde_json::json!({"target":target,"desktop":true,"return_on_detach":current.is_some()}),
         )?;
-        // Never present the temporary local shell as the remote desktop.
-        if let Some(pane) = start["panes"].as_array().and_then(|a| a.first()) {
-            call("pane.close", serde_json::json!({"id":pane["id"]}))?;
-        }
         if let Some(socket) = current {
             switch(socket, &info, true)?;
         }

@@ -36,30 +36,25 @@ impl View {
     }
 
     pub(super) fn input(&mut self, tx: &Sender, e: Event) -> Result<bool> {
-        if self.help_input(&e) {
+        if !self.offline && self.help_input(&e) {
             return Ok(true);
         }
-        if let Some(id) = self.confirm {
-            if let Event::Key(k) = e
-                && k.kind == KeyEventKind::Press
-            {
-                if k.code == K::Char('c') {
-                    tx.close(id)?
-                }
-                self.confirm = None;
-            }
+        let leader = self.leader.unwrap_or(KeyModifiers::ALT);
+        if let Event::Key(k) = &e
+            && k.kind == KeyEventKind::Press
+            && k.modifiers == (leader | KeyModifiers::SHIFT)
+            && matches!(k.code, K::Char('d' | 'D'))
+        {
+            return Ok(false);
+        }
+        if self.offline {
             return Ok(true);
         }
         if let Event::Key(k) = &e
             && k.kind != KeyEventKind::Release
         {
-            let leader = k
-                .modifiers
-                .contains(self.leader.unwrap_or(KeyModifiers::ALT));
+            let leader = k.modifiers.contains(leader);
             if self.meta.as_ref().is_some_and(|m| m.panes.is_empty()) {
-                if leader && k.code == K::Char('d') {
-                    return Ok(false);
-                }
                 if k.kind == KeyEventKind::Press
                     && ((k.modifiers.is_empty() && k.code == K::Enter)
                         || (leader && matches!(k.code, K::Enter | K::Char('n' | 't'))))
@@ -104,26 +99,29 @@ impl View {
         }
         match e {
             Event::Key(k) if k.kind == KeyEventKind::Release => {}
-            Event::Key(k)
-                if k.modifiers
-                    .contains(self.leader.unwrap_or(KeyModifiers::ALT)) =>
-            {
+            Event::Key(k) if k.modifiers.contains(leader) => {
                 let Some(meta) = &self.meta else {
-                    return Ok(k.code != K::Char('d'));
+                    return Ok(true);
                 };
                 let n = meta.tabs.len().max(1);
                 self.follow_new = matches!(k.code, K::Char('n' | 'c' | 't') | K::Enter);
                 match k.code {
-                    K::Char('d') => return Ok(false),
                     K::Char(' ') => {
                         self.space = !self.space;
                         self.drag = None;
                     }
-                    K::Char('q') if self.active != 0 => self.confirm = Some(self.active),
+                    K::Char('q') if self.active != 0 && k.kind == KeyEventKind::Press => {
+                        tx.close(self.active)?
+                    }
                     K::Char('[') => self.switch((self.tab + n - 1) % n),
                     K::Char(']') => self.switch((self.tab + 1) % n),
-                    K::Char(c @ '1'..='9') => {
-                        if let Some(i) = meta.tabs.iter().position(|t| t.number == c.to_string()) {
+                    K::Char(c @ '0'..='9') => {
+                        let number = if c == '0' { 10 } else { c as u8 - b'0' };
+                        if let Some(i) = meta
+                            .tabs
+                            .iter()
+                            .position(|t| t.number.parse::<u8>() == Ok(number))
+                        {
                             self.switch(i)
                         }
                     }
@@ -153,7 +151,7 @@ impl View {
                     K::Char('t') => tx.send(Kind::Action, self.active, "tab")?,
                     K::Char('c') => tx.send(Kind::Action, self.active, "picker")?,
                     K::Char('\\') => tx.send(Kind::Action, self.active, "layout")?,
-                    K::Char('0') if self.space => self.camera.zoom = 0.,
+                    K::Home if self.space => self.camera.zoom = 0.,
                     K::Char(c @ ('=' | '+' | '-')) if self.space => self.camera.zoom_at(
                         self.bounds.width as f64 / 2.,
                         self.bounds.height as f64 / 2.,
@@ -167,7 +165,13 @@ impl View {
                 }
             }
             Event::Mouse(mouse) => self.mouse(tx, mouse)?,
-            Event::Key(_) | Event::Paste(_) if self.active != 0 => tx.input(self.active, &e)?,
+            Event::Paste(_) if self.active != 0 => {
+                if let Err(error) = tx.input(self.active, &e) {
+                    self.notice =
+                        Some((format!("Paste failed: {error}"), std::time::Instant::now()));
+                }
+            }
+            Event::Key(_) if self.active != 0 => tx.input(self.active, &e)?,
             _ => {}
         }
         Ok(true)

@@ -1,24 +1,18 @@
 //! Run pane-scoped tools beside the process or files they inspect. The caller
 //! receives a local pane ID, even when only a single source pane was imported.
-use super::{PaneId, Request, Response, RpcError, State, Value, json};
+use super::{PaneId, Request, Response, RpcError, State, Value, imports::ShellDirectory, json};
 use crate::{
     components::{self, Builtin},
-    session::remote::{Launch, selection::Pick},
+    session::remote::{ComponentLaunch, Launch, LaunchKind, selection::Pick},
 };
 use ratspace_component::workspace::Scope;
 use ratspace_protocol::{
     COMPONENTS, Kind,
     model::{ComponentReply, ComponentRequest, OpenedComponent},
 };
-use std::{
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::SyncSender,
-    },
-    time::Instant,
-};
+use std::{sync::mpsc::SyncSender, time::Instant};
 
-fn runs_at_source(name: &str) -> bool {
+fn builtin_at_source(name: &str) -> bool {
     use clap::ValueEnum;
     matches!(
         Builtin::from_str(name, false),
@@ -36,19 +30,58 @@ fn runs_at_source(name: &str) -> bool {
 }
 
 impl State {
+    pub(in crate::compositor::state) fn launch_at_source(
+        &mut self,
+        name: &str,
+        popup: bool,
+    ) -> bool {
+        if self.api.imports.is_empty() {
+            return false;
+        }
+        let req = Request {
+            jsonrpc: "2.0".into(),
+            id: Value::Null,
+            method: "component.open".into(),
+            params: json!({"component": name, "popup": popup}),
+        };
+        match self.queue_remote_component(
+            &req,
+            None,
+            Instant::now() + ratspace_component::workspace::REQUEST_TIMEOUT,
+        ) {
+            Ok(queued) => queued,
+            Err(e) => {
+                self.notify(
+                    super::Kind::Warning,
+                    "Component unavailable",
+                    e.message,
+                    None,
+                );
+                true
+            }
+        }
+    }
+
     pub(super) fn queue_remote_component(
         &mut self,
         req: &Request,
-        reply: &SyncSender<Response>,
+        reply: Option<&SyncSender<Response>>,
         deadline: Instant,
     ) -> Result<bool, RpcError> {
-        let Some(name) = req.params["component"]
-            .as_str()
-            .filter(|n| runs_at_source(n))
+        let Some(name) =
+            req.params["component"].as_str().filter(|n| {
+                builtin_at_source(n)
+                    || (crate::config::registered_id(n).is_some()
+                        && self.host.components.get(n).is_none_or(|entry| {
+                            entry.placement == crate::config::Placement::Source
+                        }))
+            })
         else {
             return Ok(false);
         };
-        if req.params.get("scope").is_some_and(|s| s != "pane") {
+        if req.params.get("scope").is_some_and(|s| s != "pane")
+            || req.params.get("standalone").is_some_and(|s| s != false)
+        {
             return Ok(false);
         }
         let Some(mux) = &self.multiplexer else {
@@ -83,6 +116,9 @@ impl State {
         if req.params.get("file").is_some() {
             return Err(RpcError::invalid("Select the file in the remote Explorer"));
         }
+        let popup = super::component::popup_requested(req)?;
+        self.api
+            .check_host_budget(&remote.key, super::imports::Operation::Component)?;
         let link = self
             .api
             .imports
@@ -94,13 +130,15 @@ impl State {
             ));
         }
         link.launches.retain(|p| p.deadline > Instant::now());
-        if link.launches.len() >= 16
-            || picker.is_some() && link.launches.iter().any(|p| p.picker == picker)
+        if picker.is_some()
+            && link
+                .launches
+                .iter()
+                .any(|p| matches!(&p.kind, LaunchKind::Component(c) if c.picker == picker))
         {
             return Err(RpcError::invalid("Component launch pending"));
         }
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let token = NEXT.fetch_add(1, Ordering::Relaxed);
+        let token = Launch::next_token();
         remote
             .sender
             .as_ref()
@@ -115,11 +153,14 @@ impl State {
             )?;
         link.launches.push(Launch {
             token,
-            name: name.into(),
+            kind: LaunchKind::Component(ComponentLaunch {
+                name: name.into(),
+                source,
+                picker,
+                popup,
+            }),
             request: req.id.clone(),
-            source,
-            picker,
-            reply: reply.clone(),
+            reply: reply.cloned(),
             deadline,
         });
         Ok(true)
@@ -135,7 +176,30 @@ impl State {
             let p = self.multiplexer.as_ref()?.pane(id)?;
             (p.is_open() && p.remote().is_none()).then_some(id)
         };
+        let spawn = |state: &mut Self, token, tab: Option<&str>, directory| {
+            let result = state
+                .serve_remote_shell(target, tab, directory)
+                .map(|id| OpenedComponent {
+                    id: id.number(),
+                    reloaded: false,
+                })
+                .map_err(|error| error.message);
+            Some(ComponentReply { token, result })
+        };
         match request {
+            ComponentRequest::Spawn { token, tab, home } => spawn(
+                self,
+                token,
+                tab.as_deref(),
+                if home {
+                    ShellDirectory::Home
+                } else {
+                    ShellDirectory::Inherit
+                },
+            ),
+            ComponentRequest::SpawnExplorer { token, tab } => {
+                spawn(self, token, Some(&tab), ShellDirectory::Explorer)
+            }
             ComponentRequest::Link { source, connect } => {
                 let (a, b) = (local(source)?, local(target)?);
                 if let Err(e) = self.update_link(a, b, connect) {
@@ -150,7 +214,7 @@ impl State {
             }
             ComponentRequest::Open { token, name } => {
                 let result = if let Some(source) = local(target)
-                    && runs_at_source(&name)
+                    && (builtin_at_source(&name) || self.host.components.allows_launch(&name))
                     && !self.workspace_focus_blocked()
                 {
                     let original = self.multiplexer.as_ref()?.active_pane_id();
@@ -162,7 +226,7 @@ impl State {
                         file: None,
                         position: None,
                     };
-                    let opened = self.open_component_for_pane(launch, source);
+                    let opened = self.open_component_for_pane(launch, source, None);
                     if let Some((id, surface)) = restore {
                         let _ = self.api_focus_target(id, surface);
                     }
@@ -177,6 +241,12 @@ impl State {
                             })
                             .ok_or_else(|| "Component unavailable".into())
                     })
+                } else if crate::config::registered_id(&name).is_some()
+                    && !self.host.components.allows_launch(&name)
+                {
+                    Err(format!(
+                        "Register {name} with placement = \"source\" on the source host and reload Ratspace"
+                    ))
                 } else {
                     Err("Remote component or source unavailable".into())
                 };
@@ -194,24 +264,47 @@ impl State {
         };
         let launch = link.launches.swap_remove(index);
         if launch.deadline <= Instant::now() {
+            self.discard_unused_import(key);
             return;
         }
         let result = reply
             .result
             .map_err(|s| RpcError::new(-32000, crate::notifications::clean(&s, 256)))
-            .and_then(|n| self.finish_remote_component(key, n, &launch));
+            .and_then(|opened| match &launch.kind {
+                LaunchKind::Component(component) => {
+                    self.finish_remote_component(key, opened, component)
+                }
+                LaunchKind::Shell => self.finish_remote_shell(key, opened.id),
+            });
+        if result.is_err() && matches!(launch.kind, LaunchKind::Shell) {
+            self.discard_unused_import(key);
+        }
+        let Some(reply) = launch.reply else {
+            if let Err(e) = result {
+                self.notify(
+                    super::Kind::Warning,
+                    match launch.kind {
+                        LaunchKind::Shell => "Remote terminal unavailable",
+                        LaunchKind::Component(_) => "Component unavailable",
+                    },
+                    e.message,
+                    None,
+                );
+            }
+            return;
+        };
         let response = match result {
             Ok(value) => Response::success(launch.request, value),
             Err(e) => Response::error(launch.request, e.code, e.message),
         };
-        let _ = launch.reply.try_send(response);
+        let _ = reply.try_send(response);
     }
 
     fn finish_remote_component(
         &mut self,
         key: &str,
         opened: OpenedComponent,
-        launch: &Launch,
+        launch: &ComponentLaunch,
     ) -> Result<Value, RpcError> {
         let OpenedComponent { id: n, reloaded } = opened;
         let source = self
@@ -272,6 +365,9 @@ impl State {
             self.finish_close_pane(picker)?;
         }
         self.api_focus_target(id, None)?;
+        if let Some(popup) = launch.popup {
+            self.place_component(id, Some(launch.source), popup)?;
+        }
         components::remember(&launch.name);
         self.schedule_save();
         let pane = self.multiplexer.as_ref().unwrap().pane(id).unwrap();

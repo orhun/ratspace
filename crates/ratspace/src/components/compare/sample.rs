@@ -28,6 +28,7 @@ impl Sample {
             return Some(Self::Path(path, stamp));
         }
         get("text")
+            .or_else(|| get("prompt"))
             .or_else(|| get("latest"))
             .map(|s| Self::Text(s.into()))
     }

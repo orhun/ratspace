@@ -44,7 +44,10 @@ impl Review {
         Self {
             kind: kind.clone(),
             target: row.target.clone(),
-            title: row.label.clone(),
+            title: row.time.as_ref().map_or_else(
+                || row.label.clone(),
+                |time| format!("{time}  {}", row.label),
+            ),
             body: row.detail.clone(),
             scroll: 0,
             end: u16::MAX,

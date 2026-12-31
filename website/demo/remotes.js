@@ -41,7 +41,7 @@ function attachment(el) {
   const steps = [
     ['Attach', 'Your laptop opens the editor and terminal running on the server.'],
     ['Run tests', 'Start the tests from your laptop. They run on the server.'],
-    ['Detach', 'Press Super + D to leave. Watch the tests continue on the server.'],
+    ['Detach', 'Press Super + Shift + D to leave. Watch the tests continue on the server.'],
     ['Return', 'Attach again to see the results in the same terminal.']
   ]
   const desktop = output => windowPane('editor') +

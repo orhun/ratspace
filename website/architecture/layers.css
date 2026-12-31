@@ -5,8 +5,8 @@
   grid-template-columns: 23% 59% 18%;
 }
 .arch-story { z-index: 1; font-size: clamp(16px, 1.35vw, 19px); color: var(--text) }
-.layer-copy { color: #cbd9ea }
-.layer-copy a { color: #9dcafb; text-decoration: underline; text-underline-offset: .18em }
+.layer-copy { color: var(--nav) }
+.layer-copy a { color: var(--link); text-decoration: underline; text-underline-offset: .18em }
 .layer-copy a:hover { color: var(--gold) }
 .arch-story h2 { font-size: clamp(32px, 3.35vw, 50px); margin-block: 16px }
 .layer-count { color: var(--dim); margin-left: .6em; white-space: nowrap }
@@ -23,7 +23,7 @@
   width: 100%; overflow: visible; pointer-events: none;
   font: 18px var(--mono); fill: #d7e5f4; font-variant-ligatures: none;
 }
-.stack .guides { stroke: #ffca7699; stroke-width: 1.5; stroke-dasharray: 4 5 }
+.stack .guides { stroke: var(--gold); stroke-opacity: .6; stroke-width: 1.5; stroke-dasharray: 4 5 }
 .stack .selected { --arch-edge: var(--gold) }
 .stack .leaders { color: #647d9b; fill: #98afc8 }
 .stack .leaders line { stroke: currentColor }
@@ -36,7 +36,7 @@
   padding-left: 16px; text-align: left; color: var(--dim);
   font: 600 clamp(14px, 1.2vw, 18px)/1.5 var(--mono);
 }
-.layer-list small { display: block; font-size: .88em; font-weight: 400; color: #a7bbd2 }
+.layer-list small { display: block; font-size: .88em; font-weight: 400; color: var(--dim) }
 .layer-list button:hover, .layer-list button[aria-pressed=true] { color: var(--gold) }
 .layer-list button[aria-pressed=true] small { color: var(--text) }
 #architecture[data-ready] .arch-controls { display: flex }

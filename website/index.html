@@ -4,26 +4,27 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101727">
-  <title>Ratspace: Your terminals and apps, together in one space 🐀🌌</title>
-  <meta name="description" content="Ratspace is a Wayland desktop environment for Linux. Start it from a TTY and run graphical apps inside your terminal multiplexer.">
+  <title>Ratspace: A programmable desktop accessible from anywhere 🐀🌌</title>
+  <meta name="description" content="Ratspace is a programmable Wayland desktop for Linux. Run graphical apps alongside terminals, detach and reconnect from another machine.">
   <link rel="canonical" href="https://ratspace.io/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ratspace">
   <meta property="og:url" content="https://ratspace.io/">
-  <meta property="og:title" content="Ratspace: Your terminals and apps, together in one space 🐀🌌">
-  <meta property="og:description" content="Ratspace is a Wayland desktop environment for Linux. Start it from a TTY and run graphical apps inside your terminal multiplexer.">
+  <meta property="og:title" content="Ratspace: A programmable desktop accessible from anywhere 🐀🌌">
+  <meta property="og:description" content="Ratspace is a programmable Wayland desktop for Linux. Run graphical apps alongside terminals, detach and reconnect from another machine.">
   <meta property="og:image" content="https://ratspace.io/assets/ratspace-social.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta property="og:image:alt" content="A pixel art astronaut rat floats above the gold Ratspace wordmark and the words 'A new desktop experience.'">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Ratspace: Your terminals and apps, together in one space 🐀🌌">
-  <meta name="twitter:description" content="Ratspace is a Wayland desktop environment for Linux. Start it from a TTY and run graphical apps inside your terminal multiplexer.">
+  <meta name="twitter:title" content="Ratspace: A programmable desktop accessible from anywhere 🐀🌌">
+  <meta name="twitter:description" content="Ratspace is a programmable Wayland desktop for Linux. Run graphical apps alongside terminals, detach and reconnect from another machine.">
   <meta name="twitter:image" content="https://ratspace.io/assets/ratspace-social.png">
   <meta name="twitter:image:alt" content="A pixel art astronaut rat floats above the gold Ratspace wordmark and the words 'A new desktop experience.'">
   <link rel="icon" href="assets/rat.svg">
   <link rel="preload" href="assets/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <script>try { if (localStorage.getItem('mdbook-theme') === 'light') document.documentElement.classList.add('light') } catch {}</script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="architecture/layers.css">
   <link rel="stylesheet" href="demo/desktop.css">
@@ -56,11 +57,11 @@
   <main>
     <section class="hero wrap">
       <div class="intro">
-        <p class="eyebrow"><span class="spark">✦</span> A new desktop experience.</p>
-        <h1><span>Your terminals</span><br><span>and apps, together</span><br><span>in </span><em>one space</em></h1>
+        <p class="eyebrow"><span class="spark">✦</span> Unix pipes for your desktop.</p>
+        <h1><span>A programmable</span><br><span>desktop accessible</span><br><span>from </span><em>anywhere</em></h1>
         <p class="lede">
-          <span>Run graphical apps right inside your terminal multiplexer.</span>
-          <span>Arrange everything for your workflow on an endless space.</span>
+          <span>Run terminals and graphical apps on an endless canvas.</span>
+          <span>Detach and pick up where you left off on another machine.</span>
         </p>
         <div class="links">
           <a class="button" href="docs/">
@@ -178,7 +179,7 @@
           <button type="button" class="view-switch" hidden>Tile panes</button>
           <button type="button" class="demo-action">Try it ↗</button>
         </div>
-        <noscript><img src="components/flight-deck.png" alt="Ratspace with a terminal and two linked components."></noscript>
+        <noscript><img src="components/flight-deck.png" alt="A terminal connected to Explorer and Diff in Space."></noscript>
       </div>
     </section>
     <div class="powered wrap">
@@ -188,9 +189,12 @@
       <a href="https://www.rust-lang.org/"><img class="rust-logo" src="assets/rust.svg" alt="Rust" width="42" height="42"></a>
     </div>
 
-    <section class="wrap" id="first-look" aria-label="Ratspace First Look">
+    <section class="wrap videos" id="first-look" aria-label="Ratspace videos">
       <iframe src="https://www.youtube-nocookie.com/embed/bAwZyfR4qH8?playsinline=1" loading="lazy"
-        title="Ratspace First Look: A Linux Desktop with Superpowers" allow="autoplay; encrypted-media; picture-in-picture; web-share"
+        title="Ratspace First Look" allow="encrypted-media; picture-in-picture; web-share"
+        referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+      <iframe src="https://www.youtube-nocookie.com/embed/2uRFdvZN07o?playsinline=1" loading="lazy"
+        title="Ratspace in Action" allow="encrypted-media; picture-in-picture; web-share"
         referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
     </section>
 

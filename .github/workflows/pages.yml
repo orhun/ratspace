@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "crates/ratspace/src/config/editor/palettes.txt"
       - "crates/ratspace/src/notifications/sky.json"
       - "crates/ratspace/config/ratspace.toml"
       - ".github/workflows/pages.yml"

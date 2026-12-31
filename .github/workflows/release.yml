@@ -22,7 +22,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libfontconfig1-dev libgbm-dev libinput-dev libseat-dev \
+            pkg-config libfontconfig1-dev libgbm-dev libinput-dev libseat-dev libpam0g-dev \
             libpixman-1-dev libudev-dev libwayland-dev libxkbcommon-dev
 
       - name: Build with TTY support

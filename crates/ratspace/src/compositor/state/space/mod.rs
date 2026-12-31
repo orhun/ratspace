@@ -8,9 +8,13 @@ use rustc_hash::FxHashMap;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use std::time::Instant;
 
+mod alignment;
 mod camera;
 mod layout;
 pub(in crate::compositor) mod links;
+mod marquee;
+mod organize;
+mod placement;
 mod snapshot;
 mod view;
 
@@ -19,7 +23,7 @@ fn spaced_tabs(mux: &Multiplexer, area: Rect) -> Vec<(usize, Vec<(PaneId, Rect)>
     mux.space_tabs(area)
         .into_iter()
         .map(|(tab, mut panes)| {
-            if imported_layout(mux, &mut panes) {
+            if imported_layout(mux, &mut panes) || placement::workflow(mux, tab, &mut panes) {
                 return (tab, panes);
             }
             let mut xs: Vec<_> = panes
@@ -134,13 +138,19 @@ pub(in crate::compositor) enum Drag {
     Pan {
         button: u32,
     },
+    Marquee {
+        start: (f64, f64),
+        end: (f64, f64),
+    },
     Item {
         target: Target,
-        changed: bool,
+        group: Vec<PaneId>,
+        alignment: Box<alignment::Alignment>,
     },
     Resize {
+        button: u32,
         target: Target,
-        start: (f64, f64),
+        alignment: Box<alignment::Alignment>,
         original: (u16, u16),
     },
 }
@@ -155,10 +165,14 @@ pub(super) struct CameraAnimation {
 
 #[derive(Default)]
 pub(in crate::compositor) struct Space {
+    pub(super) widget_press: Option<(links::Handle, (f64, f64))>,
+    pub(in crate::compositor) widgets: super::api::widgets::Widgets,
     pub(super) snapshots: Option<super::workflows::selection::Selection>,
     pub(in crate::compositor) frames: Vec<crate::session::store::SnapshotFrame>,
     pub(in crate::compositor) handle: Option<links::Hover>,
     pub(in crate::compositor) wire: Option<links::Wire>,
+    pub(in crate::compositor) guides: links::Guides,
+    pub(super) collapsed: rustc_hash::FxHashSet<PaneId>,
     pub(in crate::compositor) items: Vec<SpaceItem>,
     saved: FxHashMap<PaneId, (f64, f64, u16, u16)>,
     saved_layout: Vec<(usize, Vec<(PaneId, ratatui::layout::Rect)>)>,
@@ -174,7 +188,8 @@ pub(in crate::compositor) struct Space {
     pub(super) last_star_update: Option<Instant>,
     resize_anchor: Option<camera::ResizeAnchor>,
     saved_camera: Option<((f64, f64), f32)>,
-    before_fullscreen: Option<((f64, f64), f32)>,
+    temporary_view: Option<camera::TemporaryView>,
+    pub(super) last_header_click: Option<(PaneId, Instant, (f64, f64))>,
     pub(in crate::compositor) mux_font_size: f32,
     /// The world grid stays fixed even when changing all fonts in Space.
     entry_font_size: f32,
@@ -185,6 +200,7 @@ pub(in crate::compositor) struct Space {
     pub(in crate::compositor) focus: Option<Target>,
     pub(in crate::compositor) selected: Option<Target>,
     pub(in crate::compositor) drag: Option<Drag>,
+    pub(super) marquee: marquee::Marquee,
     pub(in crate::compositor) last_blank_click: Option<(Instant, (f64, f64))>,
     pub(in crate::compositor) pointer_to_app: rustc_hash::FxHashSet<u32>,
     pub(super) pending_zoom: f32,
@@ -240,6 +256,7 @@ impl Space {
         self.items.retain(|item| &item.target != target);
         if let Target::Terminal(id) = target {
             self.saved.remove(id);
+            self.marquee.panes.retain(|p| p != id);
             if let Some(super::workflows::selection::Selection::Name(editor)) = &self.snapshots
                 && editor.workflow.pane_ids().any(|pane| pane == *id)
             {
@@ -275,6 +292,12 @@ impl Space {
         item: &SpaceItem,
         now: Instant,
     ) -> (f64, f64, u16, u16) {
+        if let Target::Terminal(id) = item.target
+            && !self.collapsed.is_empty()
+            && self.collapsed.contains(&id)
+        {
+            return (item.x, item.y, item.width, 1);
+        }
         let Some((clock, _)) = self.transition else {
             if let Target::Terminal(id) = item.target
                 && let Some(entrance) = self.terminal_entrances.get(&id)
@@ -561,7 +584,12 @@ impl State {
     }
 
     pub(super) fn space_focus(&mut self, target: Option<Target>) {
+        self.pending_hover = None;
         self.shell_key_repeat = None;
+        let changed = self.space.focus != target;
+        if target.is_some() {
+            self.clear_marquee();
+        }
         self.space.focus = target.clone();
         match target {
             Some(Target::Terminal(id)) => {
@@ -579,6 +607,17 @@ impl State {
                 self.set_app_focus(Some(surface));
             }
             None => self.set_app_focus(None),
+        }
+        if changed
+            && self.space.focus.is_some()
+            && let (Some(mux), Some(renderer)) = (&self.multiplexer, &mut self.terminal_renderer)
+        {
+            let active = mux.active_pane_id();
+            for (id, pane) in mux.panes() {
+                for (a, b) in pane.links(id).filter(|&(a, _)| a == active) {
+                    renderer.transfers.delivery(a, b);
+                }
+            }
         }
     }
 

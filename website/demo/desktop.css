@@ -11,6 +11,7 @@
   font-family: var(--mono); user-select: none;
   box-shadow: 0 18px 56px #02081860;
 }
+.light .desktop { box-shadow: 0 14px 36px #172e511f }
 .deck-sky, .workspace, .cables, .window-switch {
   position: absolute; inset: 0; width: 100%; height: 100%;
 }
@@ -172,7 +173,7 @@ button.window-switch { display: flex; flex-direction: column; overflow: hidden }
   min-height: 1.6em; margin-bottom: 10px;
 }
 .demo-controls button { white-space: nowrap; padding: 8px 4px; font-weight: 600 }
-.demo-controls .demo-action { color: #a2ceff }
+.demo-controls .demo-action { color: var(--link) }
 .demo-controls .demo-action:hover { color: var(--gold) }
 .demo[data-paused] :is(.output, .prompt span, .agent .body > *, .tty *),
 .demo[data-paused] .tty .login::after { animation-play-state: paused }

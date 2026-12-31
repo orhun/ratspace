@@ -80,6 +80,9 @@ fn session_detail(c: &Value) -> String {
         _ => "session",
     }
     .to_owned();
+    if let Some(ms) = c["latency_ms"].as_u64() {
+        detail.push_str(&format!(" · {ms} ms"));
+    }
     if c["clipboard"] == true {
         detail.push_str(" · clipboard")
     }
@@ -183,10 +186,9 @@ impl Remotes {
         let mut targets = BTreeSet::new();
         for c in self.imports.as_array().into_iter().flatten() {
             if let Some((host, name)) = c["target"].as_str().and_then(|s| s.split_once(':')) {
-                devices.insert(
-                    host.into(),
-                    c["transport"].as_str().unwrap_or_default().into(),
-                );
+                devices
+                    .entry(host.into())
+                    .or_insert_with(|| c["transport"].as_str().unwrap_or_default().into());
                 targets.insert((host, name));
             }
         }
@@ -386,6 +388,7 @@ mod tests {
         ui.tree.folded.clear();
         ui.rebuild();
         assert_eq!(ui.selected, 5); // Same sticky pane, still under Tab 2.
+        assert_eq!(ui.spawn_params().unwrap()["parent_tab"], "tab-2");
         ui.tree.catalogs.get_mut("alpha:work").unwrap()["tabs"][1]["panes"] = json!([]);
         ui.rebuild();
         assert_eq!(ui.selected, 4);

@@ -9,6 +9,7 @@ enum Mode {
     #[default]
     Browse,
     Duplicate(Name, String),
+    Close(Name),
     Delete(Name),
 }
 
@@ -54,6 +55,7 @@ impl Snapshots {
             (Mode::Browse, Down | Char('j')) => {
                 self.selected = (self.selected + 1).min(self.names.len().saturating_sub(1))
             }
+            (Mode::Browse, Char('c')) => super::collapse(),
             (Mode::Browse, Char('n')) => {
                 workspace::call("snapshot.select", &json!({}))?;
             }
@@ -64,18 +66,25 @@ impl Snapshots {
                 match key {
                     Enter => {
                         workspace::call("snapshot.restore", &json!({"name": name}))?;
+                        std::process::exit(0);
                     }
                     Char('d') => self.mode = Mode::Duplicate(name.clone(), String::new()),
+                    Char('x') => self.mode = Mode::Close(name.clone()),
                     Delete => self.mode = Mode::Delete(name.clone()),
                     _ => {}
                 }
+            }
+            (Mode::Close(name), Char('y')) => {
+                let result = workspace::call("snapshot.close", &json!({"name":name}));
+                self.mode = Mode::Browse;
+                result?;
             }
             (Mode::Delete(name), Char('y')) => {
                 workspace::call("snapshot.delete", &json!({"name":name}))?;
                 self.mode = Mode::Browse;
                 self.refresh()?;
             }
-            (Mode::Delete(_), Char('n')) => self.mode = Mode::Browse,
+            (Mode::Close(_) | Mode::Delete(_), Char('n')) => self.mode = Mode::Browse,
             (Mode::Duplicate(name, draft), Enter) => {
                 let mut params = json!({"name":name});
                 if !draft.is_empty() {
@@ -184,7 +193,18 @@ impl Component for Snapshots {
         super::scrollbar(buf, list, self.names.len(), visible, self.offset);
         let help = match &self.mode {
             Mode::Browse if self.names.is_empty() => " n New",
-            Mode::Browse => " ↵ Open  n New  d Copy  Del Delete",
+            Mode::Browse => {
+                Line::from(" ↵ Open  n New  d Copy")
+                    .fg(MUTED)
+                    .render(action, buf);
+                " x Close panes  Del Delete snapshot"
+            }
+            Mode::Close(name) => {
+                Line::from(format!(" Close panes in {name}?"))
+                    .fg(BLUE)
+                    .render(action, buf);
+                " y Close  Esc Cancel"
+            }
             Mode::Duplicate(_, draft) => {
                 Line::from(format!(" Copy as {draft}█"))
                     .fg(BLUE)
@@ -226,7 +246,12 @@ mod tests {
         };
         assert!(snapshots.event(repeat(KeyCode::Down)));
         assert_eq!(snapshots.selected, 1);
-        for code in [KeyCode::Enter, KeyCode::Delete, KeyCode::Char('d')] {
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Delete,
+            KeyCode::Char('d'),
+            KeyCode::Char('x'),
+        ] {
             assert!(!snapshots.event(repeat(code)));
         }
         assert!(matches!(snapshots.mode, Mode::Browse));

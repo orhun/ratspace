@@ -18,8 +18,15 @@ pub(super) struct Job {
 }
 
 impl Job {
-    pub fn spawn(command: &str, directory: &Path, events: &EventSender<Wake>) -> io::Result<Self> {
-        let child = Command::new("/bin/sh")
+    pub fn spawn(
+        command: &str,
+        directory: &Path,
+        events: &EventSender<Wake>,
+        inputs: &super::Variables,
+    ) -> io::Result<Self> {
+        let mut shell = Command::new("/bin/sh");
+        inputs.apply(&mut shell);
+        let child = shell
             .arg("-c")
             .arg(command)
             .current_dir(directory)

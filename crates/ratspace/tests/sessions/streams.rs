@@ -3,6 +3,39 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratspace_client::{Change, Client, local};
 use std::{path::Path, time::Duration};
 
+#[test]
+fn tui_forwards_shift_enter_separately_from_enter() {
+    let home = Home::new();
+    home.run(&["open", "inner"]);
+    home.run(&["open", "outer"]);
+    // Request extended keys like Codex does, then read the exact bytes from the PTY.
+    home.run(&[
+        "-s", "inner", "send", "-b", "pane-1", "--submit",
+        r#"stty raw -echo; printf '\033[>7u%s%s' key ready; dd bs=1 count=8 of="$HOME/keys" 2>/dev/null"#,
+    ]);
+    home.run(&[
+        "-s",
+        "outer",
+        "send",
+        "-b",
+        "pane-1",
+        "--submit",
+        r#""$RATSPACE_BIN" attach --tui inner"#,
+    ]);
+    super::until(|| {
+        home.run(&["-s", "outer", "capture", "-b", "pane-1"])["text"]
+            .as_str()
+            .unwrap()
+            .contains("keyready")
+    });
+    for key in ["Shift+Enter", "Enter"] {
+        home.run(&["-s", "outer", "send", "-b", "pane-1", "--key", key]);
+    }
+    let keys = home.0.path().join("keys");
+    super::until(|| std::fs::metadata(&keys).is_ok_and(|f| f.len() == 8));
+    assert_eq!(std::fs::read(keys).unwrap(), b"\x1b[13;2u\r");
+}
+
 fn connect(info: &serde_json::Value) -> Client {
     let mut c =
         Client::connect(local(Path::new(info["socket"].as_str().unwrap())).unwrap()).unwrap();
@@ -294,31 +327,37 @@ fn reciprocal_imports_do_not_reexport_or_close_the_original() {
     }
 }
 
+#[cfg(feature = "p2p")]
+pub(super) struct Service(std::process::Child);
+
+#[cfg(feature = "p2p")]
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(feature = "p2p")]
+pub(super) fn peer(home: &Home, host: &str) -> Service {
+    let service = Service(
+        home.command(&["peer-host"])
+            .env("RATSPACE_DEVICE_NAME", host)
+            .env("RATSPACE_P2P_DIRECT_ONLY", "1")
+            .spawn()
+            .unwrap(),
+    );
+    super::until(|| home.0.path().join("ratspace-p2p/control.sock").exists());
+    service
+}
+
 #[test]
 #[cfg(feature = "p2p")]
 fn pairing_is_single_use_and_revocation_disconnects_live_import() {
-    struct Service(std::process::Child);
-    impl Drop for Service {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let start = |home: &Home, host: &str| {
-        let service = Service(
-            home.command(&["peer-host"])
-                .env("RATSPACE_DEVICE_NAME", host)
-                .env("RATSPACE_P2P_DIRECT_ONLY", "1")
-                .spawn()
-                .unwrap(),
-        );
-        super::until(|| home.0.path().join("ratspace-p2p/control.sock").exists());
-        service
-    };
     let a = Home::new();
     let b = Home::new();
-    let _a = start(&a, "bee");
-    let _b = start(&b, "laptop");
+    let _a = peer(&a, "bee");
+    let _b = peer(&b, "laptop");
     let invite = a.run(&["pair"]);
     let ticket = invite["invitation"].as_str().unwrap();
     b.run(&["join", ticket]);
@@ -516,7 +555,7 @@ fn remote_state_replays_and_updates_an_existing_local_component() {
 }
 
 #[test]
-fn snapshot_reuses_the_original_projection_and_never_dials_a_saved_host() {
+fn snapshot_reuses_live_mirrors_and_reconnects_after_disconnect() {
     let home = Home::new();
     home.run(&["session", "create", "a"]);
     home.run(&["session", "create", "b"]);
@@ -532,12 +571,28 @@ fn snapshot_reuses_the_original_projection_and_never_dials_a_saved_host() {
             .contains(&serde_json::json!("pane-2"))
     );
     run(&["workspace", "disconnect", "local:a"]);
-    home.fails(&["-s", "b", "snapshot", "restore", "shared"]);
+    run(&["snapshot", "export", "shared", "copy.json"]);
+    run(&["snapshot", "import", "copy.json", "untrusted"]);
+    home.fails(&["-s", "b", "snapshot", "restore", "untrusted"]);
     assert!(
         run(&["workspace", "imports"])
             .as_array()
             .unwrap()
             .is_empty()
+    );
+    let restored = run(&["snapshot", "restore", "shared"]);
+    let imports = run(&["workspace", "imports"]);
+    assert_eq!(imports[0]["connected"], true);
+    assert_eq!(imports[0]["all"], false);
+    let mirror = &imports[0]["panes"]["pane-1"];
+    assert_ne!(mirror, "pane-2");
+    assert!(restored["panes"].as_array().unwrap().contains(mirror));
+    assert_eq!(
+        home.run(&["-s", "a", "pane", "list"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
 }
 
@@ -717,7 +772,18 @@ fn selective_import_launches_components_at_source_and_keeps_notifications_local(
     assert_eq!(again["id"], id);
     assert_eq!(again["reloaded"], true);
     let picker = open("picker", "pane-2");
-    let processes = open("processes", picker["id"].as_str().unwrap());
+    let processes = local(&[
+        "component",
+        "run",
+        "processes",
+        "--pane",
+        picker["id"].as_str().unwrap(),
+        "--popup",
+    ]);
+    assert_eq!(
+        local(&["pane", "inspect", processes["id"].as_str().unwrap()])["floating"],
+        true
+    );
     assert_eq!(processes["remote"], "local:work");
     assert_eq!(processes["source_pane"], "pane-2");
     let notifications = open("notifications", "pane-2");
@@ -774,4 +840,332 @@ fn remote_component_connections_change_the_owner_graph() {
         host(&["pane", "inspect", "pane-2"])["destination"].is_null()
             && local(&["pane", "inspect", a])["destination"].is_null()
     });
+}
+
+#[test]
+fn the_active_viewer_sizes_sibling_components_even_with_a_newer_mirror() {
+    let home = Home::new();
+    let info = home.run(&["open", "streams"]);
+    let id = home.run(&["component", "run", "costs"])["id"].clone();
+    assert_eq!(id, "pane-2");
+    let viewer = |cols| {
+        let mut c =
+            Client::connect(local(Path::new(info["socket"].as_str().unwrap())).unwrap()).unwrap();
+        assert!(matches!(c.receive().unwrap(), Change::Workspace(_)));
+        c.sender.subscribe(vec![1, 2], 120, 60).unwrap();
+        c.sender.input(2, &Event::Resize(cols, 24)).unwrap();
+        c
+    };
+    let ready = |cols: u16| {
+        super::until(|| {
+            let c = home.run(&["component", "inspect", "pane-2"]);
+            c["cols"] == cols && c["rows"] == 24 && c["ready"] == true
+        });
+    };
+    let desk = viewer(100);
+    ready(100);
+    let other = viewer(60);
+    ready(60);
+    desk.sender.input(1, &Event::FocusGained).unwrap();
+    ready(100);
+    other.sender.input(2, &Event::FocusGained).unwrap();
+    ready(60);
+    other.sender.subscribe(vec![], 120, 60).unwrap();
+    ready(100);
+}
+
+#[test]
+fn imported_costs_follow_codex_resume_all_outside_the_launch_directory() {
+    use std::{fs, io::Write};
+    let home = Home::new();
+    let root = home.0.path();
+    let codex = root.join(".codex");
+    fs::create_dir_all(codex.join("app-server-daemon")).unwrap();
+    fs::create_dir_all(codex.join("sessions")).unwrap();
+    fs::write(
+        codex.join("app-server-daemon/daemon.pid"),
+        format!(r#"{{"pid":{}}}"#, std::process::id()),
+    )
+    .unwrap();
+    // Only the shared daemon (this test) has the live rollout open.
+    let path = codex.join("sessions/rollout-test.jsonl");
+    let mut log = fs::File::create(&path).unwrap();
+    writeln!(
+        log,
+        r#"{{"type":"turn_context","payload":{{"model":"gpt-5.4"}}}}"#
+    )
+    .unwrap();
+    let report = |log: &mut fs::File, n| {
+        writeln!(
+            log,
+            "{}",
+            serde_json::json!({"type":"token_usage_record","payload":{
+                "thread_token_usage":{"input_tokens":n, "output_tokens":11}
+            }})
+        )
+        .unwrap();
+    };
+    report(&mut log, 1234);
+    let db = rusqlite::Connection::open(codex.join("state_5.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE threads(cwd TEXT, rollout_path TEXT, archived INTEGER, updated_at INTEGER, name TEXT)",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES(?1,?2,0,1,'demo')",
+        [
+            root.join("project").to_str().unwrap(),
+            path.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/bin/sh", root.join("codex")).unwrap();
+    home.run(&["open", "work"]);
+    home.run(&["open", "desk"]);
+    // Keep the shell alive as "codex" instead of letting it exec sleep.
+    let command = r#"exec ./codex -c 'printf "\033[2J\033[999;1HGPT-6 high · ~/project · demo"; sleep 30; :' resume --all"#;
+    home.run(&["-s", "work", "send", "-b", "pane-1", "--submit", command]);
+    let local = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    local(&["workspace", "import", "local:work", "--pane", "pane-1"]);
+    let costs = local(&["component", "run", "costs", "--pane", "pane-2"]);
+    assert_eq!(costs["remote"], "local:work");
+    let view = || {
+        local(&["component", "inspect", costs["id"].as_str().unwrap()])["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    super::until(|| view().contains("1.23K") && view().contains("test  demo"));
+    report(&mut log, 5678);
+    super::until(|| view().contains("5.68K"));
+}
+
+#[test]
+fn retry_reimports_only_selected_panes_after_a_restart() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    home.run(&["-s", "work", "spawn"]);
+    home.run(&["open", "desk"]);
+    let local = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    let link = || local(&["workspace", "imports"])[0].clone();
+    local(&["workspace", "import", "local:work", "--pane", "pane-1"]);
+    local(&["workspace", "clipboard", "on", "--target", "local:work"]);
+    let before = link();
+    assert_eq!(before["clipboard"], true);
+    home.fails(&["-s", "desk", "retry", "local:work"]);
+    home.run(&["session", "stop", "work"]);
+    super::until(|| link()["connected"] == false);
+    home.fails(&["-s", "desk", "retry"]);
+    assert_eq!(link()["panes"], before["panes"]);
+    let host = home.run(&["open", "work"]);
+    let result = local(&["retry"]);
+    assert_eq!(result["target"], "local:work");
+    assert_eq!(result["replaced"], true);
+    let after = link();
+    assert_eq!(after["connected"], true);
+    assert_eq!(after["clipboard"], false);
+    assert_eq!(after["panes"].as_object().unwrap().len(), 1);
+    let id = after["panes"]["pane-1"].as_str().unwrap();
+    assert_ne!(before["panes"]["pane-1"], id);
+    assert_eq!(local(&["pane", "list"]).as_array().unwrap().len(), 2);
+    assert_eq!(
+        home.run(&["session", "inspect", "work"])["pid"],
+        host["pid"]
+    );
+    home.run(&[
+        "-s",
+        "work",
+        "status",
+        "--pane",
+        "pane-1",
+        "working",
+        "Reconnected",
+    ]);
+    super::until(|| local(&["pane", "inspect", id])["statuses"][0]["message"] == "Reconnected");
+}
+
+#[test]
+fn retry_requires_a_target_when_multiple_workspaces_are_offline() {
+    let home = Home::new();
+    home.run(&["open", "desk"]);
+    let local = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    for name in ["work", "other"] {
+        home.run(&["open", name]);
+        local(&["workspace", "import", &format!("local:{name}")]);
+        home.run(&["session", "restart", name]);
+    }
+    let links = || local(&["workspace", "imports"]);
+    super::until(|| {
+        links()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["connected"] == false)
+    });
+    home.fails(&["-s", "desk", "retry"]);
+    home.fails(&["-s", "desk", "retry", "local:unknown"]);
+    let result = local(&["workspace", "retry", "local:work"]);
+    assert_eq!(result["replaced"], true);
+    for link in links().as_array().unwrap() {
+        assert_eq!(link["connected"], link["target"] == "local:work");
+    }
+}
+
+#[test]
+fn restart_preserves_selected_imports_and_local_ids() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    home.run(&["-s", "work", "spawn"]);
+    home.run(&["open", "desk"]);
+    let local = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    local(&["workspace", "import", "local:work", "--pane", "pane-2"]);
+    local(&["workspace", "clipboard", "on", "--target", "local:work"]);
+    let before = local(&["workspace", "imports"])[0].clone();
+    local(&["mode", "space", "--fit"]);
+    home.run(&["session", "restart", "desk"]);
+    super::until(|| local(&["workspace", "imports"])[0]["connected"] == true);
+    let after = local(&["workspace", "imports"])[0].clone();
+    assert_eq!(before["panes"], after["panes"]);
+    assert_eq!(after["clipboard"], false);
+    assert_eq!(local(&["workspace", "snapshot"])["mode"], "space");
+    home.run(&["session", "stop", "work"]);
+    home.run(&["session", "restart", "desk"]);
+    let link = || local(&["workspace", "imports"])[0].clone();
+    assert_eq!(link()["panes"], before["panes"]);
+    assert_eq!(link()["connected"], false);
+    home.run(&["open", "work"]);
+    local(&["retry"]);
+    assert_eq!(link()["connected"], true);
+}
+
+#[test]
+fn upgrade_both_hosts_keeps_remote_shell_and_component_connected() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    home.run(&["-s", "work", "spawn"]);
+    home.run(&[
+        "-s",
+        "work",
+        "component",
+        "run",
+        "costs",
+        "--pane",
+        "pane-2",
+    ]);
+    home.run(&["open", "desk"]);
+    let local = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    local(&["workspace", "import", "local:work", "--pane", "pane-2"]);
+    local(&["workspace", "import", "local:work", "--pane", "pane-3"]);
+    let imports = || local(&["workspace", "imports"])[0].clone();
+    let before = imports();
+    let orig = home.run(&["-s", "work", "pane", "inspect", "pane-2"]);
+    home.run(&["session", "upgrade", "work"]);
+    home.run(&["session", "upgrade", "desk"]);
+    super::until(|| imports()["connected"] == true);
+    assert_eq!(before["panes"], imports()["panes"]);
+    let shell = before["panes"]["pane-2"].as_str().unwrap();
+    let costs = before["panes"]["pane-3"].as_str().unwrap();
+    super::until(|| {
+        local(&["pane", "inspect", costs])["source_panes"] == serde_json::json!([shell])
+    });
+    assert_eq!(
+        orig["pid"],
+        home.run(&["-s", "work", "pane", "inspect", "pane-2"])["pid"]
+    );
+    home.run(&[
+        "-s",
+        "work",
+        "status",
+        "--pane",
+        "pane-2",
+        "working",
+        "after upgrade",
+    ]);
+    super::until(|| {
+        local(&["pane", "inspect", shell])["statuses"][0]["message"] == "after upgrade"
+    });
+}
+
+#[test]
+fn remote_spawn_imports_only_the_new_shell_and_preserves_its_directory() {
+    let home = Home::new();
+    home.run(&["session", "create", "work"]);
+    home.run(&["session", "create", "desk"]);
+    let local = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    let host = |args: &[&str]| home.run(&[&["-s", "work"][..], args].concat());
+    host(&[
+        "send",
+        "-b",
+        "pane-1",
+        "--submit",
+        "mkdir project && cd project && touch ready",
+    ]);
+    super::until(|| home.0.path().join("project/ready").exists());
+    host(&["spawn", "--tab", "2"]);
+    let spawn = ["-s", "desk", "workspace", "spawn", "local:work"];
+    home.fails(&[&spawn[..], &["--tab", "99"]].concat());
+    home.fails(&[&spawn[..], &["--pane", "pane-99"]].concat());
+    assert_eq!(local(&["workspace", "imports"]), serde_json::json!([]));
+    let created = local(&["workspace", "spawn", "local:work", "--pane", "pane-1"]);
+    assert_eq!(created["remote_pane"], "pane-3");
+    let id = created["id"].as_str().unwrap();
+    let local_panes = local(&["pane", "list"]);
+    assert_eq!(local_panes.as_array().unwrap().len(), 2);
+    assert_eq!(local(&["pane", "inspect", id])["focused"], true);
+    assert_eq!(
+        local(&["workspace", "imports"])[0]["panes"],
+        serde_json::json!({"pane-3":id})
+    );
+    assert_eq!(
+        host(&["pane", "inspect", "pane-3"])["tab"],
+        host(&["pane", "inspect", "pane-1"])["tab"]
+    );
+    local(&["send", "-b", id, "--submit", "touch new-shell"]);
+    super::until(|| home.0.path().join("project/new-shell").exists());
+
+    let second = local(&["workspace", "spawn", "local:work", "--tab", "2"]);
+    assert_eq!(second["remote_pane"], "pane-4");
+    assert_eq!(
+        host(&["pane", "inspect", "pane-4"])["tab"],
+        host(&["pane", "inspect", "pane-2"])["tab"]
+    );
+    assert_eq!(
+        local(&["workspace", "imports"]).as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(local(&["pane", "list"]).as_array().unwrap().len(), 3);
+
+    local(&["workspace", "import", "local:work"]);
+    let third = local(&["workspace", "spawn", "local:work"]);
+    assert_eq!(third["remote_pane"], "pane-5");
+    assert_eq!(
+        local(&["pane", "inspect", third["id"].as_str().unwrap()])["focused"],
+        true
+    );
+    assert_eq!(local(&["pane", "list"]).as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn remote_spawn_recovers_an_empty_session() {
+    let home = Home::new();
+    home.run(&["session", "create", "work"]);
+    home.run(&["session", "create", "desk"]);
+    home.run(&["-s", "work", "close", "pane-1"]);
+    super::until(|| home.run(&["-s", "work", "pane", "list"]) == serde_json::json!([]));
+    let created = home.run(&["-s", "desk", "workspace", "spawn", "local:work"]);
+    assert_eq!(created["target"], "local:work");
+    let host = home.run(&["-s", "work", "pane", "list"]);
+    assert_eq!(host.as_array().unwrap().len(), 1);
+    assert_eq!(host[0]["id"], created["remote_pane"]);
+}
+
+#[test]
+fn persistent_viewers_leave_room_for_control_calls() {
+    let home = Home::new();
+    let info = home.run(&["open", "streams"]);
+    let viewers: Vec<_> = (0..16).map(|_| connect(&info)).collect();
+    let socket = Path::new(info["socket"].as_str().unwrap());
+    assert!(Client::connect(local(socket).unwrap()).is_err());
+    assert_eq!(home.run(&["pane", "list"])[0]["id"], "pane-1");
+    drop(viewers);
 }

@@ -20,6 +20,7 @@
 
 body { font-family: "Space Grotesk", sans-serif }
 main { line-height: 1.65 }
+main :is(h2,h3,details[id],span[id]:empty) { scroll-margin-top: calc(var(--menu-bar-height) + 1rem) }
 main h1, main h2, main h3 { line-height: 1.2; letter-spacing: -.035em }
 main h2, main h3 { margin-block: 1.5em .75em }
 main kbd {
@@ -113,12 +114,11 @@ main:has(#component-picker) :is(h2,h3) { scroll-margin-top: calc(var(--menu-bar-
 @media print { .component-demo:not(:empty), #component-picker { display: none } }
 
 main img[src="comparison.svg"] { display: block; margin-inline: auto }
-#component-ports summary { cursor: pointer; color: var(--links) }
-#component-ports table { width: 100%; text-align: left; line-height: 1.4 }
-#component-ports :is(th, td) { padding: .5em .65em }
+.component-table table { width: 100%; text-align: left; line-height: 1.4 }
+.component-table :is(th, td) { padding: .5em .65em }
 @media (max-width: 520px) {
-  #component-ports table { table-layout: fixed; font-size: 1.4rem; overflow-wrap: anywhere }
-  #component-ports :is(th, td) { padding: .5em .35em }
+  .component-table table { table-layout: fixed; font-size: 1.4rem; overflow-wrap: anywhere }
+  .component-table :is(th, td) { padding: .5em .35em }
 }
 
 /* Each fork connects the center of the question to both answers below. */
@@ -190,4 +190,28 @@ main img[src="comparison.svg"] { display: block; margin-inline: auto }
   .remote-tree a { padding-inline: .25em; border-radius: 1em }
 }
 main:has(.remote-tree) :is(h2,h3,h4) { scroll-margin-top: calc(var(--menu-bar-height) + 1rem) }
-main:has(.remote-tree) summary { cursor: pointer; color: var(--links) }
+
+main details > summary { color: var(--links); cursor: pointer }
+main details + details { margin-top: .75em }
+
+/* Keep method names and their arguments readable on narrow displays. */
+@media (max-width: 650px) {
+  main .table-wrapper table { font-size: 1.4rem; line-height: 1.45; overflow-wrap: anywhere }
+  main .table-wrapper :is(th, td) { padding: .5em .4em }
+  #key-bindings ~ .table-wrapper td:first-child { white-space: normal; width: 36% }
+  .api-methods {
+    display: block;
+    text-align: left;
+  }
+  .api-methods thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    overflow: hidden;
+  }
+  .api-methods :is(tbody, tr, td) { display: block }
+  .api-methods tr { padding: .6em; border-bottom: 1px solid var(--table-border-color) }
+  .api-methods tr td { padding: .12em 0; border: 0 }
+  .api-methods tr td:first-child { font-weight: bold }
+  .api-methods td[data-label]::before { content: attr(data-label); margin-right: .55em; color: var(--links); font-size: .9em }
+}

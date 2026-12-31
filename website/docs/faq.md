@@ -20,9 +20,11 @@ Like [Rex](https://www.superlogical.com/rex/docs/what-is-rex) and [Herdr](https:
 
 No. [Run Ratspace in a window](./#run-ratspace) on Linux. Panes tile by default. Press <kbd>Super</kbd>+<kbd>Space</kbd> if you want to arrange them freely.
 
-## What do the arrows between panes do?
+## Are the arrows between panes like Unix pipes?
 
-Follow an arrow to see where a component sends data. For example, **Watcher** sends a list of changed files to **Runner**, which can [run your tests on save](api.md#test-on-save).
+In a shell, `|` passes one command's output to the next. In Space, an arrow points from the pane sending data to the pane receiving it.
+
+For example, connect **Watcher → Runner → Notifications**. Set Runner to [run your tests on save](api.md#test-on-save). When Watcher detects a change, Runner runs the tests and Notifications shows whether they passed.
 
 ## Can I connect any two programs?
 
@@ -40,6 +42,10 @@ Yes. [Start a headless session](sessions.md#run-without-a-display). The programs
 ## Are sessions sandboxed?
 
 No. Programs and components run with your account's permissions. Only [pair devices](remotes.md#pair-devices) you trust to run commands.
+
+## What's the difference between a session and a snapshot?
+
+[Detach from a session](sessions.md) to leave programs running and come back to them. [Save a snapshot](snapshots.md) to open another copy of a layout with fresh shells.
 
 ## What survives a reboot?
 

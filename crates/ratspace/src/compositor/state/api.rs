@@ -20,7 +20,9 @@ mod attention;
 mod capture;
 mod component;
 mod control;
+pub(super) mod dictation;
 mod events;
+mod files;
 mod imports;
 mod links;
 mod paste;
@@ -29,8 +31,10 @@ mod program;
 mod remote_component;
 mod sharing;
 mod snapshot;
+mod source;
 mod stream;
 mod timeline;
+pub(in crate::compositor) mod widgets;
 
 // Expand each entry separately so the catalog can grow without hitting
 // serde_json's recursive array macro limit.
@@ -50,7 +54,9 @@ pub(super) struct WorkspaceApi {
     share_clipboard: bool,
     profiles: crate::session::profiles::Profiles,
     profile_watch: Option<notify::RecommendedWatcher>,
+    dispatch: Option<channel::Sender<server::Dispatch>>,
     imports: FxHashMap<String, crate::session::remote::Connection>,
+    suspend: imports::SuspendClock,
     pending_return_hint: Option<String>,
     costs: crate::api::cost::Ledger,
     ports: ports::Router,
@@ -64,12 +70,30 @@ pub(super) struct WorkspaceApi {
     capture: Option<capture::Capture>,
     next_app_id: u64,
     subscribers: Vec<Subscriber>,
-    snapshot: Option<Value>,
+    last_event: Option<std::sync::Arc<Value>>,
     sequence: u64,
     last_check: Option<Instant>,
 }
 
 impl WorkspaceApi {
+    pub(super) fn check_upgrade(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.approvals.iter().any(|a| a.live()),
+            "answer pending approval requests first"
+        );
+        anyhow::ensure!(
+            self.imports
+                .values()
+                .all(|c| c.forwards.is_empty() && c.launches.is_empty()),
+            "finish remote launches and stop port forwards first"
+        );
+        Ok(())
+    }
+
+    pub(super) fn has_window_for_pid(&self, pid: u32) -> bool {
+        self.apps.values().any(|app| app.pid == Some(pid))
+    }
+
     pub(super) fn window_pid(&self, surface: &WlSurface) -> Option<u32> {
         self.apps.get(surface)?.pid
     }
@@ -103,6 +127,7 @@ impl State {
     ) -> Result<()> {
         let path = &info.socket;
         let (sender, receiver) = channel::channel();
+        self.api.dispatch = Some(sender.clone());
         let history = self.clipboard.history.clone();
         let history = history.context("missing clipboard history")?;
         server::start(event_loop, path, sender, history)?;
@@ -125,14 +150,32 @@ impl State {
             .handle()
             .insert_source(receiver, move |event, _, state| {
                 if let channel::Event::Msg(dispatch) = event {
+                    if let server::Dispatch::Upgrade(request, socket) = dispatch {
+                        if let Some(handle) = handle.upgrade() {
+                            state.request_upgrade(&handle, request, socket);
+                        }
+                        return;
+                    }
                     if let server::Dispatch::PickSource(pid, stream) = dispatch {
                         if let Some(handle) = handle.upgrade() {
                             state.pick_cast_source(&handle, pid, stream);
                         }
                         return;
                     }
+                    if let server::Dispatch::Retry(target, reply) = dispatch {
+                        let _ = reply.send(state.retry_target(target.as_deref()));
+                        return;
+                    }
                     if let server::Dispatch::Remote(key, reply) = dispatch {
-                        let _ = reply.send(state.api.imports.get(&key).map(|c| c.latest.clone()));
+                        let _ =
+                            reply.send(state.api.imports.get(&key).map(|c| server::RemoteInfo {
+                                meta: c.latest.clone(),
+                                retry: c.sender.is_none().then(|| crate::session::remote::Retry {
+                                    key: key.clone(),
+                                    epoch: c.epoch,
+                                    paired: c.paired,
+                                }),
+                            }));
                         return;
                     }
                     if let server::Dispatch::Profiles(profiles) = dispatch {
@@ -141,6 +184,14 @@ impl State {
                     }
                     if let server::Dispatch::Import(event) = dispatch {
                         state.import_event(*event);
+                        return;
+                    }
+                    if let server::Dispatch::Files(event) = dispatch {
+                        state.file_event(event);
+                        return;
+                    }
+                    if let server::Dispatch::Source(lookup) = dispatch {
+                        state.resolve_input(lookup);
                         return;
                     }
                     if let server::Dispatch::Stream(command) = dispatch {
@@ -157,15 +208,50 @@ impl State {
                     }
                     let mut request = message.request;
                     let result = match message.transport {
+                        server::Transport::Restore(restore) => {
+                            state.restore_snapshot(*restore).map_err(RpcError::from)
+                        }
+                        server::Transport::Retry {
+                            opened,
+                            epoch,
+                            sender,
+                        } => state
+                            .retry_workspace(*opened, epoch, sender)
+                            .map_err(RpcError::from),
+                        server::Transport::Import(open, tx)
+                            if request.method == "workspace.spawn" =>
+                        {
+                            match state.queue_remote_shell(
+                                open.map(|o| *o),
+                                tx,
+                                &request,
+                                &message.reply,
+                                message.deadline,
+                            ) {
+                                Ok(()) => return,
+                                Err(e) => Err(RpcError::from(e)),
+                            }
+                        }
                         server::Transport::Import(open, tx) => state
                             .import_workspace(open.map(|o| *o), tx, &request.params)
                             .map_err(RpcError::from),
                         server::Transport::Paste(paste) => state.api_stage_paste(&request, paste),
+                        server::Transport::Copy(text) if request.method == "clipboard.copy" => {
+                            state.api_copy_text(&request, text)
+                        }
                         server::Transport::Copy(text) => {
-                            state.offer_text(text);
+                            state.copy_text(text);
                             Ok(json!({"selected": true}))
                         }
-                        server::Transport::Capture(reply) => state.queue_capture(&request, reply),
+                        server::Transport::CopyImage(bytes) => {
+                            state.copy_png(bytes);
+                            Ok(json!({"copied": true}))
+                        }
+                        server::Transport::Capture(sender) => {
+                            let copy = (request.params["clipboard"] != false)
+                                .then(|| state.clipboard.screenshot_copy());
+                            state.queue_capture(&request, server::CaptureReply { sender, copy })
+                        }
                         server::Transport::Subscribe(subscription) => {
                             let _ = message
                                 .reply
@@ -174,7 +260,7 @@ impl State {
                         }
                         server::Transport::Notifications(settings) => {
                             state.configure_notifications(settings);
-                            Ok(json!(settings))
+                            Ok(json!(state.inbox.settings))
                         }
                         server::Transport::Reload(config) => {
                             let Some(handle) = handle.upgrade() else {
@@ -211,7 +297,7 @@ impl State {
                         {
                             match state.queue_remote_component(
                                 &request,
-                                &message.reply,
+                                Some(&message.reply),
                                 message.deadline,
                             ) {
                                 Ok(true) => return,
@@ -294,9 +380,10 @@ impl State {
                 | "pane.focus"
                 | "app.focus"
                 | "component.open"
+                | "component.popup"
                 | "snapshot.select"
                 | "snapshot.save"
-                | "snapshot.restore"
+                | "snapshot.close"
                 | "pane.pin"
                 | "pane.unpin"
                 | "pane.move"
@@ -318,7 +405,7 @@ impl State {
                 | "pane.focus"
                 | "app.focus"
                 | "snapshot.save"
-                | "snapshot.restore"
+                | "snapshot.close"
                 | "pane.pin"
                 | "pane.unpin"
                 | "pane.move"
@@ -328,6 +415,7 @@ impl State {
                 | "pane.close"
                 | "workspace.mode"
                 | "component.open"
+                | "component.popup"
                 | "component.connect"
                 | "component.disconnect"
                 | "component.scope"
@@ -380,6 +468,7 @@ impl State {
                 {"method":"ping", "description":"Check the API version"},
                 {"method":"api.list", "description":"List API methods"},
                 {"method":"config.reload", "description":"Reload the running desktop's configuration"},
+                {"method":"session.upgrade", "description":"Upgrade a local host without stopping shell jobs"},
                 {"method":"session.save", "description":"Save this desktop to disk"},
                 {"method":"session.saved", "description":"List saved desktop names"},
                 {"method":"session.forget", "description":"Forget a stopped desktop by name"},
@@ -395,12 +484,17 @@ impl State {
                 {"method":"snapshot.list","description":"List saved workflows"},
                 {"method":"snapshot.select","description":"Start selecting panes in Space"},
                 {"method":"snapshot.duplicate","description":"Copy a saved workflow"},
+                {"method":"snapshot.close","description":"Close the latest open group without deleting the snapshot"},
                 {"method":"snapshot.delete","description":"Remove a saved workflow without closing panes"},
                 {"method":"snapshot.save","description":"Save a selection of Space panes"},
                 {"method":"snapshot.restore","description":"Restore a fresh copy of a workflow"},
                 {"method":"workspace.browse","description":"List remote tabs and panes without importing them"},
+                {"method":"workspace.spawn","description":"Start a shell in HOST:SESSION and import the new pane"},
                 {"method":"workspace.import","description":"Import HOST:SESSION with an optional tab or pane selector"},
+                {"method":"workspace.retry","description":"Reconnect an offline workspace, including a restarted host"},
                 {"method":"workspace.reconnect","description":"Retry an offline import"},
+                {"method":"workspace.send","description":"Send a local file to an imported pane's host"},
+                {"method":"workspace.receive","description":"Download a file relative to an imported pane"},
                 {"method":"workspace.forward","description":"Forward or stop a loopback port"},
                 {"method":"workspace.clipboard","description":"Opt in to clipboard sharing for the host or a named import"},
                 {"method":"workspace.imports","description":"List imported workspaces"},
@@ -417,7 +511,7 @@ impl State {
                 {"method":"pane.unpin","description":"Keep a pane in a single tab"},
                 {"method":"pane.move","description":"Move a pane to a numbered tab"},
                 {"method":"app.move","description":"Move an app and its pane to a numbered tab"},
-                {"method":"pane.screenshot","description":"Save one visible terminal grid as a PNG"},
+                {"method":"pane.screenshot","description":"Save a terminal or component pane as a PNG"},
                 {"method":"pane.capture","description":"Read the visible terminal screen"},
                 {"method":"pane.send","description":"Type text or press a named key in a pane"},
                 {"method":"pane.wait","description":"Check completion and exit status"},
@@ -435,6 +529,7 @@ impl State {
                 {"method":"notification.invoke","description":"Invoke an action by id, revision and zero-based action index"},
                 {"method":"timeline.list","description":"Read recent events, optionally filtered by pane"},
                 {"method":"clipboard.list","description":"List clipboard history previews, newest first"},
+                {"method":"clipboard.copy","description":"Copy text or a private pairing invitation"},
                 {"method":"clipboard.select","description":"Make a history entry the current clipboard"},
                 {"method":"clipboard.delete","description":"Remove an entry from the clipboard history"},
                 {"method":"component.ports","description":"Inspect typed inputs, outputs and retained state"},
@@ -444,13 +539,15 @@ impl State {
                 {"method":"component.connect","description":"Connect a component input or paste destination"},
                 {"method":"component.disconnect","description":"Remove a component input or paste destination"},
                 {"method":"component.received","description":"Animate connected inputs updated outside the port stream"},
+                {"method":"component.source","description":"Inspect files and Git or stream an approved command on a linked pane (component process only)"},
                 {"method":"component.inputs","description":"Read connected pane directories and published data"},
                 {"method":"component.title","description":"Set the caption next to a component name"},
                 {"method":"component.publish","description":"Publish a component value to downstream components"},
                 {"method":"component.snapshot","description":"Read the workspace filtered to connected sources"},
-                {"method":"component.list","description":"List available built-in components"},
+                {"method":"component.list","description":"List built-in and registered components"},
                 {"method":"component.scope","description":"Set the component lifetime when its data scope changes"},
                 {"method":"component.get", "description":"Inspect a component pane and optionally read its rendered text"},
+                {"method":"component.popup", "description":"Raise an existing component as a popup by pane ID"},
                 {"method":"component.open", "description":"Open or reload a component beside a pane"},
                 {"method":"approval.request","description":"Wait for a one-time decision in Activity"},
                 {"method":"approval.respond","description":"Answer a pending approval"},
@@ -463,8 +560,8 @@ impl State {
                 {"method":"app.focus", "description":"Focus a graphical app"},
                 {"method":"events.subscribe", "description":"Subscribe to workspace snapshots"}
             ])),
-            "snapshot.list" | "snapshot.select" | "snapshot.save" | "snapshot.restore"
-            | "snapshot.duplicate" | "snapshot.delete" => self.workflow_request(request),
+            "snapshot.list" | "snapshot.select" | "snapshot.save" | "snapshot.duplicate"
+            | "snapshot.delete" | "snapshot.close" => self.workflow_request(request),
             "workspace.reconnect" => {
                 let c = self
                     .api
@@ -490,7 +587,10 @@ impl State {
                 } else {
                     None
                 };
-                Ok(self.api_snapshot(source.as_ref().map(std::slice::from_ref))?)
+                Ok(self.snapshot_for(
+                    source.as_ref().map(std::slice::from_ref),
+                    request.params["revisions"] == true,
+                )?)
             }
             "tab.list" | "pane.list" | "app.list" | "tab.get" | "pane.get" | "app.get" => {
                 let (kind, key) = match request.method.as_str() {
@@ -545,10 +645,14 @@ impl State {
             | "component.disconnect"
             | "component.received"
             | "component.inputs"
+            | "component.voice"
+            | "component.emoji"
+            | "component.collapse"
             | "component.title"
             | "component.publish"
             | "component.snapshot" => self.api_links(request),
             "component.open" => self.api_open_component(request),
+            "component.popup" => self.api_component_popup(request),
             "cost.list" => Ok(self.api.costs.list(request.selector()?)),
             "cost.report" => {
                 let id = PaneId::from_external(request.numeric_id("pane")?)
@@ -571,7 +675,7 @@ impl State {
                 self.notification_request(request)
             }
             "timeline.list" => Ok(self.api.timeline.list(request.selector()?)),
-            "component.list" => Ok(json!(crate::components::Builtin::catalog())),
+            "component.list" => Ok(Value::Array(self.host.components.catalog())),
             "component.get" => self.api_get_component(request),
             "component.scope" => {
                 let id = PaneId::from_external(request.numeric_id("pane")?)
@@ -616,7 +720,7 @@ impl State {
         }
     }
 
-    fn visible_app(&self, pane: PaneId) -> Option<&WlSurface> {
+    pub(super) fn visible_app(&self, pane: PaneId) -> Option<&WlSurface> {
         if self.terminal_visible_panes.contains(&pane) {
             return None;
         }

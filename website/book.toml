@@ -1,6 +1,6 @@
 [book]
 title = "Ratspace"
-description = "Ratspace: Your terminals and apps, together in one space 🐀🌌"
+description = "Ratspace: A programmable desktop accessible from anywhere 🐀🌌"
 src = "docs"
 
 [build]
@@ -11,7 +11,7 @@ create-missing = false
 smart-punctuation = false
 default-theme = "navy"
 preferred-dark-theme = "navy"
-additional-css = ["docs.css", "demo/components.css"]
+additional-css = ["docs.css", "demo/components.css", "demo/examples.css"]
 no-section-label = true
 
 [output.html.print]
@@ -19,3 +19,7 @@ enable = false
 
 [output.html.playground]
 runnable = false
+
+[output.html.redirect]
+"spacelock.html" = "configuration.html#screen-lock"
+"spacebar.html" = "configuration.html#status-bar"

@@ -3,7 +3,6 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use ratatui::layout::Rect;
 use smithay::backend::input::Keycode;
 
 use super::{PaneMode, State};
@@ -123,8 +122,7 @@ impl State {
                 self.request_redraw();
             }
         } else {
-            let (cols, rows) = self.terminal_size();
-            let area = Rect::new(0, 0, cols, rows);
+            let area = self.work_area();
             if self.multiplexer.as_mut().is_some_and(|mux| {
                 let pane = mux.active_pane_id();
                 mux.resize_pane(pane, axis, 1, delta, area)
@@ -154,12 +152,12 @@ impl State {
             }
             return Ok(());
         }
-        let (cols, rows) = self.terminal_size();
+        let area = self.work_area();
         let Some(mux) = &self.multiplexer else {
             return Ok(());
         };
         let pane = mux.active_pane_id();
-        match mux.pane_move(Rect::new(0, 0, cols, rows), axis, delta) {
+        match mux.pane_move(area, axis, delta) {
             Some(PaneMove::Swap(other)) => {
                 self.begin_pane_animation();
                 if let Some(mux) = &mut self.multiplexer {

@@ -56,6 +56,9 @@ pub(super) async fn publish(
             if data[0] == Kind::Workspace as u8 {
                 let packet = Packet::read(&mut Cursor::new(&data))?;
                 workspace = Some(serde_json::from_slice::<Workspace>(&packet.bytes)?);
+            } else if data[0] == Kind::SourceReply as u8 {
+                // A large file read should yield to terminal and control traffic.
+                lane = 1;
             } else if data[0] == Kind::Grid as u8 {
                 let id = u64::from_le_bytes(data[1..9].try_into().unwrap());
                 if let Some(pane) = workspace

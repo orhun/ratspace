@@ -1,6 +1,5 @@
 mod agent;
 mod api;
-mod clipboard_history;
 mod components;
 mod compositor;
 mod config;
@@ -13,12 +12,23 @@ mod portals;
 mod session;
 mod terminal;
 mod ui;
+mod voice;
 
 use clap::Parser;
 use compositor::Compositor;
 use config::Config;
 
 fn main() -> anyhow::Result<()> {
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|s| s.to_str())
+    {
+        Some("__spacebar") => return spacebar::bundled_with(components::pinned_monitors()),
+        Some("__check-handoff-v1") => return compositor::state::upgrade::check(),
+        Some("__adopt-handoff-v1") => return compositor::state::upgrade::adopt(),
+        _ => {}
+    }
     let cli = api::cli::Cli::parse();
     if cli.command.is_some() {
         if cli.tty || cli.headless {
@@ -48,5 +58,27 @@ fn main() -> anyhow::Result<()> {
     if cli.json {
         anyhow::bail!("--json requires a command or --headless");
     }
-    Compositor::attach(&Config::load()?, None, cli.tty || output::detect_tty())
+    let tty = cli.tty || output::detect_tty();
+    if !tty && !output::has_display() {
+        return Err(no_display());
+    }
+    Compositor::attach(&Config::load()?, None, tty)
+}
+
+fn no_display() -> anyhow::Error {
+    let guidance = match session::list().as_deref() {
+        Ok([]) => concat!(
+            "Start a headless session, then attach from your terminal.\n\n",
+            "  ratspace open work --headless\n",
+            "  ratspace attach work"
+        )
+        .to_owned(),
+        Ok([info]) => format!(
+            "Open your running session in this terminal.\n\n  ratspace attach {}",
+            info.name
+        ),
+        Ok(_) => "Choose a running session in this terminal.\n\n  ratspace attach".to_owned(),
+        Err(_) => "Check for running sessions with ratspace session list.".to_owned(),
+    };
+    anyhow::anyhow!("No graphical display or Linux virtual console detected.\n\n{guidance}")
 }

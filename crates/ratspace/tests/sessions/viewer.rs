@@ -5,6 +5,12 @@ mod cast;
 mod notifications;
 #[path = "viewer/portals.rs"]
 mod portals;
+#[path = "viewer/remote.rs"]
+mod remote;
+#[path = "viewer/screenshot.rs"]
+mod screenshot;
+#[path = "viewer/touch.rs"]
+mod touch;
 #[path = "viewer/xwayland.rs"]
 mod xwayland;
 use super::{Home, client, until};
@@ -225,6 +231,155 @@ fn a_locked_clipboard_history_does_not_block_other_requests() {
 }
 
 #[test]
+fn emoji_shortcut_inserts_into_the_original_pane_and_can_copy_in_space() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let info = home.run(&["open", "work"]);
+    let viewer = Viewer::attach(&info);
+    let press = |code| {
+        viewer.key(code, true);
+        viewer.key(code, false);
+    };
+    let open = || {
+        viewer.shortcut(60, false); // Super+.
+        until(|| home.run(&["pane", "list"])[1]["component_ready"] == true);
+        let picker = &home.run(&["pane", "list"])[1];
+        assert_eq!(picker["component"], "emoji");
+        assert_eq!(picker["floating"], true);
+    };
+    let closed = || {
+        until(|| {
+            let panes = home.run(&["pane", "list"]);
+            panes.as_array().unwrap().len() == 1 && panes[0]["focused"] == true
+        })
+    };
+    let text = || {
+        home.run(&["capture", "-b", "pane-1"])["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    open();
+    for code in [54, 31, 27, 54, 46, 26] {
+        // circle
+        press(code);
+    }
+    for code in [65, 29, 26, 46, 46, 32, 25] {
+        // yellow
+        press(code);
+    }
+    press(36);
+    closed();
+    until(|| text().contains("🟡"));
+    for (keys, glyph) in [
+        (&[114][..], r"¯\_(ツ)_/¯"), // Right to Kaomoji
+        (&[114, 114, 116][..], "◆"), // Right twice, then Down
+        (&[113][..], "\u{ea85}"),    // Left wraps to Nerd Font
+    ] {
+        open();
+        for &code in keys {
+            press(code);
+        }
+        press(36);
+        closed();
+        until(|| text().contains(glyph));
+    }
+    viewer.shortcut(65, false); // Space
+    until(|| home.run(&["workspace", "snapshot"])["mode"] == "space");
+    open();
+    viewer.key(37, true);
+    press(29); // Ctrl+Y copies the first emoji
+    viewer.key(37, false);
+    closed();
+    until(|| {
+        let (entries, _) = request(
+            UnixStream::connect(info["socket"].as_str().unwrap()).unwrap(),
+            "clipboard.list",
+            &json!({}),
+        )
+        .unwrap();
+        entries[0]["text"] == "🐀"
+    });
+    assert!(!text().contains("🐀"));
+}
+
+#[test]
+fn emoji_picker_pastes_once_into_the_launching_app() {
+    let home = Home::new();
+    let info = home.run(&["open", "work", "--size", "1280x720"]);
+    let mut viewer = None;
+    let mut pastes = client::exercise_text_paste(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        |roundtrip| {
+            let peer = viewer.insert(Viewer::attach(&info));
+            peer.shortcut(60, false);
+            until(|| home.run(&["pane", "list"])[1]["component_ready"] == true);
+            peer.key(36, true);
+            peer.key(36, false);
+            until(|| roundtrip() == 1);
+            roundtrip(); // Flush wl_data_offer.receive before closing the app.
+            until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 1);
+            peer.shortcut(25, false);
+        },
+    );
+    assert_eq!(pastes.len(), 1);
+    let mut received = String::new();
+    pastes[0]
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    pastes[0].read_to_string(&mut received).unwrap();
+    assert_eq!(received, "🐀");
+}
+
+#[test]
+fn components_can_copy_text_to_the_clipboard() {
+    let home = Home::new();
+    let info = home.run(&["open", "work"]);
+    let viewer = Viewer::attach(&info);
+    let call = |method: &str, params: Value| {
+        let socket = UnixStream::connect(info["socket"].as_str().unwrap()).unwrap();
+        request(socket, method, &params).map(|(result, _)| result)
+    };
+    assert!(call("clipboard.copy", json!({"text": ""})).is_err());
+    assert!(call("clipboard.copy", json!({"text":"rs1-", "invitation":true})).is_err());
+    assert_eq!(
+        call("notification.list", json!({})).unwrap()[0]["summary"],
+        "Could not copy invitation"
+    );
+    let copied = call(
+        "clipboard.copy",
+        json!({"text": "rs1-invite", "invitation":true}),
+    )
+    .unwrap();
+    assert_eq!(copied, json!({"copied": true}));
+    let notifications = call("notification.list", json!({})).unwrap();
+    assert_eq!(notifications[0]["summary"], "Pairing invitation copied");
+    assert!(!notifications.to_string().contains("rs1-invite"));
+    // A private copy is still pasteable in the session.
+    for key in [37, 64, 55] {
+        // Ctrl+Alt+V
+        viewer.key(key, true);
+    }
+    for key in [55, 64, 37] {
+        viewer.key(key, false);
+    }
+    until(|| {
+        home.run(&["capture", "-b", "pane-1"])["text"]
+            .as_str()
+            .unwrap()
+            .contains("rs1-invite")
+    });
+    call("clipboard.copy", json!({"text":"rs1-legacy"})).unwrap();
+    call("clipboard.copy", json!({"text":"ordinary text"})).unwrap();
+    until(|| {
+        let entries = call("clipboard.list", json!({})).unwrap();
+        entries[0]["text"] == "ordinary text"
+    });
+    let entries = call("clipboard.list", json!({})).unwrap();
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn holding_delete_removes_one_clipboard_entry() {
     let home = Home::new();
     let info = home.run(&["open", "work"]);
@@ -435,8 +590,10 @@ fn autogenerated_desktop_detaches_with_the_leader_and_keeps_its_shell() {
     let pid = shell();
     assert!(pid.is_number());
     until(|| inspect()["attached"] == true);
-    viewer.key(SUPER_L, true);
-    viewer.key(40, true); // D
+    viewer.shortcut(40, false); // Super+D must leave the session attached.
+    viewer.shortcut(28, false); // Super+T
+    until(|| home.run(&["-s", name, "tab", "list"])[1]["focused"] == true);
+    viewer.shortcut(40, true); // Super+Shift+D
     until(|| inspect()["attached"] == false);
     let _next = Viewer::attach(&info);
     assert_eq!(shell(), pid);
@@ -660,8 +817,7 @@ fn single_viewer_backpressure_resize_and_detach() {
         json!({"detached":false})
     );
     let second = Viewer::attach(&info);
-    second.key(SUPER_L, true); // default leader
-    second.key(40, true); // D
+    second.shortcut(40, true); // Super+Shift+D
     until(|| inspect()["attached"] == false);
     let third = Viewer::attach(&info);
     third.key(42 + 8, true); // Simulate a crash while holding Shift.
@@ -867,8 +1023,7 @@ fn empty_session_can_detach_and_restart_from_the_splash() {
     let snapshot = || home.run(&["-s", "work", "workspace", "snapshot"]);
     until(|| snapshot()["mode"] == "splash");
     let viewer = Viewer::attach(&info);
-    viewer.key(SUPER_L, true);
-    viewer.key(40, true);
+    viewer.shortcut(40, true); // Super+Shift+D
     until(|| snapshot()["output"]["attached"] == false);
     let next = Viewer::attach(&info);
     next.send(json!("Ready"));
@@ -991,7 +1146,7 @@ fn remote_detach_returns_the_live_viewer_to_the_same_session_after_rename() {
         .unwrap()
         .0;
     assert!(
-        inbox[0]["body"].as_str().unwrap().contains("Super+D"),
+        inbox[0]["body"].as_str().unwrap().contains("Super+Shift+D"),
         "{inbox}"
     );
     home.run(&["detach", name]);
@@ -1159,6 +1314,306 @@ fn sessions_component_switches_and_closes_its_own_pane() {
 }
 
 #[test]
+fn marquee_moves_selected_panes_together_and_escape_cancels_the_drag() {
+    use std::os::unix::fs::FileExt;
+    let home = Home::new();
+    home.config("compositor.animations.enabled=false\nnotifications.enabled=false\nfont.size=18.0");
+    let peer = Viewer::connect(&home.run(&["open", "work", "--size", "920x540"]));
+    assert_eq!(peer.receive().0, json!({"Hello":1}));
+    peer.send(json!({"Resize":{"width":920,"height":540,"scale":1.0}}));
+    let frame = peer.receive().1.unwrap();
+    home.run(&["component", "run", "window-capture", "--pane", "pane-1"]);
+    home.run(&["run", "--tab", "1", "--", "cat"]);
+    home.run(&["mode", "space", "--fit"]);
+    let panes = || home.run(&["pane", "list"]);
+    until(|| panes()[1]["component_ready"] == true);
+    let initial = panes();
+    let motion =
+        |x: f64, y: f64| peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[x/920.,y/540.]}}}));
+    let button = |pressed: bool| {
+        peer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":pressed}}}}))
+    };
+    // Sweep from the bottom right toward the middle, across a shell and Capture.
+    peer.key(50, true);
+    motion(910., 528.);
+    button(true);
+    motion(635., 166.);
+    button(false);
+    peer.key(50, false);
+    until(|| {
+        let p = panes();
+        p[0]["space"]["selected"] == false
+            && p[1]["space"]["selected"] == true
+            && p[2]["space"]["selected"] == true
+    });
+    let border = || {
+        peer.send(json!("Ready"));
+        while !peer.receive().0["Frame"].is_object() {}
+        let mut pixels = vec![0; 920 * 540 * 4];
+        frame.read_exact_at(&mut pixels, 0).unwrap();
+        pixels
+            .as_chunks::<4>()
+            .0
+            .as_chunks::<920>()
+            .0
+            .iter()
+            .position(|row| {
+                row.iter()
+                    .filter(|p| {
+                        (122..=127).contains(&p[0]) && (196..=202).contains(&p[1]) && p[2] == 255
+                    })
+                    .count()
+                    > 150
+            })
+    };
+    // Use the rendered outline to find the header across fonts.
+    let mut y = None;
+    until(|| {
+        y = border();
+        y.is_some()
+    });
+    let y = y.unwrap() as f64 + 4.;
+    let drag = |x: f64| {
+        motion(605., y);
+        button(true);
+        motion(x, y);
+    };
+    drag(564.);
+    button(false);
+    until(|| panes()[1]["space"]["x"] != initial[1]["space"]["x"]);
+    let moved = panes();
+    let shift = |i: usize| {
+        moved[i]["space"]["x"].as_f64().unwrap() - initial[i]["space"]["x"].as_f64().unwrap()
+    };
+    assert_eq!(shift(0), 0.);
+    assert_eq!(shift(1), shift(2));
+    assert_eq!(moved[1]["tab"], initial[1]["tab"]);
+    drag(660.);
+    until(|| panes()[1]["space"]["x"] != moved[1]["space"]["x"]);
+    peer.key(9, true);
+    peer.key(9, false);
+    button(false);
+    until(|| panes()[1]["space"]["selected"] == false);
+    let final_panes = panes();
+    for i in 0..3 {
+        assert_eq!(final_panes[i]["space"]["x"], moved[i]["space"]["x"]);
+        assert_eq!(final_panes[i]["space"]["y"], moved[i]["space"]["y"]);
+    }
+    until(|| border().is_none());
+}
+
+#[test]
+fn component_fold_reclaims_tiles_and_round_trips_through_space() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    let panes = || home.run(&["pane", "list"]);
+    home.run(&["component", "run", "window-capture", "--pane", "pane-1"]);
+    until(|| panes()[1]["component_ready"] == true);
+    let initial = panes();
+    let press = |key| {
+        viewer.key(key, true);
+        viewer.key(key, false);
+    };
+    press(54); // c
+    until(|| panes()[1]["geometry"]["height"] == 1);
+    let folded = panes();
+    assert_eq!(folded[1]["collapsed"], true);
+    assert!(folded[1]["compact"].is_string());
+    home.run(&["mode", "space"]);
+    until(|| panes()[1]["space"]["height"] == 1);
+    press(26); // e
+    until(|| panes()[1]["space"]["height"].as_u64().unwrap_or_default() > 1);
+    home.run(&["mode", "multiplexer"]);
+    until(|| panes()[1]["geometry"] == initial[1]["geometry"]);
+    assert_eq!(panes()[1]["pid"], initial[1]["pid"]);
+}
+
+#[test]
+fn picker_floats_and_opens_tiled_or_popup_components_in_both_views() {
+    for mode in ["multiplexer", "space"] {
+        let home = Home::new();
+        home.config("compositor.animations.enabled = false");
+        let viewer = Viewer::attach(&home.run(&["open", "work"]));
+        home.run(&["mode", mode]);
+        let panes = || home.run(&["pane", "list"]);
+        let geometry = if mode == "space" { "space" } else { "geometry" };
+        let bounds =
+            |pane: &Value| ["x", "y", "width", "height"].map(|field| pane[geometry][field].clone());
+        let original = bounds(&panes()[0]);
+        let press = |key| {
+            viewer.key(key, true);
+            viewer.key(key, false);
+        };
+        for popup in [true, false] {
+            viewer.shortcut(54, false); // Super+C
+            until(|| panes()[1]["component_ready"] == true);
+            let open = panes();
+            assert_eq!(open[1]["component"], "picker");
+            assert_eq!(open[1]["floating"], true);
+            assert_eq!(open[1]["focused"], true);
+            assert_eq!(bounds(&open[0]), original);
+            press(61); // /
+            for key in [26, 53, 33] {
+                press(key);
+            } // exp
+            if popup {
+                viewer.key(50, true);
+            }
+            press(36);
+            if popup {
+                viewer.key(50, false);
+            }
+            until(|| panes()[1]["component"] == "explorer");
+            let opened = panes();
+            assert_eq!(opened[1]["floating"], popup);
+            assert_eq!(opened[1]["source_pane"], "pane-1");
+            assert_eq!(opened[1]["focused"], true);
+            if popup {
+                assert_eq!(bounds(&opened[0]), original);
+            } else if mode == "multiplexer" {
+                assert_ne!(bounds(&opened[0]), original);
+            }
+            viewer.shortcut(24, false);
+            until(|| panes().as_array().unwrap().len() == 1);
+            assert_eq!(panes()[0]["focused"], true);
+        }
+    }
+}
+
+#[test]
+fn picker_can_open_an_independent_component_and_keep_it_after_the_shell_closes() {
+    for mode in ["multiplexer", "space"] {
+        let home = Home::new();
+        home.config("compositor.animations.enabled=false");
+        let peer = Viewer::attach(&home.run(&["open", "work"]));
+        home.run(&["mode", mode]);
+        let panes = || home.run(&["pane", "list"]);
+        peer.shortcut(54, false);
+        until(|| panes()[1]["component_ready"] == true);
+        for key in [65, 61, 27, 30, 57, 36] {
+            // Space, /run, Enter
+            peer.key(key, true);
+            peer.key(key, false);
+        }
+        until(|| {
+            let list = panes();
+            list[1]["component"] == "runner" && list[1]["component_ready"] == true
+        });
+        assert_eq!(panes()[1]["source_panes"], json!([]));
+        assert_eq!(home.run(&["component", "inputs", "pane-2"]), json!([]));
+        home.run(&["close", "pane-1"]);
+        until(|| panes().as_array().unwrap().len() == 1);
+        assert_eq!(panes()[0]["component"], "runner");
+    }
+}
+
+#[test]
+fn independent_picker_launch_from_an_import_keeps_runner_local() {
+    let home = Home::new();
+    home.run(&["session", "create", "work"]);
+    let info = home.run(&["open", "desk"]);
+    let desk = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    desk(&["workspace", "import", "local:work", "--pane", "pane-1"]);
+    let picker = desk(&["component", "run", "picker", "--pane", "pane-2"]);
+    let (result, _) = request(
+        UnixStream::connect(info["socket"].as_str().unwrap()).unwrap(),
+        "component.open",
+        &json!({"id":picker["id"], "component":"runner", "standalone":true, "popup":true}),
+    )
+    .unwrap();
+    assert_eq!(result["id"], picker["id"]);
+    assert_eq!(result["source_panes"], json!([]));
+    assert!(result["pid"].is_number());
+    assert_eq!(
+        home.run(&["-s", "work", "pane", "list"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn shift_click_in_the_picker_opens_a_popup_over_a_graphical_app() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let info = home.run(&["open", "work", "--size", "1280x720"]);
+    client::exercise_with_buffer(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        (800, 480),
+        |_| {
+            let viewer = Viewer::attach(&info);
+            let panes = || home.run(&["pane", "list"]);
+            let original = panes()[0]["geometry"].clone();
+            viewer.shortcut(54, false);
+            until(|| panes()[1]["component_ready"] == true);
+            let open = panes();
+            let y = (open[1]["geometry"]["y"].as_f64().unwrap() + 2.5)
+                / original["height"].as_f64().unwrap();
+            viewer.key(50, true);
+            viewer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.5,y]}}}));
+            for pressed in [true, false] {
+                viewer.send(
+                    json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":pressed}}}}),
+                );
+            }
+            viewer.key(50, false);
+            // The picker recommends Capture first when launched from an app.
+            until(|| panes()[1]["component"] == "window-capture");
+            assert_eq!(panes()[0]["geometry"], original);
+            assert_eq!(panes()[1]["floating"], true);
+            viewer.shortcut(24, false);
+            until(|| home.run(&["app", "list"])[0]["focused"] == true);
+            home.run(&["close", "pane-1"]);
+        },
+    );
+}
+
+#[test]
+fn component_popup_shortcuts_use_the_configured_size_and_toggle_closed() {
+    let home = Home::new();
+    home.config(r#"
+        compositor.animations.enabled = false
+        [bindings.multiplexer]
+        keys = [
+          {key = "e", action = "ToggleComponent", component = "explorer", popup = true, width = 60, height = 50},
+          {key = "c", action = "ToggleComponent", component = "picker"}
+        ]
+    "#);
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    let panes = || home.run(&["pane", "list"]);
+    let original = panes()[0]["geometry"].clone();
+    for key in [26, 54] {
+        viewer.shortcut(key, false);
+        until(|| panes()[1]["floating"] == true);
+        let open = panes();
+        assert_eq!(open[0]["geometry"], original);
+        if key == 26 {
+            assert_eq!(
+                open[1]["geometry"]["width"],
+                original["width"].as_u64().unwrap() * 60 / 100
+            );
+            assert_eq!(
+                open[1]["geometry"]["height"],
+                original["height"].as_u64().unwrap() / 2
+            );
+        }
+        viewer.shortcut(key, false);
+        until(|| panes().as_array().unwrap().len() == 1);
+        assert_eq!(panes()[0]["focused"], true);
+    }
+    let id = home.run(&["component", "run", "diff", "--popup"])["id"].clone();
+    assert_eq!(panes()[1]["floating"], true);
+    assert_eq!(panes()[0]["geometry"], original);
+    assert_eq!(
+        home.run(&["component", "run", "diff", "--pane", "pane-1"])["id"],
+        id
+    );
+    assert_eq!(panes()[1]["floating"], true);
+}
+
+#[test]
 fn exec_popup_toggles_a_floating_program_without_splitting_the_tab() {
     let home = Home::new();
     home.config(r#"
@@ -1173,16 +1628,72 @@ fn exec_popup_toggles_a_floating_program_without_splitting_the_tab() {
         viewer.key(64, false);
     };
     let panes = || home.run(&["pane", "list"]);
-    let original = panes()[0]["geometry"].clone();
-    toggle();
-    until(|| panes()[1]["floating"] == true);
-    let open = panes();
-    assert_eq!(open[0]["geometry"], original);
-    assert_eq!(open[1]["focused"], true);
-    assert_eq!(open[1]["command"], "sh");
-    toggle();
-    until(|| panes().as_array().unwrap().len() == 1);
-    assert_eq!(panes()[0]["focused"], true);
+    for (mode, field) in [("multiplexer", "geometry"), ("space", "space")] {
+        home.run(&["mode", mode]);
+        let bounds =
+            |pane: &Value| ["x", "y", "width", "height"].map(|key| pane[field][key].clone());
+        let original = bounds(&panes()[0]);
+        toggle();
+        until(|| panes()[1]["floating"] == true);
+        let open = panes();
+        assert_eq!(bounds(&open[0]), original);
+        assert!(open[1][field]["width"].as_f64().unwrap() > 0.);
+        assert_eq!(open[1]["focused"], true);
+        assert_eq!(open[1]["command"], "sh");
+        toggle();
+        until(|| panes().as_array().unwrap().len() == 1);
+        assert_eq!(panes()[0]["focused"], true);
+    }
+}
+
+#[test]
+fn autostart_runs_once_per_host_with_the_workspace_environment() {
+    let home = Home::new();
+    home.config(r#"
+        [env]
+        GREETING = "hello"
+        [autostart]
+        commands = [
+          ["sh", "-c", 'test -n "$WAYLAND_DISPLAY" && echo "$GREETING $1" >> "$HOME/startup"', "test", "literal $HOME"],
+          ["touch", "started"],
+        ]
+    "#);
+    let read = || std::fs::read_to_string(home.0.path().join("startup")).unwrap_or_default();
+    let info = home.run(&["open", "work"]);
+    until(|| !read().is_empty() && home.0.path().join("started").exists());
+    let first = Viewer::attach(&info);
+    home.run(&["reload"]);
+    drop(first);
+    let _next = Viewer::attach(&info);
+    assert_eq!(read(), "hello literal $HOME\n");
+}
+
+#[test]
+fn dictation_stays_in_the_original_pane_without_submitting() {
+    let home = Home::new();
+    home.config(
+        r#"
+        compositor.animations.enabled = false
+        [voice]
+        recorder = ["sh", "-c", "yes audio | head -c 32000; touch recording; sleep 30"]
+        provider = ["printf", "touch\\nshould-not-run\\n"]
+    "#,
+    );
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    peer.shortcut(55, false); // Super+V
+    until(|| home.0.path().join("recording").exists());
+    peer.shortcut(28, false); // Super+T
+    until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 2);
+    peer.shortcut(55, false);
+    let capture = |id| {
+        home.run(&["capture", "-b", id])["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    until(|| capture("pane-1").contains("touch should-not-run"));
+    assert!(!capture("pane-2").contains("should-not-run"));
+    assert!(!home.0.path().join("should-not-run").exists());
 }
 
 #[test]
@@ -1367,7 +1878,10 @@ fn explicit_split_keys_choose_the_active_panes_axis() {
     let top = &panes[0]["geometry"];
     let left = &panes[1]["geometry"];
     let right = &panes[2]["geometry"];
-    assert_eq!(top["height"], left["y"]);
+    assert_eq!(
+        top["y"].as_u64().unwrap() + top["height"].as_u64().unwrap(),
+        left["y"]
+    );
     assert_eq!(left["y"], right["y"]);
     assert_eq!(left["width"], right["x"]);
     assert_eq!(
@@ -1601,6 +2115,117 @@ fn closing_float_releases_its_shell_before_the_last_frame_fades() {
 }
 
 #[test]
+fn hover_focus_changes_after_delay_only_when_enabled() {
+    let home = Home::new();
+    let base = "compositor.animations.enabled = false\nbar.command = []";
+    home.config(&format!(
+        "{base}\npointer.hover_focus = false\npointer.hover_focus_delay_ms = 400"
+    ));
+    let info = home.run(&["open", "work", "--size", "800x480"]);
+    let peer = Viewer::attach(&info);
+    let focused = |id: &str| home.run(&["pane", "inspect", id])["focused"] == true;
+    peer.shortcut(57, false); // N
+    until(|| focused("pane-2"));
+    let motion = |x: f64, y: f64| {
+        peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[x,y]}}}));
+    };
+    let center = |id: &str| {
+        let panes = home.run(&["pane", "list"]);
+        let panes = panes.as_array().unwrap();
+        let pane = panes.iter().find(|pane| pane["id"] == id).unwrap();
+        let value = |pane: &Value, key: &str| pane["geometry"][key].as_f64().unwrap();
+        let cols = panes
+            .iter()
+            .map(|pane| value(pane, "x") + value(pane, "width"))
+            .fold(0.0, f64::max);
+        let rows = panes
+            .iter()
+            .map(|pane| value(pane, "y") + value(pane, "height"))
+            .fold(0.0, f64::max);
+        (
+            (value(pane, "x") + value(pane, "width") / 2.0) / cols,
+            (value(pane, "y") + value(pane, "height") / 2.0) / rows,
+        )
+    };
+    let (one_x, one_y) = center("pane-1");
+    let (two_x, two_y) = center("pane-2");
+
+    // Off by default: hovering does not change focus.
+    motion(one_x, one_y);
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(focused("pane-2"), "hover focus changed while disabled");
+
+    // Enabled with a delay: focus waits, then follows the pointer.
+    home.config(&format!(
+        "{base}\npointer.hover_focus = true\npointer.hover_focus_delay_ms = 400"
+    ));
+    home.run(&["reload"]);
+    motion(two_x, two_y);
+    motion(one_x, one_y);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(focused("pane-2"), "focus changed before the delay");
+    until(|| focused("pane-1"));
+
+    // Leaving before expiry cancels the pending focus change.
+    motion(two_x, two_y);
+    until(|| focused("pane-2"));
+    motion(one_x, one_y);
+    std::thread::sleep(Duration::from_millis(50));
+    motion(two_x, two_y);
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(focused("pane-2"), "pending hover focus was not cancelled");
+
+    // Disabling on reload cancels a pending focus change.
+    motion(one_x, one_y);
+    home.config(&format!(
+        "{base}\npointer.hover_focus = false\npointer.hover_focus_delay_ms = 400"
+    ));
+    home.run(&["reload"]);
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(
+        focused("pane-2"),
+        "reload did not cancel pending hover focus"
+    );
+}
+
+#[test]
+fn hover_focus_in_space_selects_without_raising() {
+    let home = Home::new();
+    home.config(
+        "compositor.animations.enabled = false\nbar.command = []\n\
+         pointer.hover_focus = true\npointer.hover_focus_delay_ms = 0",
+    );
+    let info = home.run(&["open", "work", "--size", "800x480"]);
+    let peer = Viewer::attach(&info);
+    let focused = |id: &str| home.run(&["pane", "inspect", id])["focused"] == true;
+    peer.shortcut(57, false); // N
+    until(|| focused("pane-2"));
+    home.run(&["mode", "space", "--fit"]);
+    let snapshot = || home.run(&["workspace", "snapshot"]);
+    until(|| snapshot()["mode"] == "space");
+    let layers = |snapshot: &Value| {
+        let mut layers: Vec<_> = snapshot["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|pane| {
+                Some((
+                    pane["id"].as_str()?.to_owned(),
+                    pane["space"]["z"].as_u64()?,
+                ))
+            })
+            .collect();
+        layers.sort_unstable();
+        layers
+    };
+    let before = layers(&snapshot());
+    peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.2,0.5]}}}));
+    until(|| focused("pane-1"));
+    until(|| home.run(&["pane", "inspect", "pane-1"])["space"]["selected"] == true);
+    assert_eq!(layers(&snapshot()), before, "hover focus reordered panes");
+}
+
+#[test]
 fn a_floating_terminal_owns_clicks_over_a_wayland_window() {
     let home = Home::new();
     home.config("compositor.animations.enabled = false");
@@ -1753,6 +2378,95 @@ fn wallpaper_blends_once_across_panes_and_stays_out_of_space() {
 }
 
 #[test]
+fn space_wallpaper_reloads_without_changing_multiplexer() {
+    use std::os::unix::fs::FileExt;
+    let home = Home::new();
+    let base = "compositor.animations.enabled = false\nbar.command = []\n\
+                theme.background = '#060708'";
+    let wallpaper = format!("{base}\ntheme.space.background_image = 'space.png'");
+    // The file doesn't exist at attach time: Space must still open on the starfield.
+    home.config(&wallpaper);
+    let peer = Viewer::connect(&home.run(&["open", "work"]));
+    assert_eq!(peer.receive().0, json!({"Hello":1}));
+    peer.send(json!({"Resize":{"width":800,"height":480,"scale":1.0}}));
+    let (_, file) = peer.receive();
+    let file = file.unwrap();
+    let next_frame = || {
+        peer.send(json!("Ready"));
+        assert!(peer.receive().0["Frame"].is_object());
+    };
+    let pixel = |x: u64, y: u64| {
+        let mut rgba = [0; 4];
+        file.read_exact_at(&mut rgba, (800 * y + x) * 4).unwrap();
+        rgba
+    };
+    let grid = pixel(400, 479);
+    home.run(&["mode", "space", "--fit"]);
+    next_frame();
+    let sky = pixel(400, 479);
+    assert_eq!(pixel(400, 240), [6, 7, 8, 255]);
+    let path = home.0.path().join("ratspace/space.png");
+    image::RgbImage::from_pixel(32, 24, image::Rgb([200, 150, 100]))
+        .save(&path)
+        .unwrap();
+    home.run(&["reload"]);
+    next_frame();
+    assert_eq!(pixel(400, 479), [200, 150, 100, 255]);
+    assert_eq!(pixel(400, 240), [6, 7, 8, 255]);
+    std::fs::write(&path, "broken image").unwrap();
+    let error = home.command(&["reload"]).output().unwrap();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("space.png"));
+    home.run(&["mode", "multiplexer"]);
+    next_frame();
+    assert_eq!(pixel(400, 479), grid);
+    home.run(&["mode", "space", "--fit"]);
+    next_frame();
+    assert_eq!(pixel(400, 479), [200, 150, 100, 255]);
+    home.config(base);
+    home.run(&["reload"]);
+    next_frame();
+    assert_eq!(pixel(400, 479), sky);
+}
+
+#[test]
+fn space_wallpaper_path_survives_saving_a_system_config() {
+    let home = Home::new();
+    let system = home.0.path().join("system");
+    let config_dir = system.join("ratspace");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("ratspace.toml"),
+        "theme.space.background_image = 'space.png'",
+    )
+    .unwrap();
+    let path = config_dir.join("space.png");
+    image::RgbImage::new(1, 1).save(&path).unwrap();
+    let open = home
+        .command(&["open", "work"])
+        .env("XDG_CONFIG_DIRS", &system)
+        .output()
+        .unwrap();
+    assert!(
+        open.status.success(),
+        "{}",
+        String::from_utf8_lossy(&open.stderr)
+    );
+    let info: serde_json::Value = serde_json::from_slice(&open.stdout).unwrap();
+    let socket = UnixStream::connect(info["socket"].as_str().unwrap()).unwrap();
+    ratspace_component::workspace::request(socket, "notification.configure", &json!({
+        "position":"bottom-left", "timeout":5, "font_size":22, "margin":12, "max_visible":2, "width":24, "enabled":true
+    })).unwrap();
+    let personal = std::fs::read_to_string(home.0.path().join("ratspace/ratspace.toml")).unwrap();
+    let config: toml::Table = toml::from_str(&personal).unwrap();
+    assert_eq!(
+        config["theme"]["space"]["background_image"].as_str(),
+        path.to_str()
+    );
+    home.run(&["reload"]);
+}
+
+#[test]
 fn restored_space_keeps_the_grid_after_a_global_font_change() {
     let home = Home::new();
     let info = home.run(&["open", "work", "--size", "800x480"]);
@@ -1782,6 +2496,458 @@ fn restored_space_keeps_the_grid_after_a_global_font_change() {
     home.run(&["session", "stop", "work"]);
     home.run(&["open", "work"]);
     assert_eq!(dimensions(), changed);
+}
+
+#[test]
+fn spacebar_drag_links_a_live_value_without_clicking_or_running_on_connect() {
+    let home = Home::new();
+    let dir = home.0.path();
+    let sample = dir.join("sample");
+    let runs = dir.join("runs");
+    fs::write(&sample, "43%").unwrap();
+    fs::write(
+        dir.join("hook"),
+        r#"#!/bin/sh
+echo "$RATSPACE_WIDGET $RATSPACE_TEXT" >> runs
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(dir.join("hook"), fs::Permissions::from_mode(0o700)).unwrap();
+    home.config(
+        r#"compositor.animations.enabled = false
+        notifications.enabled = false
+        font.size = 18
+        spacebar.left = []
+        spacebar.center = ["custom.gauge"]
+        spacebar.right = []
+        [spacebar.custom.gauge]
+        command = "cat $HOME/sample"
+        interval = 1
+        on_click = "touch $HOME/clicked"
+        "#,
+    );
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    peer.send(json!("Ready"));
+    until(|| {
+        home.run(&["pane", "list"])[0]["geometry"]["y"]
+            .as_u64()
+            .unwrap()
+            > 0
+    });
+    home.run(&["component", "run", "runner", "--pane", "pane-1"]);
+    home.run(&["mode", "space", "--fit"]);
+    let motion = |x: f64, y: f64| peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[x,y]}}}));
+    let button = |pressed: bool| {
+        peer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":pressed}}}}))
+    };
+    let linked =
+        || home.run(&["pane", "inspect", "pane-2"])["spacebar_sources"] == json!(["custom.gauge"]);
+    // Allow the panel to submit the hit regions for this output.
+    until(|| {
+        while !peer.receive().0["Frame"].is_object() {}
+        peer.send(json!("Ready"));
+        thread::sleep(Duration::from_millis(80));
+        motion(0.5, 0.03);
+        button(true);
+        motion(0.75, 0.5);
+        button(false);
+        linked()
+    });
+    let inputs = home.run(&["component", "inputs", "pane-2"]);
+    assert_eq!(inputs[1]["id"], "spacebar:custom.gauge");
+    assert_eq!(inputs[1]["state"]["text"], "43%");
+    assert!(!dir.join("clicked").exists());
+    let shows = |needle: &str| {
+        home.run(&["component", "inspect", "pane-2"])["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(needle))
+    };
+    until(|| shows("$RATSPACE_TEXT") && shows("43%"));
+    home.run(&["pane", "focus", "pane-2"]);
+    let tap = |code| {
+        peer.key(code, true);
+        peer.key(code, false);
+    };
+    for code in [60, 61, 43, 32, 32, 45] {
+        // ./hook
+        tap(code);
+    }
+    tap(36); // Enter uses the initial sample without waiting for a change.
+    until(|| fs::read_to_string(&runs).is_ok_and(|s| s == "custom.gauge 43%\n") && shows("Exit 0"));
+    fs::remove_file(&runs).unwrap();
+    tap(26); // Edit
+    peer.key(37, true);
+    tap(38); // Ctrl+A enables auto-run.
+    peer.key(37, false);
+    thread::sleep(Duration::from_millis(1100));
+    assert!(!runs.exists());
+    fs::write(&sample, "42%").unwrap();
+    until(|| fs::read_to_string(&runs).is_ok_and(|s| s == "custom.gauge 42%\n"));
+    home.run(&["component", "disconnect", "spacebar:custom.gauge", "pane-2"]);
+    assert!(!linked());
+    until(|| shows("Exit 0"));
+    tap(26);
+    until(|| shows("ctrl+a") && !shows("$RATSPACE_TEXT"));
+    // Left wraps from the first pane connection to the only visible widget.
+    peer.shortcut(54, true);
+    tap(113);
+    tap(36);
+    until(linked);
+    peer.shortcut(54, true);
+    tap(113);
+    tap(119);
+    until(|| !linked());
+    motion(0.5, 0.03);
+    button(true);
+    button(false);
+    until(|| dir.join("clicked").exists());
+}
+
+#[test]
+fn spacebar_drop_on_empty_space_connects_only_the_widget() {
+    let home = Home::new();
+    home.config(
+        r#"compositor.animations.enabled = false
+        font.size = 18
+        spacebar.left = []
+        spacebar.center = ["custom.gauge"]
+        spacebar.right = []
+        [spacebar.custom.gauge]
+        command = "echo 43%"
+        interval = 1
+    "#,
+    );
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    peer.send(json!("Ready"));
+    let panes = || home.run(&["pane", "list"]);
+    until(|| panes()[0]["geometry"]["y"].as_u64().unwrap() > 0);
+    home.run(&["mode", "space", "--fit"]);
+    peer.key(37, true);
+    for _ in 0..3 {
+        peer.shortcut(20, false); // Zoom out to expose empty Space.
+    }
+    peer.key(37, false);
+    until(|| {
+        while !peer.receive().0["Frame"].is_object() {}
+        peer.send(json!("Ready"));
+        thread::sleep(Duration::from_millis(80));
+        peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.5,0.03]}}}));
+        peer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":true}}}}));
+        peer.send(json!({"Pointer":{"Motion":{"time":3,"data":[0.96,0.70]}}}));
+        peer.send(json!({"Pointer":{"Button":{"time":4,"data":{"code":272,"pressed":false}}}}));
+        panes()[1]["component"] == "picker"
+    });
+    until(|| panes()[1]["component_ready"] == true);
+    assert_eq!(panes()[1]["source_panes"], json!([]));
+    assert_eq!(panes()[1]["spacebar_sources"], json!(["custom.gauge"]));
+    peer.key(36, true);
+    peer.key(36, false);
+    until(|| {
+        let list = panes();
+        list[1]["component"] == "runner" && list[1]["component_ready"] == true
+    });
+    let inputs = home.run(&["component", "inputs", "pane-2"]);
+    assert_eq!(inputs.as_array().unwrap().len(), 1);
+    assert_eq!(inputs[0]["id"], "spacebar:custom.gauge");
+    until(|| {
+        home.run(&["component", "inspect", "pane-2"])["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("$RATSPACE_TEXT") && s.contains("43%"))
+    });
+}
+
+#[test]
+fn spacebar_click_raises_the_live_component_and_pinned_costs_can_reopen() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled=false\nspacebar.left=[]\nspacebar.right=[]\nspacebar.theme.stars=false\nspacebar.center=['costs']");
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    peer.send(json!("Ready"));
+    until(|| {
+        home.run(&["pane", "list"])[0]["geometry"]["y"]
+            .as_u64()
+            .unwrap()
+            > 0
+    });
+    let costs = home.run(&["component", "run", "costs", "--pane", "pane-1"]);
+    let inspect = || home.run(&["pane", "inspect", "pane-2"]);
+    until(|| inspect()["compact"] == "$0.00");
+    assert_eq!(inspect()["floating"], false);
+    let click = || {
+        peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.50,0.03]}}}));
+        for pressed in [true, false] {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            peer.send(
+                json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":pressed}}}}),
+            );
+        }
+    };
+    click();
+    until(|| inspect()["floating"] == true);
+    assert_eq!(inspect()["pid"], costs["pid"]);
+    assert_eq!(inspect()["source_pane"], "pane-1");
+    home.run(&["close", "pane-2"]);
+    until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 1);
+    click();
+    until(|| home.run(&["pane", "list"])[1]["floating"] == true);
+    let reopened = home.run(&["pane", "list"]);
+    assert_eq!(reopened[1]["component"], "costs");
+    assert_eq!(reopened[1]["scope"], "workspace");
+}
+
+#[test]
+fn spacebar_command_opens_a_regular_pane_in_the_current_tab() {
+    let home = Home::new();
+    home.config(r#"
+        compositor.animations.enabled = false
+        spacebar.left = []
+        spacebar.center = ["clock"]
+        spacebar.right = []
+        spacebar.on_click.clock = ["sh", "-c", 'echo "$1" > clicked; exec sh', "test", "literal $HOME"]
+    "#);
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    viewer.send(json!("Ready"));
+    let panes = || home.run(&["pane", "list"]);
+    until(|| panes()[0]["geometry"]["y"].as_u64().unwrap() > 0);
+    viewer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.50,0.03]}}}));
+    for pressed in [true, false] {
+        thread::sleep(Duration::from_millis(100));
+        viewer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":pressed}}}}));
+    }
+    until(|| {
+        fs::read_to_string(home.0.path().join("clicked"))
+            .as_deref()
+            .ok()
+            == Some("literal $HOME\n")
+    });
+    let open = panes();
+    assert_eq!(open[1]["tab"], open[0]["tab"]);
+    assert_eq!(open[1]["floating"], false);
+    assert_eq!(open[1]["focused"], true);
+}
+
+#[test]
+fn spacebar_hover_shows_a_calendar_without_resizing_the_desktop() {
+    use std::os::unix::fs::FileExt;
+    let home = Home::new();
+    home.config(
+        "compositor.animations.enabled = false
+         spacebar.theme.stars = false
+         spacebar.theme.accent = '#ff00ff'
+         spacebar.left = []
+         spacebar.center = ['clock']
+         spacebar.right = []",
+    );
+    let peer = Viewer::connect(&home.run(&["open", "work"]));
+    assert_eq!(peer.receive().0, json!({"Hello":1}));
+    peer.send(json!({"Resize":{"width":800,"height":480,"scale":1.0}}));
+    let (_, file) = peer.receive();
+    let file = file.unwrap();
+    let geometry = || home.run(&["pane", "list"])[0]["geometry"].clone();
+    until(|| geometry()["y"].as_u64().unwrap() > 0);
+    let initial = geometry();
+    // Look for the day highlight in the desktop pixels below the bar.
+    let calendar = || {
+        peer.send(json!("Ready"));
+        while !peer.receive().0["Frame"].is_object() {}
+        let mut pixels = vec![0; 800 * 270 * 4];
+        file.read_exact_at(&mut pixels, 800 * 60 * 4).unwrap();
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 240 && p[1] < 15 && p[2] > 240)
+            .count()
+            > 50
+    };
+    peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.50,0.03]}}}));
+    until(calendar);
+    assert_eq!(geometry(), initial);
+    // The preview itself should never take pointer focus.
+    peer.send(json!({"Pointer":{"Motion":{"time":2,"data":[0.50,0.25]}}}));
+    until(|| !calendar());
+    assert_eq!(geometry(), initial);
+}
+
+#[test]
+fn spacebar_minimap_previews_hidden_apps_and_live_terminal_output() {
+    use std::os::unix::fs::FileExt;
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nspacebar.theme.stars = false");
+    let info = home.run(&["open", "work"]);
+    let peer = Viewer::connect(&info);
+    assert_eq!(peer.receive().0, json!({"Hello":1}));
+    peer.send(json!({"Resize":{"width":1280,"height":720,"scale":1.0}}));
+    let file = peer.receive().1.unwrap();
+    let preview_has = |rgb: [u8; 3]| {
+        peer.send(json!("Ready"));
+        while !peer.receive().0["Frame"].is_object() {}
+        let mut pixels = [0; 1280 * 4];
+        file.read_exact_at(&mut pixels, 1280 * 75 * 4).unwrap();
+        pixels.as_chunks::<4>().0[480..640]
+            .iter()
+            .filter(|p| p[..3] == rgb)
+            .count()
+            > 25
+    };
+    client::exercise_with_buffer(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        (64, 64),
+        |_| {
+            peer.shortcut(28, false); // Show tab two, leaving the black app on tab one.
+            until(|| home.run(&["tab", "list"])[1]["focused"] == true);
+            peer.key(SUPER_L, true);
+            until(|| preview_has([0, 0, 0]));
+            peer.key(SUPER_L, false);
+            peer.shortcut(10, false);
+            until(|| home.run(&["app", "list"])[0]["focused"] == true);
+            peer.shortcut(25, false); // Close only the app.
+        },
+    );
+    until(|| home.run(&["app", "list"]) == json!([]));
+    peer.shortcut(11, false);
+    until(|| home.run(&["tab", "list"])[1]["focused"] == true);
+    peer.key(SUPER_L, true);
+    // The second update has no focus, geometry or leader changes to invalidate the map.
+    for [r, g, b] in [[82, 41, 215], [12, 204, 123]] {
+        let paint = format!(r"printf '\033[48;2;{r};{g};{b}m\033[2J'");
+        home.run(&["send", "-b", "pane-1", "--submit", &paint]);
+        until(|| preview_has([r, g, b]));
+    }
+    peer.key(SUPER_L, false);
+    until(|| !preview_has([12, 204, 123]));
+}
+
+#[test]
+fn spacebar_minimap_navigates_without_resizing_the_desktop() {
+    use std::os::unix::fs::FileExt;
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nspacebar.theme.stars = false");
+    let peer = Viewer::connect(&home.run(&["open", "work"]));
+    assert_eq!(peer.receive().0, json!({"Hello":1}));
+    peer.send(json!({"Resize":{"width":800,"height":480,"scale":1.0}}));
+    let (_, file) = peer.receive();
+    let file = file.unwrap();
+    let geometry = || home.run(&["pane", "list"])[0]["geometry"].clone();
+    until(|| geometry()["y"].as_u64().unwrap() > 0);
+    peer.shortcut(28, false);
+    until(|| home.run(&["tab", "list"])[1]["focused"] == true);
+    let initial = geometry();
+    let motion =
+        |x: f64, y: f64| peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[x/800.,y/480.]}}}));
+    let button = |pressed: bool| {
+        peer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":pressed}}}}))
+    };
+    // Locate the viewport by its yellow edges in the actual compositor output.
+    let viewport = || {
+        let mut pixels = vec![0; 800 * 98 * 4];
+        file.read_exact_at(&mut pixels, 800 * 36 * 4).unwrap();
+        let mut bounds = (800, 0, 98, 0);
+        for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            if p[0] >= 240 && p[1] > 180 && p[2] < 100 {
+                bounds.0 = bounds.0.min(i % 800);
+                bounds.1 = bounds.1.max(i % 800);
+                bounds.2 = bounds.2.min(i / 800);
+                bounds.3 = bounds.3.max(i / 800);
+            }
+        }
+        bounds
+    };
+    let frame = || {
+        peer.send(json!("Ready"));
+        while !peer.receive().0["Frame"].is_object() {}
+    };
+    peer.key(SUPER_L, true);
+    until(|| {
+        frame();
+        viewport().1 > 400
+    });
+    assert_eq!(geometry(), initial);
+    let (left, right, _, _) = viewport();
+    assert!(
+        left > 400 && right < 600,
+        "map should sit beneath the centered tabs"
+    );
+    motion(320., 85.);
+    button(true);
+    button(false);
+    until(|| home.run(&["tab", "list"])[0]["focused"] == true);
+    peer.key(SUPER_L, false);
+    home.run(&["mode", "space"]);
+    until(|| {
+        frame();
+        viewport().1 == 0
+    });
+    peer.key(SUPER_L, true);
+    until(|| {
+        frame();
+        viewport().1 > 0
+    });
+    let (left, right, top, bottom) = viewport();
+    let x = (left + right) as f64 / 2.;
+    let y = 36. + (top + bottom) as f64 / 2.;
+    motion(x, y);
+    button(true);
+    motion(x + 45., y);
+    until(|| {
+        frame();
+        viewport().0.abs_diff(left + 45) <= 1
+    });
+    button(false);
+    peer.key(SUPER_L, false);
+    until(|| {
+        frame();
+        viewport().1 == 0
+    });
+}
+
+#[test]
+fn spacebar_reserves_cells_only_when_always_visible() {
+    let home = Home::new();
+    home.config("spacebar.theme.background = '#264063'");
+    use std::os::unix::fs::FileExt;
+    let peer = Viewer::connect(&home.run(&["open", "work"]));
+    assert_eq!(peer.receive().0, json!({"Hello":1}));
+    peer.send(json!({"Resize":{"width":800,"height":480,"scale":1.0}}));
+    let (_, file) = peer.receive();
+    let file = file.unwrap();
+    let rect = || home.run(&["pane", "list"])[0]["geometry"].clone();
+    until(|| rect()["y"].as_u64().unwrap() > 0);
+    let reserved = rect()["height"].as_u64().unwrap();
+    // Wait for the client buffer and its first workspace subscription update.
+    let height = spacebar::Settings::default().theme.height as usize;
+    let mut pixels = vec![0; 800 * height * 4];
+    let mut top = None;
+    for _ in 0..12 {
+        file.read_exact_at(&mut pixels, 0).unwrap();
+        if pixels.starts_with(&[0x26, 0x40, 0x63])
+            && let Some(x) = pixels[(height - 1) * 800 * 4..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .position(|p| p.starts_with(&[246, 196, 83]))
+        {
+            top = Some(x);
+            break;
+        }
+        peer.send(json!("Ready"));
+        while !peer.receive().0["Frame"].is_object() {}
+    }
+    let x = (top.expect("missing selected tab") + 2) as f64 / 800.;
+    peer.shortcut(28, false); // Super+T
+    until(|| home.run(&["tab", "list"])[1]["focused"] == true);
+    peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[x,0.03]}}}));
+    for pressed in [true, false] {
+        peer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":pressed}}}}));
+    }
+    until(|| home.run(&["tab", "list"])[0]["focused"] == true);
+    home.config("bar.position = 'bottom'");
+    home.run(&["reload"]);
+    until(|| rect()["y"] == 0 && rect()["height"] == reserved);
+    for mode in ["leader", "auto", "hidden"] {
+        home.config(&format!("bar.visibility = '{mode}'"));
+        home.run(&["reload"]);
+        until(|| rect()["y"] == 0 && rect()["height"].as_u64().unwrap() > reserved);
+    }
 }
 
 #[test]
@@ -1882,9 +3048,16 @@ fn tty_reattach_updates_wayland_scale_without_changing_physical_size() {
         assert_eq!(file.unwrap().metadata().unwrap().len(), 800 * 480 * 4);
         let socket = UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap();
         assert_eq!(client::output_scale(socket), advertised);
-        client::check_initial_size(
+        let (width, height) = if scale == 1.5 { (534, 320) } else { (800, 480) };
+        let panes = home.run(&["pane", "list"]);
+        let rect = &panes[0]["geometry"];
+        let inset = rect["y"].as_i64().unwrap() as i32;
+        assert!(inset > 0);
+        let rows = inset + rect["height"].as_i64().unwrap() as i32;
+        client::check_window_sizes(
             UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
-            if scale == 1.5 { (534, 320) } else { (800, 480) },
+            (width, height - inset * height / rows),
+            (width, height),
         );
         drop(peer);
         until(|| home.run(&["session", "inspect", "work"])["attached"] == false);
@@ -2207,8 +3380,7 @@ fn tty_space_transition_keeps_other_tabs_windows_and_viewer_alive() {
             until(|| home.run(&["workspace", "snapshot"])["mode"] == "multiplexer");
             peer.send(json!("Ready"));
             assert!(peer.receive().0["Frame"].is_object());
-            peer.key(SUPER_L, true);
-            peer.key(40, true); // D still detaches intentionally.
+            peer.shortcut(40, true); // Super+Shift+D
             until(|| home.run(&["session", "inspect", "work"])["attached"] == false);
             home.run(&["close", "pane-2"]);
         },
@@ -2433,10 +3605,55 @@ fn snapshot_selection_and_management_are_separate() {
             .any(|name| name.as_str().unwrap().contains('-'))
     );
     tap(36); // Open the saved workflow in a fresh tab.
-    until(|| list().as_array().unwrap().len() == 5);
+    until(|| {
+        let panes = list();
+        panes.as_array().unwrap().len() == 4 && panes[2]["id"] != "pane-3"
+    });
     let panes = list();
-    assert_eq!(panes[4]["source_panes"], json!([panes[3]["id"]]));
+    assert_eq!(panes[3]["source_panes"], json!([panes[2]["id"]]));
     assert_eq!(panes[1]["source_panes"], json!(["pane-1"]));
+}
+
+#[test]
+fn snapshot_picker_stays_on_failure_and_yields_focus_to_the_restored_workflow() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled=false");
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    home.run(&["mode", "space"]);
+    home.run(&["snapshot", "save", "demo", "--panes", "pane-1"]);
+    let panes = || home.run(&["pane", "list"]);
+    let tap = |key| {
+        peer.key(key, true);
+        peer.key(key, false);
+    };
+    peer.shortcut(54, false); // Super+C
+    until(|| panes()[1]["component_ready"] == true);
+    for key in [61, 39, 57, 38, 33, 36] {
+        // /snap, Enter
+        tap(key);
+    }
+    let shows = |text: &str| {
+        home.run(&["component", "inspect", "pane-2"])["text"]
+            .as_str()
+            .is_some_and(|s| s.contains(text))
+    };
+    until(|| shows("✦ demo"));
+    let file = home.0.path().join("state/ratspace/snapshots/demo.json");
+    let saved = fs::read(&file).unwrap();
+    fs::write(&file, "{").unwrap();
+    tap(36);
+    until(|| shows("EOF"));
+    assert_eq!(panes()[1]["focused"], true);
+    fs::write(file, saved).unwrap();
+    tap(36);
+    until(|| {
+        let list = panes();
+        list.as_array().unwrap().len() == 2 && list[1]["id"] == "pane-3"
+    });
+    let list = panes();
+    assert_eq!(list[0]["id"], "pane-1");
+    assert_eq!(list[1]["focused"], true);
+    assert_ne!(list[0]["tab"], list[1]["tab"]);
 }
 
 #[test]
@@ -2640,6 +3857,93 @@ fn ctrl_click_opens_a_diagnostic_in_explorer_in_both_views() {
 }
 
 #[test]
+fn keyboard_links_connect_cycle_cancel_and_disconnect_in_space() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    home.run(&["component", "run", "explorer", "--pane", "pane-1"]);
+    home.run(&["mode", "space"]);
+    let focus = |id: &str| {
+        home.run(&["pane", "focus", id]);
+    };
+    let linked =
+        |pane: &str| home.run(&["pane", "inspect", pane])["source_panes"] == json!(["pane-1"]);
+    let key = |code| {
+        viewer.key(code, true);
+        viewer.key(code, false);
+    };
+    let select = || viewer.shortcut(54, true); // Shift+C
+    focus("pane-2");
+    select();
+    key(119); // Delete the incoming connection.
+    until(|| !linked("pane-2"));
+    focus("pane-1");
+    select();
+    key(119); // A free port cannot be deleted.
+    key(36); // Enter connects it.
+    until(|| linked("pane-2"));
+    select();
+    key(9); // Escape leaves the connection alone.
+    select();
+    key(119);
+    until(|| !linked("pane-2"));
+
+    home.run(&["component", "run", "processes", "--pane", "pane-1"]);
+    home.run(&["component", "disconnect", "pane-1", "pane-3"]);
+    focus("pane-1");
+    select();
+    key(36);
+    until(|| linked("pane-2") || linked("pane-3"));
+    let first = if linked("pane-2") { "pane-2" } else { "pane-3" };
+    home.run(&["component", "disconnect", "pane-1", first]);
+    select();
+    key(116); // Down cycles to the other target.
+    key(36);
+    until(|| {
+        linked(if first == "pane-2" {
+            "pane-3"
+        } else {
+            "pane-2"
+        })
+    });
+    assert!(!linked(first));
+}
+
+#[test]
+fn activity_visits_progress_first_and_wraps_without_consuming_alerts() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    let focused = |id: &str| home.run(&["pane", "inspect", id])["focused"] == true;
+    for n in 2..=4 {
+        viewer.shortcut(28, false);
+        until(|| focused(&format!("pane-{n}")));
+    }
+    home.run(&["status", "--pane", "pane-1", "working", "Testing"]);
+    home.run(&[
+        "status",
+        "--pane",
+        "pane-2",
+        "working",
+        "Building",
+        "--progress",
+        "40",
+    ]);
+    home.run(&["status", "--pane", "pane-3", "done", "Finished"]);
+    for mode in ["multiplexer", "space"] {
+        home.run(&["mode", mode]);
+        for id in ["pane-2", "pane-1", "pane-2"] {
+            viewer.shortcut(31, false); // I
+            until(|| focused(id));
+        }
+        viewer.shortcut(38, true);
+        until(|| focused("pane-4"));
+    }
+    viewer.shortcut(38, false);
+    until(|| focused("pane-3"));
+}
+
+#[test]
 fn attention_crosses_tabs_by_priority_and_returns_in_both_views() {
     let home = Home::new();
     home.config("compositor.animations.enabled = false");
@@ -2736,11 +4040,11 @@ fn numbered_tabs_wait_for_a_terminal_in_both_views() {
         let file = file.unwrap();
         home.run(&["mode", mode]);
         let state = || home.run(&["workspace", "snapshot"]);
-        peer.shortcut(13, false); // 4
+        peer.shortcut(19, false); // 0 selects tab 10.
         until(|| state()["tabs"][1]["focused"] == true);
         let empty = state();
         let tab = &empty["tabs"][1];
-        assert_eq!(tab["number"], "4");
+        assert_eq!(tab["number"], "10");
         assert_eq!(tab["panes"], json!([]));
         assert_eq!(empty["panes"].as_array().unwrap().len(), 1);
         assert_eq!(empty["panes"][0]["focused"], false);
@@ -2920,12 +4224,13 @@ fn dragging_capture_to_a_terminal_pastes_the_png_path() {
 }
 
 #[test]
-fn capture_pastes_the_png_once_into_the_connected_app() {
+fn capture_pastes_once_then_ctrl_v_uses_the_latest_screenshot() {
     let home = Home::new();
     let info = home.run(&["open", "work", "--size", "1280x720"]);
     let mut viewer = None;
     let mut expected = Vec::new();
-    let mut pastes = client::exercise_paste(
+    let mut clipboard = Vec::new();
+    let pastes = client::exercise_paste(
         UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
         |roundtrip| {
             let peer = viewer.insert(Viewer::attach(&info));
@@ -2934,6 +4239,11 @@ fn capture_pastes_the_png_once_into_the_connected_app() {
             let image = || home.run(&["component", "ports", id])["state"]["screenshot"].clone();
             until(|| image().is_string());
             expected = std::fs::read(image().as_str().unwrap()).unwrap();
+            // Copy a different PNG so the next manual paste cannot be
+            // mistaken for a second delivery of the connected image.
+            let latest = home.run(&["screenshot", id]);
+            clipboard = std::fs::read(latest["path"].as_str().unwrap()).unwrap();
+            assert!(clipboard != expected);
             home.run(&["pane", "focus", id]);
             home.run(&["component", "connect", id, "pane-1"]);
             until(|| roundtrip() == 1);
@@ -2942,16 +4252,25 @@ fn capture_pastes_the_png_once_into_the_connected_app() {
             peer.key(55, true);
             peer.key(55, false);
             peer.key(37, false);
+            until(|| roundtrip() == 2);
+            roundtrip();
             peer.shortcut(25, false);
         },
     );
-    assert_eq!(pastes.len(), 1);
-    let mut received = Vec::new();
-    pastes[0]
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
-    pastes[0].read_to_end(&mut received).unwrap();
-    assert!(received == expected);
+    assert_eq!(pastes.len(), 2);
+    for (mut stream, png) in pastes.into_iter().zip([expected, clipboard]) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut received = Vec::new();
+        stream.read_to_end(&mut received).unwrap();
+        assert!(
+            received == png,
+            "received {} bytes, expected {}",
+            received.len(),
+            png.len()
+        );
+    }
 }
 
 #[test]
@@ -2990,6 +4309,50 @@ fn imported_terminal_tracks_the_viewer_size_and_yields_to_a_local_display() {
 }
 
 #[test]
+fn remotes_creates_and_focuses_a_new_remote_pane_from_the_tree() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let info = home.run(&["open", "desk"]);
+    let viewer = Viewer::attach(&info);
+    home.run(&["session", "create", "work"]);
+    let desk = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    let picker = desk(&["component", "run", "remotes"]);
+    let id = picker["id"].as_str().unwrap();
+    let shows = |label: &str| {
+        desk(&["component", "inspect", id])["text"]
+            .as_str()
+            .unwrap()
+            .contains(label)
+    };
+    let press = |code| {
+        viewer.key(code, true);
+        viewer.key(code, false);
+    };
+    until(|| shows("This machine"));
+    press(36); // Open this machine.
+    until(|| shows("N New pane"));
+    press(36); // Open the session.
+    until(|| shows("Tab 1"));
+    press(36); // Select the terminal without importing it.
+    until(|| shows("Import pane"));
+    viewer.key(50, true); // Shift+N
+    press(57);
+    viewer.key(50, false);
+    until(|| shows("Opened terminal"));
+    let imports = desk(&["workspace", "imports"]);
+    let panes = &imports[0]["panes"];
+    assert_eq!(panes.as_object().unwrap().len(), 1);
+    assert_eq!(panes["pane-2"], desk(&["pane", "inspect"])["id"]);
+    assert_eq!(
+        home.run(&["-s", "work", "pane", "list"])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn remotes_browses_expands_and_focuses_a_live_import() {
     let home = Home::new();
     let info = home.run(&["open", "desk"]);
@@ -3023,7 +4386,7 @@ fn remotes_browses_expands_and_focuses_a_live_import() {
         // lab, right
         press(code);
     }
-    until(|| text().contains("lab") && text().contains("● [●]"));
+    until(|| text().contains("lab") && text().contains("[⊕]") && text().contains("Earth"));
     press(36);
     until(|| {
         desk(&["pane", "inspect", "pane-2"])["title"]
@@ -3032,6 +4395,10 @@ fn remotes_browses_expands_and_focuses_a_live_import() {
             .starts_with("lab:work · ")
     });
     assert_eq!(desk(&["workspace", "imports"])[0]["target"], "local:work");
+    assert_eq!(
+        desk(&["pane", "inspect", "pane-2"])["remote"]["planet"],
+        "⊕"
+    );
     press(36); // Enter
     until(|| text().contains("Tab 1"));
     let tree = text();
@@ -3215,6 +4582,21 @@ fn app_fullscreen_requests_and_shortcuts_restore_the_split_in_both_views() {
 }
 
 #[test]
+fn fullscreen_presents_intermediate_frames_in_both_directions() {
+    let home = Home::new();
+    home.config("compositor.animations.window_ms = 600\nbar.command = []");
+    let peer = Viewer::attach(&home.run(&["open", "work", "--size", "800x480"]));
+    for _ in 0..2 {
+        peer.shortcut(52, false); // Super+Z
+        for _ in 0..3 {
+            peer.send(json!("Ready"));
+            let frame = peer.receive().0;
+            assert!(frame["Frame"]["damage"].is_array(), "{frame}");
+        }
+    }
+}
+
+#[test]
 fn fullscreen_component_restores_its_size_and_position() {
     let home = Home::new();
     home.config("compositor.animations.enabled = false\nbar.command = []");
@@ -3274,4 +4656,679 @@ fn fullscreen_terminal_refits_the_pty_and_restores_it_on_focus_change() {
     peer.shortcut(43, false); // Super+H
     until(|| home.run(&["pane", "inspect", "pane-1"])["focused"] == true);
     assert_eq!(size(), original);
+}
+
+#[test]
+fn upgrade_keeps_the_viewer_and_rejects_live_wayland_clients() {
+    let home = Home::new();
+    let info = home.run(&["open", "work", "--size", "1280x720"]);
+    let pid = home.run(&["pane", "list"])[0]["pid"].clone();
+    client::exercise(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        || {
+            home.fails(&["session", "upgrade", "work"]);
+            assert_eq!(home.run(&["app", "list"]).as_array().unwrap().len(), 1);
+            let viewer = Viewer::attach(&info);
+            viewer.shortcut(25, false); // Super+W closes just the window
+        },
+    );
+    until(|| home.run(&["app", "list"]) == json!([]));
+    let peer = Viewer::attach(&info);
+    home.run(&["session", "upgrade", "work"]);
+    peer.send(json!("Ready"));
+    let (frame, fd) = peer.receive();
+    assert!(frame.get("Frame").is_some() && fd.is_some(), "{frame}");
+    peer.shortcut(57, false);
+    until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 2);
+    assert_eq!(pid, home.run(&["pane", "list"])[0]["pid"]);
+
+    // A surviving shell still has its original WAYLAND_DISPLAY.
+    peer.send(json!({"Resize":{"width":1280,"height":720,"scale":1.0}}));
+    peer.send(json!("Ready"));
+    until(|| home.run(&["session", "inspect", "work"])["width"] == 1280);
+    client::exercise(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        || {
+            assert_eq!(home.run(&["app", "list"]).as_array().unwrap().len(), 1);
+            peer.shortcut(25, false);
+        },
+    );
+    until(|| home.run(&["app", "list"]) == json!([]));
+}
+
+#[test]
+fn organize_space_keeps_pane_sizes_focus_tabs_and_connections() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nbar.command = []");
+    let peer = Viewer::attach(&home.run(&["open", "work", "--size", "800x480"]));
+    let panes = || home.run(&["pane", "list"]);
+    home.run(&["component", "run", "explorer", "--pane", "pane-1"]);
+    peer.shortcut(28, false); // Super+T
+    until(|| panes().as_array().unwrap().len() == 3);
+    home.run(&["mode", "space"]);
+    let initial = panes();
+    peer.shortcut(43, true); // Move the new pane left.
+    until(|| panes()[2]["space"]["x"] != initial[2]["space"]["x"]);
+    let moved = panes();
+    peer.shortcut(32, false); // Super+O
+    until(|| panes()[2]["space"] != moved[2]["space"]);
+    let arranged = panes();
+    for i in 0..3 {
+        for field in ["id", "tab", "focused", "source_panes"] {
+            assert_eq!(arranged[i][field], moved[i][field]);
+        }
+        for field in ["width", "height"] {
+            assert!(arranged[i]["space"][field].is_number(), "{arranged}");
+            assert_eq!(arranged[i]["space"][field], moved[i]["space"][field]);
+        }
+    }
+    let a = &arranged[0]["space"];
+    let b = &arranged[1]["space"];
+    assert_eq!(arranged[1]["source_pane"], "pane-1");
+    assert!(a["x"].as_f64().unwrap() + a["width"].as_f64().unwrap() < b["x"].as_f64().unwrap());
+    peer.shortcut(32, false);
+    home.run(&["mode", "multiplexer"]);
+    home.run(&["mode", "space"]);
+    let reopened = panes();
+    for i in 0..3 {
+        assert_eq!(reopened[i]["space"], arranged[i]["space"]);
+    }
+}
+
+#[test]
+fn splash_config_edits_the_current_session_and_returns_to_the_menu() {
+    let home = Home::new();
+    home.config("bar.command = []\nfont.size = 15\n");
+    let (mut host, info, viewer) = startup_viewer(&home);
+    let name = info["name"].as_str().unwrap();
+    let panes = || home.run(&["-s", name, "pane", "list"]);
+    let shell = panes()[0]["pid"].clone();
+    let press = |code| {
+        viewer.key(code, true);
+        viewer.key(code, false);
+    };
+    press(54); // c
+    until(|| panes().as_array().unwrap().len() == 2);
+    let editor = panes()[1]["id"].as_str().unwrap().to_string();
+    let text = || {
+        home.run(&["-s", name, "capture", "-b", &editor])["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    until(|| text().contains("Themes"));
+    press(11); // 2, Themes
+    press(116); // Down, Gruvbox Dark
+    press(36); // Enter
+    viewer.key(37, true);
+    press(39); // Ctrl+S
+    viewer.key(37, false);
+    until(|| text().contains("Saved and reloaded"));
+    let cfg = home.0.path().join("ratspace/ratspace.toml");
+    assert!(fs::read_to_string(cfg).unwrap().contains("#282828"));
+    press(24); // q
+    until(|| panes().as_array().unwrap().len() == 1);
+    assert_eq!(panes()[0]["pid"], shell);
+    press(24);
+    assert_eq!(viewer.receive().0, json!("Quit"));
+    until(|| host.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn dictation_pastes_once_into_the_original_graphical_app() {
+    let home = Home::new();
+    home.config(
+        r#"
+        [voice]
+        recorder = ["sh","-c","yes audio | head -c 32000; touch \"$HOME/live\"; sleep 30"]
+        provider = ["printf", "hello desktop"]
+    "#,
+    );
+    let info = home.run(&["open", "work", "--size", "1280x720"]);
+    let mut viewer = None;
+    let mut pastes = client::exercise_text_paste(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        |roundtrip| {
+            let peer = viewer.insert(Viewer::attach(&info));
+            peer.shortcut(55, false);
+            until(|| home.0.path().join("live").exists());
+            peer.shortcut(55, false);
+            until(|| roundtrip() == 1);
+            roundtrip();
+            peer.shortcut(25, false);
+        },
+    );
+    assert_eq!(pastes.len(), 1);
+    let mut received = String::new();
+    pastes[0]
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    pastes[0].read_to_string(&mut received).unwrap();
+    assert_eq!(received, "hello desktop");
+}
+
+#[test]
+fn losing_the_display_cancels_voice_and_disarms_signals() {
+    let home = Home::new();
+    home.config(
+        r#"
+        font.size = 16
+        [voice]
+        recorder = ["sh","-c","yes audio | head -c 32000; touch \"$HOME/live\"; sleep 30"]
+        provider = ["printf", "unused"]
+    "#,
+    );
+    let info = home.run(&["open", "work"]);
+    let peer = Viewer::attach(&info);
+    home.run(&["component", "run", "voice", "--pane", "pane-1"]);
+    let msg = || {
+        home.run(&["component", "inspect", "pane-2"])["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    home.run(&["send", "-b", "pane-2", "--key", "r"]);
+    until(|| msg().contains("Linked recording on"));
+    home.run(&["component", "signal", "pane-1", "record"]);
+    until(|| home.0.path().join("live").exists());
+    peer.send(json!({"Focus":false}));
+    until(|| msg().contains("Cancelled"));
+    assert!(!msg().contains("Linked recording on"));
+    assert_eq!(
+        home.run(&["component", "ports", "pane-2"])["state"]["recording"],
+        false
+    );
+}
+
+#[test]
+fn space_super_right_drag_resizes_windows() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nbar.command = []");
+    let info = home.run(&["open", "work", "--size", "1280x720"]);
+    client::exercise_with_buffer(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        (800, 480),
+        |_| {
+            let peer = Viewer::attach(&info);
+            home.run(&["mode", "space"]);
+            let space_size = |id: &str| {
+                let s = home.run(&["pane", "inspect", id])["space"].clone();
+                (s["width"].as_u64().unwrap(), s["height"].as_u64().unwrap())
+            };
+            let motion = |x: f64, y: f64| {
+                peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[x,y]}}}));
+            };
+            let right = |pressed: bool| {
+                peer.send(
+                    json!({"Pointer":{"Button":{"time":2,"data":{"code":273,"pressed":pressed}}}}),
+                );
+            };
+            let initial = space_size("pane-1");
+            // Right-dragging without Super must not resize the window.
+            motion(0.5, 0.5);
+            right(true);
+            motion(0.65, 0.65);
+            right(false);
+            assert_eq!(space_size("pane-1"), initial);
+
+            // Holding Super and right-dragging from the middle shrinks then grows the app.
+            peer.key(SUPER_L, true);
+            motion(0.5, 0.5);
+            right(true);
+            motion(0.35, 0.35);
+            right(false);
+            peer.key(SUPER_L, false);
+            until(|| {
+                let (w, h) = space_size("pane-1");
+                w < initial.0 && h < initial.1
+            });
+            let shrunk = space_size("pane-1");
+
+            peer.key(SUPER_L, true);
+            motion(0.5, 0.5);
+            right(true);
+            motion(0.65, 0.65);
+            right(false);
+            peer.key(SUPER_L, false);
+            until(|| {
+                let (w, h) = space_size("pane-1");
+                w > shrunk.0 && h > shrunk.1
+            });
+            home.run(&["close", "pane-1"]);
+        },
+    );
+
+    // Terminal panes (without a Wayland app) resize the same way.
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nbar.command = []");
+    let info = home.run(&["open", "term", "--size", "800x480"]);
+    let peer = Viewer::attach(&info);
+    home.run(&["mode", "space"]);
+    let space_size = || {
+        let s = home.run(&["pane", "inspect", "pane-1"])["space"].clone();
+        (s["width"].as_u64().unwrap(), s["height"].as_u64().unwrap())
+    };
+    let initial = space_size();
+    peer.key(SUPER_L, true);
+    peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.5,0.5]}}}));
+    peer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":273,"pressed":true}}}}));
+    peer.send(json!({"Pointer":{"Motion":{"time":3,"data":[0.35,0.35]}}}));
+    peer.send(json!({"Pointer":{"Button":{"time":4,"data":{"code":273,"pressed":false}}}}));
+    peer.key(SUPER_L, false);
+    until(|| {
+        let (w, h) = space_size();
+        w < initial.0 && h < initial.1
+    });
+}
+
+#[test]
+fn space_wire_drop_launches_components_and_mouse_selects_then_launches() {
+    use std::os::unix::fs::FileExt;
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nbar.command = []");
+    let info = home.run(&["open", "work", "--size", "1280x720"]);
+    client::exercise_with_buffer(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        (800, 480),
+        |_| {
+            let peer = Viewer::connect(&info);
+            assert_eq!(peer.receive().0, json!({"Hello":1}));
+            peer.send(json!({"Resize":{"width":800,"height":480,"scale":1.0}}));
+            let (_, file) = peer.receive();
+            let file = file.unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let frame = || {
+                peer.send(json!("Ready"));
+                loop {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "timed out waiting for picker frame"
+                    );
+                    let msg = peer.receive().0;
+                    if msg["Frame"].is_object() {
+                        break;
+                    }
+                }
+                let mut bytes = vec![0; 800 * 480 * 4];
+                file.read_exact_at(&mut bytes, 0).unwrap();
+                bytes
+            };
+            home.run(&["mode", "space"]);
+            let motion = |x: f64, y: f64| {
+                peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[x,y]}}}));
+            };
+            let button = |code: u32, pressed: bool| {
+                peer.send(
+                    json!({"Pointer":{"Button":{"time":2,"data":{"code":code,"pressed":pressed}}}}),
+                );
+            };
+            // Shrink pane-1 so there is ample empty space to its right for the wire drop.
+            let initial_w = home.run(&["pane", "inspect", "pane-1"])["space"]["width"]
+                .as_u64()
+                .unwrap();
+            peer.key(SUPER_L, true);
+            motion(0.5, 0.5);
+            button(273, true);
+            motion(0.25, 0.5);
+            button(273, false);
+            peer.key(SUPER_L, false);
+            until(|| {
+                home.run(&["pane", "inspect", "pane-1"])["space"]["width"]
+                    .as_u64()
+                    .unwrap()
+                    < initial_w
+            });
+
+            // Locate the rightmost app pixel on the center scanline to hit the right handle.
+            let pixels = frame();
+            let sky = &pixels[0..4];
+            let right_edge = (400..800)
+                .rev()
+                .find(|&x| {
+                    let i = (240 * 800 + x) * 4;
+                    &pixels[i..i + 4] != sky
+                })
+                .expect("app visible in space");
+            let handle_x = (right_edge as f64 + 4.0) / 800.0;
+            let drop_x = (handle_x + 0.08).min(0.95);
+
+            // Drag connection into empty space -> automatically launches Components picker.
+            motion(handle_x, 0.5);
+            button(272, true);
+            motion(drop_x, 0.5);
+            button(272, false);
+            until(|| {
+                home.run(&["pane", "list"])
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["component"] == "picker" && p["component_ready"] == true)
+            });
+            let picker_pane = home
+                .run(&["pane", "list"])
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["component"] == "picker")
+                .unwrap()
+                .clone();
+            let picker_id = picker_pane["id"].as_str().unwrap().to_owned();
+            assert_eq!(picker_pane["source_panes"], json!(["pane-1"]));
+            let app_space = home.run(&["pane", "inspect", "pane-1"])["space"].clone();
+            assert!(
+                picker_pane["space"]["x"].as_f64().unwrap()
+                    >= app_space["x"].as_f64().unwrap() + app_space["width"].as_f64().unwrap()
+            );
+
+            // Click an unselected item (item 1) directly in Space mode -> selects without launching.
+            let text = home.run(&["component", "inspect", &picker_id])["text"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let second_component = text
+                .lines()
+                .nth(2)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_owned();
+            // Find the bottom-most full-width SELECTED row (excluding the pane header strip).
+            let selected_row = |pixels: &[u8]| {
+                let mut rows: Vec<(usize, usize, usize)> = Vec::new();
+                for y in 0..480 {
+                    let mut x0 = usize::MAX;
+                    let mut x1 = 0;
+                    let mut count = 0;
+                    for x in 0..800 {
+                        let i = (y * 800 + x) * 4;
+                        let p = &pixels[i..i + 3];
+                        if p == [41, 58, 79] || p == [79, 58, 41] {
+                            x0 = x0.min(x);
+                            x1 = x1.max(x);
+                            count += 1;
+                        }
+                    }
+                    if count > 100 {
+                        rows.push((y, x0, x1));
+                    }
+                }
+                let &(y1, mut x0, mut x1) = rows.last()?;
+                let mut y0 = y1;
+                for &(y, lx0, lx1) in rows.iter().rev().skip(1) {
+                    if y + 1 == y0 {
+                        y0 = y;
+                        x0 = x0.min(lx0);
+                        x1 = x1.max(lx1);
+                    } else {
+                        break;
+                    }
+                }
+                Some((x0, y0, x1, y1))
+            };
+            let (sx0, sy0, sx1, sy1) = loop {
+                if let Some(band) = selected_row(&frame()) {
+                    break band;
+                }
+            };
+            let row_h = (sy1 - sy0 + 1).max(1);
+            let click_x = ((sx0 + sx1) / 2) as f64 / 800.0;
+            let click_y = (sy1 + 1 + row_h / 2) as f64 / 480.0;
+            // Hold the button briefly before releasing (matching real human click timing).
+            motion(click_x, click_y);
+            button(272, true);
+            std::thread::sleep(Duration::from_millis(30));
+            button(272, false);
+            // Selection moved down to item 1 without launching.
+            let (_, next_y0, _, _) = loop {
+                if let Some(band) = selected_row(&frame())
+                    && band.1 > sy0
+                {
+                    break band;
+                }
+            };
+            assert!(next_y0 > sy0);
+            assert_eq!(
+                home.run(&["pane", "inspect", &picker_id])["component"],
+                "picker"
+            );
+            // Clicking the now-selected item (even while holding down briefly) launches on release.
+            motion(click_x, click_y);
+            button(272, true);
+            std::thread::sleep(Duration::from_millis(30));
+            button(272, false);
+            until(|| home.run(&["pane", "inspect", &picker_id])["component"] == second_component);
+            assert_eq!(
+                home.run(&["pane", "inspect", &picker_id])["source_panes"],
+                json!(["pane-1"])
+            );
+
+            // With a component already connected to pane-1, dragging a wire into empty space
+            // must not open another Components picker.
+            home.run(&["mode", "multiplexer"]);
+            home.run(&["pane", "focus", "pane-1"]);
+            home.run(&["mode", "space"]);
+            let pixels = frame();
+            let sky = &pixels[0..4];
+            let left_edge = (0..400)
+                .find(|&x| {
+                    let i = (240 * 800 + x) * 4;
+                    &pixels[i..i + 4] != sky
+                })
+                .expect("app visible in space");
+            let left_handle = (left_edge as f64 - 4.0).max(1.0) / 800.0;
+            motion(left_handle, 0.5);
+            button(272, true);
+            motion((left_handle - 0.08).max(0.01), 0.5);
+            button(272, false);
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(home.run(&["pane", "list"]).as_array().unwrap().len(), 2);
+            assert!(
+                !home
+                    .run(&["pane", "list"])
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["component"] == "picker")
+            );
+            home.run(&["close", "pane-1"]);
+        },
+    );
+}
+
+#[test]
+fn voice_switches_quick_dictation_backends_without_sending_interim_words() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let dir = home.0.path();
+    std::fs::create_dir(dir.join("am")).unwrap();
+    std::fs::write(dir.join("am/final.mdl"), "").unwrap();
+    let recognizer = dir.join("recognizer");
+    std::fs::write(
+        &recognizer,
+        r#"#!/bin/sh
+[ "$#" -lt 5 ] && exit 0
+head -c 100 >/dev/null
+echo 'rough words'
+touch "$HOME/streaming"
+cat >/dev/null
+echo 'correct words'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&recognizer, std::fs::Permissions::from_mode(0o700)).unwrap();
+    home.config(
+        r#"
+        font.size = 16
+        [voice]
+        provider = ["missing-ratspace-test-provider"]
+        recorder = ["sh","-c","touch \"$HOME/mic\"; yes raw | head -c 16000; sleep 30"]
+        vosk_python = "~/recognizer"
+        vosk_model = "~/"
+    "#,
+    );
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    home.run(&["component", "run", "voice", "--pane", "pane-1"]);
+    let key = |k| home.run(&["send", "-b", "pane-2", "--key", k]);
+    let shows = |s: &str| {
+        home.run(&["component", "inspect", "pane-2"])["text"]
+            .as_str()
+            .unwrap()
+            .contains(s)
+    };
+    until(|| shows("Setup needed") && shows("missing-ratspace-test-provider"));
+    assert!(!dir.join("mic").exists());
+    key("Space");
+    until(|| shows("switch to Vosk"));
+    assert!(!dir.join("mic").exists());
+    key("b");
+    until(|| shows("Vosk"));
+    key("Space");
+    until(|| shows("rough words"));
+    key("Space");
+    until(|| shows("correct words"));
+    std::fs::remove_file(dir.join("streaming")).unwrap();
+    home.run(&["pane", "focus", "pane-1"]);
+    peer.shortcut(55, false);
+    until(|| dir.join("streaming").exists());
+    let capture = || {
+        home.run(&["capture", "-b", "pane-1"])["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(!capture().contains("words"));
+    peer.shortcut(55, false);
+    until(|| capture().contains("correct words"));
+    assert!(!capture().contains("rough"));
+}
+
+#[test]
+fn french_dead_keys_compose_in_the_terminal_and_reset_on_blur() {
+    let home = Home::new();
+    let info = home.run(&["open", "work"]);
+    let viewer = Viewer::attach(&info);
+    home.config("[keyboard]\nlayout = 'fr'\n");
+    home.run(&["-s", "work", "reload"]);
+    let tap = |key| {
+        viewer.key(key, true);
+        viewer.key(key, false);
+    };
+    tap(34); // dead circumflex
+    tap(26); // e
+    viewer.key(50, true);
+    tap(34); // dead diaeresis
+    viewer.key(50, false);
+    tap(26);
+    tap(34);
+    viewer.send(json!({"Focus":false}));
+    viewer.send(json!({"Focus":true}));
+    tap(26);
+    until(|| {
+        home.run(&["-s", "work", "capture", "-b", "pane-1"])["text"]
+            .as_str()
+            .unwrap()
+            .trim_end()
+            .ends_with("êëe")
+    });
+}
+
+#[test]
+#[ignore = "requires EGL software rendering, wl-clipboard and timeout"]
+fn nested_png_clipboard_is_lazy_and_tracks_selection_changes() {
+    use std::process::{Command, Stdio};
+    let home = Home::new();
+    let outer = home.run(&["open", "outer"]);
+    let inner = home.run(&["open", "inner"]);
+    let outer_display = outer["wayland_display"].as_str().unwrap();
+    let mut viewer = home
+        .binary()
+        .env("WAYLAND_DISPLAY", outer_display)
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .env_remove("SSH_TTY")
+        .args(["attach", "inner"])
+        .spawn()
+        .unwrap();
+    until(|| home.run(&["-s", "outer", "app", "list"])[0]["title"] == "Ratspace");
+
+    let copy = |mime: &str, data: &[u8]| {
+        let mut source = Command::new("wl-copy")
+            .env("WAYLAND_DISPLAY", outer_display)
+            .args(["--foreground", "--type", mime])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        source.stdin.take().unwrap().write_all(data).unwrap();
+        source
+    };
+    let paste = |args: &[&str]| {
+        Command::new("timeout")
+            .env(
+                "WAYLAND_DISPLAY",
+                inner["wayland_display"].as_str().unwrap(),
+            )
+            .args(["2", "wl-paste"])
+            .args(args)
+            .output()
+            .unwrap()
+            .stdout
+    };
+    // Opaque binary bytes must survive without text conversion.
+    let bytes = b"\x89PNG\r\n\x1a\n\x00\xff";
+    let mut image = copy("image/png", bytes);
+    until(|| paste(&["-l"]) == b"image/png\n");
+    assert_eq!(paste(&["--type", "image/png"]), bytes);
+    let mut text = copy("text/plain", b"after");
+    until(|| paste(&["-l"]).starts_with(b"text/plain"));
+    assert_eq!(paste(&["-n"]), b"after");
+    home.run(&["detach", "inner"]);
+    until(|| viewer.try_wait().unwrap().is_some_and(|s| s.success()));
+    for child in [&mut text, &mut image] {
+        let _ = child.kill();
+        child.wait().unwrap();
+    }
+}
+
+#[test]
+fn voice_edits_in_a_real_tty_and_returns_to_review_without_publishing() {
+    let home = Home::new();
+    let script = home.0.path().join("editor.sh");
+    std::fs::write(
+        &script,
+        r#"
+        test -t 0 && test -t 1 && test "$1" = --flag || exit 1
+        printf "Editing %s" "$(cat "$2")"
+        read -r line
+        printf '%s' "$line" > "$2"
+    "#,
+    )
+    .unwrap();
+    home.config(&format!(
+        "env.EDITOR = \"sh '{}' --flag\"",
+        script.display()
+    ));
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    home.run(&["component", "run", "voice", "--pane", "pane-1"]);
+    let key = |k| home.run(&["send", "-b", "pane-2", "--key", k]);
+    let shows = |s: &str| {
+        home.run(&["component", "inspect", "pane-2"])["text"]
+            .as_str()
+            .unwrap()
+            .contains(s)
+    };
+    for k in ["e", "x", "Enter", "a", "v"] {
+        key(k);
+    }
+    until(|| shows("Editing x"));
+    home.run(&["pane", "focus", "pane-2"]);
+    for code in [54, 28, 36] {
+        // c, t, Enter
+        peer.key(code, true);
+        peer.key(code, false);
+    }
+    until(|| shows("Review") && shows("ct"));
+    let state = || home.run(&["component", "ports", "pane-2"])["state"].clone();
+    assert!(state()["text"].is_null());
+    key("Enter");
+    until(|| state()["text"] == "ct");
 }

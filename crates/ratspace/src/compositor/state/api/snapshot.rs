@@ -55,12 +55,13 @@ impl State {
             .tab_info()
             .filter(|tab| !tab.panes.is_empty() || !self.idle())
             .collect();
-        let (cols, rows) = if self.space.visible {
-            self.space.layout_size
+        let area = if self.space.visible {
+            let (cols, rows) = self.space.layout_size;
+            ratatui::layout::Rect::new(0, 0, cols, rows)
         } else {
-            self.terminal_size()
+            self.work_area()
         };
-        let arrangements = mux.tab_arrangements(ratatui::layout::Rect::new(0, 0, cols, rows));
+        let arrangements = mux.tab_arrangements(area);
         let mut geometry = FxHashMap::default();
         for (i, panes) in arrangements {
             for (id, rect) in panes {
@@ -79,9 +80,17 @@ impl State {
         let mut space_apps = FxHashMap::default();
         if self.space.visible {
             for (z, item) in self.space.items.iter().enumerate() {
+                let selected = self.space.selected.as_ref() == Some(&item.target)
+                    || (!self.space.marquee.panes.is_empty()
+                        && match &item.target {
+                            Target::Terminal(id) => self.space.in_marquee(*id),
+                            Target::App(surface) => self
+                                .window_pane_id(surface)
+                                .is_some_and(|id| self.space.in_marquee(id)),
+                        });
                 let placement = json!({
                     "x": item.x, "y": item.y, "width": item.width, "height": item.height,
-                    "z": z, "selected": self.space.selected.as_ref() == Some(&item.target)
+                    "z": z, "selected": selected
                 });
                 match &item.target {
                     Target::Terminal(pane) => {
@@ -133,12 +142,27 @@ impl State {
                     "dialog": owner.is_dialog(), "source_pane": owner.source().map(|id| id.external()),
                     "scope": owner.data_scope(),
                     "source_panes":owner.sources.iter().map(|id|id.external()).collect::<Vec<_>>(),
+                    "spacebar_sources":&owner.widget_sources,
                     "component_ready": owner.component_frame().is_some(),
                     "floating": tab.is_some_and(|tab| tab.floating.contains(&pane)),
                     "geometry": geometry.get(&pane),
                     "space": space_panes.get(&pane)
                 });
-                if let Some(r)=owner.remote(){value["remote"]=json!({"target":r.key,"pane":format!("pane-{}",r.id),"connected":r.sender.is_some()});}
+                if owner.collapsed {
+                    value["collapsed"]=json!(true);
+                    if value["space"].is_object(){value["space"]["height"]=json!(1);}
+                }
+                if let Some(compact) = owner.compact() {
+                    value["compact"] = json!(compact);
+                }
+                if let Some(r) = owner.remote() {
+                    value["remote"] = json!({
+                        "target": r.key, "pane": format!("pane-{}", r.id),
+                        "connected": r.sender.is_some(), "name": r.display_name(),
+                        "color": r.profile.color.rgb(),
+                        "planet": r.profile.color.planet().symbol,
+                    });
+                }
                 if let Some(d)=owner.destination {value["destination"]=d.json();}
                 value["approval"]=self.api.approvals.iter().find(|a|a.pane==pane && a.live())
                     .map_or(Value::Null,|a|json!({"request":a.number,"question":a.question}));
@@ -146,7 +170,13 @@ impl State {
                     value["approval"]=json!({"request":number,"question":question});
                 }
                 value["statuses"] = Value::Array(owner.statuses().snapshot());
-                if revisions && let Some(t)=owner.terminal(){value["revision"]=json!(t.revision);}
+                if revisions {
+                    if let Some(t) = owner.terminal() {
+                        value["revision"] = json!(t.revision);
+                    } else if owner.component_frame().is_some() {
+                        value["revision"] = json!(owner.component_revision());
+                    }
+                }
                 value
             })
             .collect();

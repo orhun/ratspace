@@ -51,6 +51,7 @@ works for `tab.focus`. Raw API calls don't read the caller's environment.
 | `snapshot.list` | None | List saved snapshot names |
 | `snapshot.select` | None | Enter Space and start drawing a snapshot |
 | `snapshot.duplicate` | `name`, optional `copy` | Save a copy and return its new name |
+| `snapshot.close` | `name` | Close the latest open group and keep the saved snapshot |
 | `snapshot.delete` | `name` | Delete the saved snapshot and leave its panes running |
 | `snapshot.save` | Optional `name` and `panes` list | Save selected pane IDs in Space. Defaults to the active tab |
 | `snapshot.restore` | `name` | Open a fresh tab and return the new pane IDs |
@@ -63,9 +64,9 @@ works for `tab.focus`. Raw API calls don't read the caller's environment.
 | `pane.move`, `app.move` | `id`, positive integer `tab` | Move and focus the owning pane. Returns its `id` and tab number |
 | `pane.cwd` | `id` | Foreground job or shell directory, or `null` |
 | `timeline.list` | Optional pane `id` | Recent events, newest first |
-| `notification.settings` | None | Current [banner settings](notifications.md#configuration) |
+| `notification.settings` | None | Current [banner and sound settings](notifications.md#configuration) |
 | `notification.configure` | The fields from `notification.settings` | Save to the user config and apply immediately to this session |
-| `notification.list` | None | Desktop messages, newest first, with display `kind` (`message`, `success`, `warning` or `alert`), action labels and source pane and window IDs when known |
+| `notification.list` | Optional `include_sound` | Messages newest first, with `kind`, actions and source IDs when known. Set `include_sound` to `true` for `{muted, notices}` instead of the list alone. |
 | `notification.dismiss` | Numeric `id`, `revision` | Remove the message |
 | `notification.invoke` | Numeric `id`, `revision`, zero-based `action` index | Send the selected action to the app |
 | `events.subscribe` | None | Snapshot and live updates |
@@ -124,11 +125,14 @@ Set `visible: true` on `pane.capture` or `pane.send` to reject a hidden terminal
 
 ## Components
 
+See the [display protocol](wire-protocol.md#display-protocol) for the frames a component writes to stdout.
+
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `component.list` | None | Built-in names and descriptions |
-| `component.open` | `component`, optional source `id`, `scope`, `file` | Launch or reload a pane |
-| `component.get` | `id`, optional `text` | Metadata, readiness and up to 64 KiB of text |
+| `component.list` | None | Built-in and registered names and descriptions |
+| `component.open` | `component`, optional source `id`, `scope`, `file`, `popup` | Launch or reload a pane. Set `popup` to `true` to float it |
+| `component.popup` | `id` | Float a running component without reloading it |
+| `component.get` | `id`, optional `text` | Metadata, optional `compact` summary, readiness and up to 64 KiB of text |
 | `component.scope` | `id`, `scope` | Set the component's lifetime |
 | `component.received` | Destination `id`, array of `sources` | Animate updates read outside the port stream |
 | `component.connect`, `component.disconnect` | Destination `id`, `source` | Link or unlink an input or paste destination |
@@ -136,6 +140,7 @@ Set `visible: true` on `pane.capture` or `pane.send` to reject a hidden terminal
 | `component.ports` | Source `id` | Inputs, outputs, retained state and optional paste `destination` |
 | `component.register` | Component `id`, `pid`, `ports` | Declare ports once per process |
 | `component.emit` | Source `id`, `name`, `kind`, `data`, optional `type`, `pid`, `batch` | Last sequence, accepted and dropped pane deliveries |
+| `component.source` | Component `id`, linked `source` and [query](#source-queries) | Bounded data or a binary stream. Only the component process can call this method. |
 | `component.watch` | Source `id`, output `name` | Port, latest state and live notifications |
 | `component.title` | `id`, `title` | Set a one-line caption next to the component name. Use an empty string to clear it. |
 | `component.publish` | `id`, JSON `data` | Replace output, up to 8 KiB |
@@ -145,7 +150,7 @@ Set `visible: true` on `pane.capture` or `pane.send` to reject a hidden terminal
 {"jsonrpc":"2.0","id":1,"method":"component.open","params":{"component":"explorer","id":"pane-1"}}
 ```
 
-Use a built-in name or an absolute path to an executable you own. Explorer
+Use a built-in name, a registered `@name` or an absolute path to an executable you own. Explorer
 accepts an absolute `file` path. Reopening the same component from the same
 source in the same tab replaces its process. The API returns at launch.
 The CLI also waits for `component.get` to report the new PID and `ready: true`.
@@ -156,6 +161,31 @@ component open with its current scope. Closing the last connected source
 also closes a `pane`-scoped component. A `workspace` component stays open.
 
 A component can also send to one terminal or app. Its `destination` holds the pane ID and the visible app ID, if any. This live link is separate from `source_panes` and is not restored from snapshots.
+
+### Source queries
+
+| Query `op` | Fields | Result |
+| --- | --- | --- |
+| `read-file`, `read-dir` | Relative `path` | Base64 `bytes` and `truncated` |
+| `git-status` | None | Same format, Git porcelain v1 with NUL separators |
+| `stream-file` | Relative `path` | File stream |
+| `git-diff` | None | Unstaged patch stream |
+| `exec` | `program` and `args` array | [Approved command](component-sdk.md#run-an-approved-command) output |
+
+Files, listings and Git status are capped at 512 KiB. Up to three reads run per
+host. Additional requests queue for up to eight seconds. Matching file, listing
+and status reads share the same work within a session.
+
+Streams carry up to 8 MiB of stdout or file data and 1 MiB of stderr.
+Check `stdout_truncated` and `stderr_truncated` before using the result.
+The SDK's `read_file_stream` returns `true` for a truncated file.
+The host limits commands to two at a time and 60 seconds each.
+
+Directory records start with `d`, `f` or `?`, followed by the name and a NUL byte.
+Ignore incomplete trailing records. For streams, the JSON result `{"stream":true}`
+switches the socket to binary frames. Each starts with a little-endian u32 length
+followed by that many bytes of [source reply](wire-protocol.md#session-stream) data, including the tag.
+Close the socket to cancel.
 
 ### Component ports
 
@@ -182,9 +212,10 @@ uses `bytes` with base64-encoded PTY chunks. Read-only JSON outputs include
 
 `component.watch` returns `id`, `port` and `latest` (a message or `null`).
 Each `component.message` notification has `source`, `port`, `sequence` and `data`
-in `params`. Sequences are per output. A slow component may miss samples or
-signals. Check `dropped` in the emit receipt. It counts rejected pane deliveries,
-while `delivered` counts queued deliveries, independent of external watchers.
+in `params`. Sequences are per output. Gaps indicate missed stream samples.
+Ratspace retries queued state and signals in order while connected. Check
+`dropped` for rejected pane deliveries or a full remote queue. `delivered`
+counts queued pane deliveries, independent of external watchers.
 
 Slow socket readers disconnect. Up to eight watchers and event subscribers
 can share a workspace. Closing or replacing a source ends its subscriptions
@@ -195,6 +226,7 @@ and clears its state. Session recovery restores links, never payloads.
 | Method | Parameters | Result |
 | --- | --- | --- |
 | `clipboard.list` | None | Entries, newest first |
+| `clipboard.copy` | `text`, optional `invitation` | Set `invitation: true` for a pairing code to skip Ratspace history and remote clipboard sharing |
 | `clipboard.select` | `id` | Make the entry the current clipboard |
 | `clipboard.delete` | `id` | Remove the entry from the history |
 
@@ -296,6 +328,7 @@ Run [`ratspace open work --json`](sessions.md) and connect to the returned `sock
 | `session.create` | Optional `name` and `size` | New session, or an error if the name is taken |
 | `session.open` | Optional `name` and `size` | Running session, restored desktop or new session |
 | `session.rename` | Current `name` and unused `new_name` | Rename the connected session and its checkpoint. Returns `{"name":"orbit"}` |
+| `session.upgrade` | Current `name` | Installed local CLI only. Returns `{"upgraded":"work","terminals":2}` from the replacement host. Other API clients must reconnect. |
 | `session.save` | None | Save the layout and return `{"saved":"work"}` |
 | `session.saved` | None | Array of names with checkpoints, including live sessions |
 | `session.forget` | `name` | Remove a stopped session's checkpoint and return `{"forgotten":"work"}` |
@@ -316,23 +349,6 @@ as a string such as `"1280x720"` when creating or restoring a session.
 - **Delete** only after confirmation. Use the socket you inspected and its
   `attached` value. A mismatch cancels deletion. For stopped sessions, use `session.forget`.
 
-## Display protocol
-
-The [component SDK](component-sdk.md) reads newline-delimited JSON input and
-tick requests on stdin. Components that register inputs also receive batches
-of port messages and disconnection notices. It writes binary frames to stdout in order, resetting
-on resize and sending only changed cells, images or settings. Identical frames produce no output.
-
-Version 2 uses a little-endian 32-bit length followed by up to 8 MiB of
-payload. A frame starts with the grid width and height (two `u16` values) and a flags byte.
-Bit 0 resets the cells. Bit 1 replaces the image and bit 2 clears it. Otherwise the previous image stays in place.
-
-When `RATSPACE_COMPONENT_SNAPSHOTS=1`, bit 3 indicates a settings change. A `u16` byte count and up to 16 KiB of UTF-8 JSON follow the flags, before any image. JSON `null` clears the settings. On restore the host sends `{"Restore":{...}}` before the first resize if settings were saved.
-
-A replacement contains the cell rectangle (`x`, `y`, `width`, `height`) and pixel dimensions (all `u16`), then at most 6 MiB of premultiplied RGBA pixels.
-Runs of cells with the same style follow. The grid holds up to 262,144 cells. See the
-[codec](../../crates/ratspace-component/src/protocol.rs) for the wire format.
-
 ## Remote workspaces
 
 These methods operate on the local session. A `target` is a machine and session name, for example `server:work`.
@@ -340,24 +356,17 @@ These methods operate on the local session. A `target` is a machine and session 
 | Method | Parameters | Result |
 | --- | --- | --- |
 | `workspace.browse` | `target` | Session generation, tabs and pane IDs, titles and kinds |
+| `workspace.spawn` | `target`, optional `tab` or `pane` and `generation` | Start a remote shell and focus it here. Returns local `id`, `remote_pane` and `target`. |
 | `workspace.import` | `target`, optional `tab` or `pane` and `generation` | Session name and imported tab and pane counts |
-| `workspace.imports` | None | Targets, transport, connection state, clipboard, forwards, followed tabs and remote-to-local pane IDs |
-| `workspace.reconnect` | `target` | Immediate retry for an offline import |
+| `workspace.imports` | None | Targets, transport, connection state, `latency_ms` when available, clipboard, forwards, followed tabs and remote-to-local pane IDs |
+| `workspace.send` | Imported pane `id`, absolute local `path`, optional `paste` | Saved remote `path` |
+| `workspace.receive` | Imported pane `id`, relative remote `path` | Saved local `path` |
+| `workspace.reconnect` | `target` | Retry the original session in the background |
+| `workspace.retry` | Optional `target` if only one import is offline | Wait for reconnection. Returns `target` and `replaced` (the host restarted). |
 | `workspace.disconnect` | `target` | Removed target |
 | `workspace.clipboard` | `enabled`, optional `target` | Update sharing on this host or one import |
 | `workspace.forward` | `target`, `port`, `local`, `stop` | Start or stop a loopback listener |
 
-Use the string IDs from `workspace.browse` and pass its `generation` to reject a selection if the remote session restarts. A tab number also works. Omit both selectors to follow the whole workspace.
+Use the string IDs from `workspace.browse` and pass its `generation` to reject a selection if the remote session restarts. A tab number also works. With no selector, `workspace.import` follows the whole workspace and `workspace.spawn` opens a shell in the active tab. When spawning from a pinned pane, pass its tab ID as `parent_tab` to select the tab.
 
-### Session stream
-
-See [Session architecture](session-architecture.md) for how the host schedules updates and how viewers reconnect.
-
-Send `session.stream` on the private socket to upgrade directly to binary frames. Use `ratspace-client` for the handshake, subscriptions and grid updates. This protocol is experimental.
-
-1. The host writes `RSPC`, a little-endian 16-bit version (1) and 32-bit capability flags. The client replies with the shared capabilities. Both ends require cell updates.
-2. Each packet starts with a kind (1 byte), pane ID (8 bytes), wire length and decoded length (4 bytes each). Integers are little-endian. Different lengths indicate an LZ4 block. Channel zero carries session control.
-3. Read the workspace description, then subscribe to visible pane IDs and set an image size limit. Apply each binary grid update before acknowledging its pane. The host keeps one update in flight per pane and coalesces changes while waiting.
-4. After reconnecting, check the session generation before reusing pane IDs. Discard old grids and subscribe again. Never replay pending input.
-
-The local graphical viewer keeps its separate shared-memory and DMA-BUF path.
+For a live desktop viewer, see the [session stream](wire-protocol.md#session-stream).

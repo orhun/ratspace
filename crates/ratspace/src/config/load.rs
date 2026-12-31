@@ -5,7 +5,7 @@ use toml::{Table, Value};
 
 use super::Config;
 
-const DEFAULT_CONFIG: &str = include_str!("../../config/ratspace.toml");
+pub(super) const DEFAULT_CONFIG: &str = include_str!("../../config/ratspace.toml");
 pub(super) const CONFIG_FILE: &str = "ratspace/ratspace.toml";
 
 impl Config {
@@ -14,7 +14,7 @@ impl Config {
         Self::load_from(Self::search_dirs())
     }
 
-    pub(super) fn search_dirs() -> impl Iterator<Item = PathBuf> {
+    pub(crate) fn search_dirs() -> impl Iterator<Item = PathBuf> {
         let system = env::var_os("XDG_CONFIG_DIRS")
             .filter(|dirs| !dirs.is_empty())
             .unwrap_or_else(|| "/etc/xdg".into());
@@ -26,6 +26,14 @@ impl Config {
 
     #[optimize(size)]
     fn load_from(dirs: impl IntoIterator<Item = PathBuf>) -> Result<Self> {
+        Self::from_source(Self::read_source(dirs)?)
+    }
+
+    /// Keep the exact user overrides checked by the replacement host, even
+    /// if the config is edited between validation and exec.
+    pub(crate) fn read_source(
+        dirs: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<Option<(PathBuf, String)>> {
         for dir in dirs.into_iter().filter(|dir| dir.is_absolute()) {
             let path = dir.join(CONFIG_FILE);
             let contents = match fs::read_to_string(&path) {
@@ -35,40 +43,93 @@ impl Config {
                     return Err(error).with_context(|| format!("read {}", path.display()));
                 }
             };
-            let mut settings: Table =
-                toml::from_str(DEFAULT_CONFIG).context("parse built-in config")?;
-            let overrides =
-                toml::from_str(&contents).with_context(|| format!("parse {}", path.display()))?;
-            apply_overrides(&mut settings, overrides);
-            let mut config: Self = settings
-                .try_into()
-                .with_context(|| format!("parse {}", path.display()))?;
-            config
-                .validate()
-                .with_context(|| format!("invalid config {}", path.display()))?;
-            if let Some(image) = &mut config.theme.background_image {
-                *image = if let Ok(rest) = image.strip_prefix("~") {
-                    dirs::home_dir()
-                        .context("resolve wallpaper home directory")?
-                        .join(rest)
-                } else {
-                    path.parent()
-                        .context("resolve config directory")?
-                        .join(&*image)
-                };
-            }
-            return Ok(config);
+            return Ok(Some((path, contents)));
         }
-        Self::builtin()
+        Ok(None)
+    }
+
+    pub(crate) fn from_source(source: Option<(PathBuf, String)>) -> Result<Self> {
+        let Some((path, contents)) = source else {
+            return Self::builtin();
+        };
+        let mut settings: Table =
+            toml::from_str(DEFAULT_CONFIG).context("parse built-in config")?;
+        let mut overrides: Table =
+            toml::from_str(&contents).with_context(|| format!("parse {}", path.display()))?;
+        let position_set = overrides
+            .get("bar")
+            .and_then(|b| b.get("position"))
+            .is_some();
+        // Keep inline overrides separate until Spacebar has loaded its own config.
+        let inline = match overrides.remove("spacebar") {
+            Some(Value::Table(table)) => table,
+            Some(_) => anyhow::bail!("expected a [spacebar] section in {}", path.display()),
+            None => Table::new(),
+        };
+        apply_overrides(&mut settings, overrides);
+        let mut config: Self = settings
+            .try_into()
+            .with_context(|| format!("parse {}", path.display()))?;
+        config.resolve_bar(position_set, inline)?;
+        config
+            .validate()
+            .with_context(|| format!("invalid config {}", path.display()))?;
+        for image in [
+            config.theme.background_image.as_mut(),
+            config.theme.space.background_image.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *image = if let Ok(rest) = image.strip_prefix("~") {
+                dirs::home_dir()
+                    .context("resolve wallpaper home directory")?
+                    .join(rest)
+            } else {
+                path.parent()
+                    .context("resolve config directory")?
+                    .join(&*image)
+            };
+        }
+        Ok(config)
     }
 
     pub(crate) fn builtin() -> Result<Self> {
-        toml::from_str(DEFAULT_CONFIG).context("parse built-in config")
+        let mut config: Self = toml::from_str(DEFAULT_CONFIG).context("parse built-in config")?;
+        config.resolve_bar(false, Table::new())?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn resolve_bar(&mut self, position_set: bool, inline: Table) -> Result<()> {
+        if self.bar.visibility != super::BarVisibility::Hidden
+            && self.bar.command == ["spacebar"]
+            && self.bar.layer()
+        {
+            let mut panel =
+                spacebar::Settings::load_with_defaults(std::mem::take(&mut self.spacebar), inline)?;
+            panel.theme.twinkle &= self.compositor.animations.enabled;
+            panel.theme.animate_previews &= self.compositor.animations.enabled;
+            panel.theme.animate_notices &= self.compositor.animations.enabled;
+            panel.theme.particles &= self.compositor.animations.enabled;
+            if position_set {
+                panel.position = self.bar.position;
+            } else {
+                self.bar.position = panel.position;
+            }
+            self.bar.panel = Some(panel);
+        }
+        Ok(())
     }
 
     #[optimize(size)]
     fn validate(&self) -> Result<()> {
         self.notifications.validate()?;
+        self.voice.validate()?;
+        self.components.validate()?;
+        for (i, command) in self.autostart.commands.iter().enumerate() {
+            super::validate_command(command).with_context(|| format!("autostart.commands[{i}]"))?;
+        }
         for (name, value) in [
             ("layout", &self.keyboard.layout),
             ("options", &self.keyboard.options),
@@ -119,6 +180,10 @@ impl Config {
             (0.1..=10.0).contains(&self.pointer.touchpad_scroll_speed),
             "pointer.touchpad_scroll_speed must be between 0.1 and 10.0"
         );
+        anyhow::ensure!(
+            self.pointer.hover_focus_delay_ms <= 5000,
+            "pointer.hover_focus_delay_ms must be between 0 and 5000"
+        );
         if let Some(size) = self.pointer.cursor_size {
             anyhow::ensure!(
                 (8..=256).contains(&size),
@@ -154,6 +219,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_effects_can_be_toggled_individually_or_together() {
+        for (setting, expected) in [
+            ("enabled", (false, false, false)),
+            ("startup", (false, true, true)),
+            ("orbiting_borders", (true, false, true)),
+            ("activity_traces", (true, true, false)),
+        ] {
+            let config = Config::from_source(Some((
+                CONFIG_FILE.into(),
+                format!("compositor.animations.{setting} = false"),
+            )))
+            .unwrap();
+            let a = config.compositor.animations;
+            assert_eq!((a.startup, a.orbiting_borders, a.activity_traces), expected);
+        }
+    }
+
+    #[test]
+    fn bundled_spacebar_matches_the_standalone_defaults() {
+        let config: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
+        let panel = spacebar::Settings::from_path(None, config.spacebar).unwrap();
+        assert_eq!(panel, spacebar::Settings::default());
+    }
+
+    #[test]
+    fn spacebar_sparkles_respect_both_animation_switches() {
+        for (global, particles) in [(true, true), (true, false), (false, true)] {
+            let text = format!(
+                "compositor.animations.enabled = {global}\nspacebar.theme.particles = {particles}\nspacebar.theme.twinkle = true"
+            );
+            let config = Config::from_source(Some((CONFIG_FILE.into(), text))).unwrap();
+            let theme = config.bar.panel.unwrap().theme;
+            assert_eq!(theme.particles, global && particles);
+            assert_eq!(theme.twinkle, global);
+        }
+    }
+
+    #[test]
     fn first_config_overrides_only_the_settings_it_contains() {
         let root = tempfile::tempdir().unwrap();
         let user = root.path().join("user");
@@ -170,6 +273,7 @@ mod tests {
             r#"
                 [compositor.animations]
                 pane_ms = 115
+                transfer_style = "dot"
                 [bindings.multiplexer]
                 leader = "alt"
                 [bindings.space]
@@ -181,6 +285,12 @@ mod tests {
         assert_eq!(config.font.size, defaults.font.size);
         let animations = config.compositor.animations;
         assert!(animations.enabled);
+        assert_eq!(
+            defaults.compositor.animations.transfer_style,
+            crate::config::TransferStyle::Rat
+        );
+        assert_eq!(animations.transfer_style, crate::config::TransferStyle::Dot);
+        assert_eq!(animations.transfer, defaults.compositor.animations.transfer);
         assert_eq!(animations.pane.as_millis(), 115);
         assert_eq!(animations.tab, defaults.compositor.animations.tab);
         assert_eq!(config.bindings.multiplexer.leader, "alt");
@@ -242,6 +352,37 @@ mod tests {
     }
 
     #[test]
+    fn hover_focus_delay_accepts_zero_to_five_seconds() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(CONFIG_FILE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let load = || Config::load_from([root.path().to_owned()]);
+        let defaults = load().unwrap();
+        assert!(!defaults.pointer.hover_focus);
+        assert_eq!(defaults.pointer.hover_focus_delay_ms, 0);
+        for ms in [0, 5000] {
+            fs::write(
+                &path,
+                format!("[pointer]\nhover_focus = true\nhover_focus_delay_ms = {ms}"),
+            )
+            .unwrap();
+            let config = load().unwrap();
+            assert!(config.pointer.hover_focus);
+            assert_eq!(config.pointer.hover_focus_delay_ms, ms);
+        }
+        fs::write(
+            &path,
+            "[pointer]\nhover_focus = true\nhover_focus_delay_ms = 5001",
+        )
+        .unwrap();
+        let error = load().unwrap_err();
+        assert!(
+            format!("{error:#}").contains("pointer.hover_focus_delay_ms"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
     fn keyboard_options_default_empty_and_parse_from_toml() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(CONFIG_FILE);
@@ -253,6 +394,26 @@ mod tests {
     }
 
     #[test]
+    fn mouse_acceleration_profile_defaults_to_adaptive_and_rejects_unknown_names() {
+        use crate::config::AccelerationProfile;
+
+        let root = tempfile::tempdir().unwrap();
+        let load = || Config::load_from([root.path().to_owned()]);
+        let profile = || load().unwrap().pointer.mouse_acceleration_profile;
+        assert_eq!(profile(), AccelerationProfile::Adaptive);
+
+        fs::create_dir_all(root.path().join("ratspace")).unwrap();
+        let write = |value: &str| {
+            let text = format!("[pointer]\nmouse_acceleration_profile = \"{value}\"");
+            fs::write(root.path().join(CONFIG_FILE), text).unwrap();
+        };
+        write("flat");
+        assert_eq!(profile(), AccelerationProfile::Flat);
+        write("fast");
+        assert!(load().is_err());
+    }
+
+    #[test]
     fn invalid_config_reports_its_path_instead_of_falling_back() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(CONFIG_FILE);
@@ -260,6 +421,7 @@ mod tests {
         for contents in [
             "[font",
             "font.size = false",
+            r#"compositor.animations.transfer_style = "unknown""#,
             r#"keyboard.layout = "fr\u0000""#,
             r#"keyboard.options = "caps:escape\u0000""#,
         ] {

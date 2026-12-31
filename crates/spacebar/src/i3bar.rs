@@ -9,12 +9,12 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use smithay::reexports::calloop::channel::{self, Channel};
+use smithay_client_toolkit::reexports::calloop::channel::{self, Channel};
 
 const MAX_FRAME: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-pub(super) struct Block {
+pub struct Block {
     pub full_text: String,
     #[serde(default)]
     pub short_text: Option<String>,
@@ -43,14 +43,14 @@ struct Header {
     click_events: bool,
 }
 
-pub(super) enum Event {
+pub enum Event {
     Header(bool),
     Blocks(Vec<Block>),
     End(String),
 }
 
 /// Owns the provider so it cannot outlive the compositor.
-pub(super) struct Provider {
+pub struct Provider {
     child: Child,
     clicks: SyncSender<Vec<u8>>,
     clicks_enabled: bool,
@@ -226,7 +226,7 @@ fn read_stream(stdout: impl Read, sender: &channel::SyncSender<Event>) -> Result
 #[cfg(test)]
 mod tests {
     use super::{Event, MAX_FRAME, json_frame, read_stream};
-    use smithay::reexports::calloop::channel;
+    use smithay_client_toolkit::reexports::calloop::channel;
 
     #[test]
     fn reads_multiple_status_frames_with_escaped_text() {

@@ -95,6 +95,12 @@ impl State {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id);
+        if self.remote_space_terminal(nearest, x, y) {
+            for item in &mut self.space.items {
+                item.moved = true;
+            }
+            return Ok(());
+        }
         let pane = Pane::new(
             WIDTH,
             HEIGHT,
@@ -115,12 +121,26 @@ impl State {
         let id = mux
             .split_active(pane, SplitAxis::LeftRight)
             .context("split terminal")?;
-        let target = Target::Terminal(id);
         for item in &mut self.space.items {
             item.moved = true;
         }
         self.sync_space_layout();
+        self.place_space_terminal(id, x, y, !empty)
+    }
+
+    pub(in crate::compositor::state) fn place_space_terminal(
+        &mut self,
+        id: PaneId,
+        x: f64,
+        y: f64,
+        reorder: bool,
+    ) -> Result<()> {
+        let target = Target::Terminal(id);
         let (side, _, _, _) = self.pane_style.space_content(WIDTH, HEIGHT);
+        let (w, h) = (WIDTH + side * 2, HEIGHT + 1 + side);
+        let (x, y) = self
+            .space
+            .vacant_slot(id, (x, y), (f64::from(w), f64::from(h)), None);
         if let Some(item) = self
             .space
             .items
@@ -129,11 +149,12 @@ impl State {
         {
             item.x = x;
             item.y = y;
-            item.width = WIDTH + side * 2;
-            item.height = HEIGHT + 1 + side;
+            item.width = w;
+            item.height = h;
             item.moved = true;
         }
-        if !empty {
+        self.reveal_placement(x, y, w, h);
+        if reorder {
             self.reorder_space_pane(&target);
         }
         self.space.selected = Some(target.clone());
@@ -150,9 +171,8 @@ impl State {
         let group = mux.tab_for_pane(pane);
         if focused {
             self.space.drag = None;
-            self.space.handle = None;
-            self.space.wire = None;
-            self.space.before_fullscreen = None;
+            self.cancel_link();
+            self.space.temporary_view = None;
         }
         let target = Target::Terminal(pane);
         self.space.items.retain(|item| item.target != target);
@@ -211,6 +231,22 @@ impl State {
     /// space next to its source, even when the source has been moved by hand.
     fn place_split(&mut self, parent: PaneId, id: PaneId) {
         let (cols, rows) = self.terminal_size();
+        if let Some((width, height)) = self.multiplexer.as_ref().and_then(|mux| mux.popup_size(id))
+        {
+            if let Some(item) = self
+                .space
+                .items
+                .iter_mut()
+                .find(|p| p.target == Target::Terminal(id))
+            {
+                item.width = width.min(cols);
+                item.height = height.min(rows);
+                item.x = self.space.x.round() + f64::from((cols - item.width) / 2);
+                item.y = self.space.y.round() + f64::from((rows - item.height) / 2);
+                item.moved = true;
+            }
+            return;
+        }
         let width = WIDTH.min(cols.saturating_sub(4)).max(1);
         let height = HEIGHT.min(rows.saturating_sub(2)).max(1);
         let (w, h) = (f64::from(width), f64::from(height));
@@ -218,49 +254,24 @@ impl State {
         let right = left + f64::from(cols.saturating_sub(width + 1));
         let bottom = top + f64::from(rows.saturating_sub(height + 1));
         let center = ((left + right) * 0.5, (top + bottom) * 0.5);
-        let mut candidates = vec![];
-        if let Some(p) = self.space.item(&Target::Terminal(parent)) {
-            candidates.extend(
-                [
-                    (p.x + f64::from(p.width) + 5., p.y),
-                    (p.x - w - 5., p.y),
-                    (p.x, p.y + f64::from(p.height) + 2.),
-                    (p.x, p.y - h - 2.),
-                ]
-                .into_iter()
-                .filter(|(x, y)| *x >= left && *x <= right && *y >= top && *y <= bottom),
-            );
-        }
-        candidates.extend([
-            center,
-            (right, top),
-            (left, top),
-            (right, bottom),
-            (left, bottom),
-        ]);
-        let overlap = |(x, y): &(f64, f64)| {
-            self.space
-                .items
-                .iter()
-                .filter(|p| matches!(p.target,Target::Terminal(other) if other!=id))
-                .map(|p| {
-                    ((x + w).min(p.x + f64::from(p.width)) - x.max(p.x)).max(0.)
-                        * ((y + h).min(p.y + f64::from(p.height)) - y.max(p.y)).max(0.)
-                })
-                .sum::<f64>()
-        };
-        let (x, y) = candidates
-            .into_iter()
-            .min_by(|a, b| overlap(a).total_cmp(&overlap(b)))
-            .unwrap_or(center);
+        let parent = self.space.item(&Target::Terminal(parent)).filter(|item| {
+            item.target != Target::Terminal(id)
+                && item.x < left + f64::from(cols)
+                && item.y < top + f64::from(rows)
+                && item.x + f64::from(item.width) > left
+                && item.y + f64::from(item.height) > top
+        });
+        let anchor = parent.map_or(center, |p| (p.x + f64::from(p.width) + 6., p.y));
+        let (x, y) = self.space.vacant_slot(id, anchor, (w, h), parent);
         if let Some(item) = self
             .space
             .items
             .iter_mut()
             .find(|p| p.target == Target::Terminal(id))
         {
-            (item.x, item.y, item.width, item.height) = (x.round(), y.round(), width, height);
+            (item.x, item.y, item.width, item.height) = (x, y, width, height);
             item.moved = true;
+            self.reveal_placement(x, y, width, height);
         }
     }
 
@@ -310,6 +321,7 @@ impl State {
                 .iter()
                 .flat_map(|(_, panes)| panes)
                 .all(|(id, _)| order.contains_key(&Target::Terminal(*id)));
+        let placing = self.space.pending_split.is_some();
         let mut items = Vec::new();
         for (tab, panes) in tabs {
             let (base, base_y) =
@@ -347,11 +359,11 @@ impl State {
         for item in &mut items {
             if let Target::Terminal(_) = item.target
                 && let Some(&index) = order.get(&item.target)
-                && (self.space.items[index].moved || closing)
+                && (self.space.items[index].moved || closing || placing)
             {
                 let old = &self.space.items[index];
                 (item.x, item.y, item.width, item.height) = (old.x, old.y, old.width, old.height);
-                item.moved = old.moved;
+                item.moved = old.moved || placing;
             }
         }
         for (surface, pane) in &self.window_panes {

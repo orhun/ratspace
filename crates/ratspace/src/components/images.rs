@@ -93,6 +93,15 @@ impl Region {
 
 pub(super) use ratspace_component::protocol::Image;
 
+/// Keep the same whole-cell letterboxing on screen and in a pane screenshot.
+pub(crate) fn fit_image(im: &Image, (w, h): (i32, i32), (cw, ch): (usize, usize)) -> (i32, i32) {
+    let factor = (w as f64 * cw as f64 / f64::from(im.width))
+        .min(h as f64 * ch as f64 / f64::from(im.height));
+    let iw = ((factor * f64::from(im.width) / cw as f64).round() as i32).clamp(1, w);
+    let ih = ((factor * f64::from(im.height) / ch as f64).round() as i32).clamp(1, h);
+    (iw, ih)
+}
+
 /// Keep a single reusable raster for ordinary draws. Crop editing uses a smaller
 /// copy so moving the selection never pushes a full screenshot through the pipe.
 pub(super) fn prepare(image: &DynamicImage, region: Option<Region>) -> Image {

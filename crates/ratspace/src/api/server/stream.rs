@@ -1,6 +1,7 @@
 //! Local host side of an authenticated session bridge. Encoding, compression
 //! and socket waits never run on the Wayland event loop.
 use super::Dispatch;
+use crate::terminal::remote::{HistoryRequest, Link, TerminalUpdate};
 use anyhow::{Context, Result, ensure};
 use ratatui::{buffer::Buffer, layout::Rect};
 use ratspace_component::protocol::{self, Encoder, Image};
@@ -20,12 +21,14 @@ use std::{
 };
 
 pub(crate) enum Sample {
-    Workspace(Workspace),
+    Workspace(std::sync::Arc<Workspace>),
+    Source(Packet),
     Component(wire::model::ComponentReply),
     Clipboard(std::sync::Arc<str>),
     Port(u64, std::sync::Arc<ratspace_component::ports::Message>),
     Notice(crate::notifications::remote::Notice),
-    Cells(u64, Buffer, Option<Image>),
+    Cells(u64, Buffer, Option<Image>, Vec<Link>),
+    History(u64, TerminalUpdate),
     Picture(u64, image::RgbaImage, u16, u16),
 }
 
@@ -40,7 +43,13 @@ pub(crate) enum Message {
     Subscribe(Subscription),
     Ack(u64),
     Action(u64, String),
+    History(u64, HistoryRequest),
     Component(u64, wire::model::ComponentRequest),
+    Source(
+        u64,
+        super::source::Query,
+        mpsc::SyncSender<Result<super::source::Approved>>,
+    ),
     Notice(crate::notifications::remote::Response),
     Input(u64, crossterm::event::Event),
     Watch(u64, Vec<String>),
@@ -52,7 +61,7 @@ pub(crate) enum Message {
 
 type DispatchSender = Sender<Dispatch>;
 
-fn dispatch(tx: &DispatchSender, id: u64, message: Message) -> Result<()> {
+pub(super) fn dispatch(tx: &DispatchSender, id: u64, message: Message) -> Result<()> {
     // One outstanding input per reader bounds the otherwise unbounded calloop queue.
     let (done, wait) = mpsc::sync_channel(1);
     tx.send(Dispatch::Stream(Command {
@@ -69,17 +78,25 @@ pub(super) fn serve(mut socket: UnixStream, tx: DispatchSender) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-    wire::hello(&mut socket, wire::CAPABILITIES)?;
-    let caps = wire::negotiate(&mut socket, wire::CAPABILITIES)?;
+    let supported = wire::CAPABILITIES | wire::FILE_STREAM;
+    wire::hello(&mut socket, supported)?;
+    let caps = wire::negotiate(&mut socket, supported)?;
+    if caps & wire::FILE_STREAM != 0 {
+        ensure!(
+            caps & wire::INPUT != 0,
+            "file transfer requires input permission"
+        );
+        return super::files::serve(socket, &tx);
+    }
     socket.set_read_timeout(None)?;
     let (samples, rx) = mpsc::sync_channel(64);
     let reader = socket.try_clone()?;
     let events = tx.clone();
-    dispatch(&tx, id, Message::Open(samples, caps))?;
+    dispatch(&tx, id, Message::Open(samples.clone(), caps))?;
     let worker = thread::Builder::new()
         .name("session-reader".into())
         .spawn(move || {
-            let _ = read(reader, &events, id);
+            let _ = read(reader, &events, id, samples, caps);
             let _ = events.send(Dispatch::Stream(Command {
                 id,
                 message: Message::End,
@@ -92,11 +109,32 @@ pub(super) fn serve(mut socket: UnixStream, tx: DispatchSender) -> Result<()> {
     result
 }
 
-fn read(mut socket: UnixStream, tx: &DispatchSender, id: u64) -> Result<()> {
+fn read(
+    mut socket: UnixStream,
+    tx: &DispatchSender,
+    id: u64,
+    samples: mpsc::SyncSender<Sample>,
+    caps: u32,
+) -> Result<()> {
+    let mut flows = super::source::Flows::default();
     loop {
         let packet = Packet::read(&mut socket)?;
         let p = packet.pane;
         let msg = match packet.kind {
+            Kind::Ping if caps & wire::LATENCY != 0 => {
+                samples
+                    .send(Sample::Source(packet))
+                    .map_err(|_| anyhow::anyhow!("session ended"))?;
+                continue;
+            }
+            Kind::Source if caps & wire::SOURCE_READS != 0 => {
+                super::source::serve(id, packet, tx, &samples, &mut flows)?;
+                continue;
+            }
+            Kind::SourceCredit if caps & wire::SOURCE_STREAMS != 0 => {
+                flows.credit(packet);
+                continue;
+            }
             Kind::Input => Message::Input(p, serde_json::from_slice(&packet.bytes)?),
             Kind::Subscribe => {
                 let s: Subscription = serde_json::from_slice(&packet.bytes)?;
@@ -107,6 +145,9 @@ fn read(mut socket: UnixStream, tx: &DispatchSender, id: u64) -> Result<()> {
                 Message::Notice(serde_json::from_slice(&packet.bytes)?)
             }
             Kind::Component => Message::Component(p, serde_json::from_slice(&packet.bytes)?),
+            Kind::Terminal if packet.bytes.len() <= 128 => {
+                Message::History(p, serde_json::from_slice(&packet.bytes)?)
+            }
             Kind::Action => Message::Action(p, serde_json::from_slice(&packet.bytes)?),
             Kind::Ack => Message::Ack(p),
             Kind::Port if packet.bytes.len() <= 16384 => {
@@ -160,8 +201,13 @@ fn write(
 ) -> Result<()> {
     let mut out = BufWriter::new(socket);
     let mut grids: FxHashMap<u64, Encoder> = FxHashMap::default();
+    let mut links = FxHashMap::default();
     for sample in rx {
-        let (pane, mut grid, image) = match sample {
+        let (pane, mut grid, image, targets) = match sample {
+            Sample::Source(packet) => {
+                packet.write(&mut out)?;
+                continue;
+            }
             Sample::Port(n, data) => {
                 Packet::new(Kind::Port, n, serde_json::to_vec(&data)?).write(&mut out)?;
                 continue;
@@ -179,14 +225,22 @@ fn write(
                 continue;
             }
             Sample::Workspace(meta) => {
-                grids.retain(|p, _| meta.panes.iter().any(|e| e.id == *p));
-                Packet::new(Kind::Workspace, 0, serde_json::to_vec(&meta)?).write(&mut out)?;
+                // Host metadata follows the multiplexer's BTreeMap order.
+                let find = |id: &u64| meta.panes.binary_search_by_key(id, |p| p.id);
+                links.retain(|p, _| find(p).is_ok_and(|i| !meta.panes[i].graphical));
+                grids.retain(|p, _| find(p).is_ok());
+                Packet::new(Kind::Workspace, 0, serde_json::to_vec(meta.as_ref())?)
+                    .write(&mut out)?;
                 continue;
             }
-            Sample::Cells(p, g, i) => (p, g, i),
+            Sample::History(n, data) => {
+                Packet::new(Kind::Terminal, n, serde_json::to_vec(&data)?).write(&mut out)?;
+                continue;
+            }
+            Sample::Cells(p, g, i, targets) => (p, g, i, targets),
             Sample::Picture(p, img, w, h) => {
                 let (g, i) = picture(img, w, h);
-                (p, g, Some(i))
+                (p, g, Some(i), Vec::new())
             }
         };
         if let Some(i) = image {
@@ -198,6 +252,21 @@ fn write(
             .or_default()
             .send(&mut bytes, &mut grid)
             .context("encode pane cells")?;
+        // Change targets atomically with the next delta. OSC 8 destinations
+        // can also change without changing any visible cells.
+        if links
+            .get(&pane)
+            .map_or(!targets.is_empty(), |old| old != &targets)
+        {
+            let update = TerminalUpdate::Links {
+                targets,
+                with_grid: !bytes.is_empty(),
+            };
+            Packet::new(Kind::Terminal, pane, serde_json::to_vec(&update)?).write(&mut out)?;
+            if let TerminalUpdate::Links { targets, .. } = update {
+                links.insert(pane, targets);
+            }
+        }
         if bytes.is_empty() {
             dispatch(tx, id, Message::Ack(pane))?
         } else {

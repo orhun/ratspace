@@ -1,4 +1,5 @@
 //! Track deliveries per directed link, without retaining component payloads.
+use super::state::space::links::Endpoint;
 use crate::multiplexer::PaneId;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHasher};
 use serde_json::Value;
@@ -17,7 +18,7 @@ struct Link {
 #[derive(Default)]
 pub(super) struct Transfers {
     duration: Duration,
-    links: FxHashMap<(PaneId, PaneId), Link>,
+    links: FxHashMap<(Endpoint, PaneId), Link>,
     next_frame: Option<Instant>,
 }
 
@@ -29,10 +30,10 @@ impl Transfers {
         }
     }
 
-    pub(super) fn delivery(&mut self, source: PaneId, target: PaneId) {
+    pub(super) fn delivery(&mut self, source: impl Into<Endpoint>, target: PaneId) {
         if !self.duration.is_zero() {
             self.links
-                .entry((source, target))
+                .entry((source.into(), target))
                 .or_default()
                 .start(&mut self.next_frame, self.duration);
         }
@@ -42,7 +43,7 @@ impl Transfers {
         if self.duration.is_zero() {
             return;
         }
-        let link = self.links.entry((source, target)).or_default();
+        let link = self.links.entry((source.into(), target)).or_default();
         let fingerprint = FxBuildHasher.hash_one(input);
         if link.inputs.replace(fingerprint) != Some(fingerprint) {
             link.start(&mut self.next_frame, self.duration);
@@ -77,7 +78,7 @@ impl Transfers {
                 }
             }
             let fingerprint = hash.finish();
-            let link = self.links.entry((source, target)).or_default();
+            let link = self.links.entry((source.into(), target)).or_default();
             if link.snapshot.replace(fingerprint) != Some(fingerprint) {
                 link.start(&mut self.next_frame, self.duration);
             }
@@ -89,15 +90,15 @@ impl Transfers {
     }
 
     /// Only a rendered connector requests another frame. Wake when its marker
-    /// advances one cell, capped at 50 fps, then once more to clear the arrow.
+    /// moves, capped at 50 fps, then once more to clear the arrow.
     pub(super) fn step(
         &mut self,
-        source: PaneId,
+        source: impl Into<Endpoint>,
         target: PaneId,
         now: Instant,
         length: i64,
     ) -> Option<i64> {
-        let start = self.links.get(&(source, target))?.started?;
+        let start = self.links.get(&(source.into(), target))?.started?;
         let elapsed = now.duration_since(start);
         if elapsed >= self.duration {
             return None;
@@ -116,19 +117,26 @@ impl Transfers {
         Some(step)
     }
 
-    pub(super) fn disconnect(&mut self, source: PaneId, target: PaneId) {
-        self.links.remove(&(source, target));
+    pub(super) fn disconnect(&mut self, source: impl Into<Endpoint>, target: PaneId) {
+        self.links.remove(&(source.into(), target));
+    }
+
+    pub(super) fn retain_widgets(&mut self, keep: impl Fn(u64) -> bool) {
+        self.links.retain(|&(source, _), _| match source {
+            Endpoint::Widget(id) => keep(id),
+            Endpoint::Pane(_) => true,
+        });
     }
 
     pub(super) fn forget(&mut self, id: PaneId) {
         self.links
-            .retain(|&(source, target), _| source != id && target != id);
+            .retain(|&(source, target), _| source != Endpoint::Pane(id) && target != id);
     }
 }
 
 impl Link {
     fn start(&mut self, next_frame: &mut Option<Instant>, duration: Duration) {
-        // Coalesce bursts without restarting the dot halfway along the link.
+        // Coalesce bursts without restarting the animation halfway along the link.
         let now = Instant::now();
         if self
             .started
@@ -193,8 +201,8 @@ mod tests {
         snapshot["panes"][0]["focused"] = json!(true);
         snapshot["panes"][1]["statuses"] = json!([{"state":"done"}]);
         transfers.snapshot(&[a, b], target, &snapshot);
-        assert!(transfers.links[&(a, target)].started.is_some());
-        assert!(transfers.links[&(b, target)].started.is_none());
+        assert!(transfers.links[&(a.into(), target)].started.is_some());
+        assert!(transfers.links[&(b.into(), target)].started.is_none());
         transfers.forget(target);
         assert!(transfers.links.is_empty());
     }

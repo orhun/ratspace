@@ -16,6 +16,9 @@ impl State {
     ) -> Option<(u16, u16)> {
         let item = self.space.item(target)?;
         let (x, y, width, height) = self.space.geometry(item);
+        if height == 1 {
+            return None;
+        }
         let (cell_width, cell_height) = self.space_cell_size().unwrap_or((1.0, 1.0));
         let hit_width = (12.0 / cell_width).max(1.0).min(f64::from(width) / 4.0);
         let hit_height = (12.0 / cell_height).max(1.0).min(f64::from(height) / 4.0);
@@ -30,7 +33,12 @@ impl State {
     ) -> Option<InputEvent<I>> {
         let camera_locked = matches!(
             self.space.drag,
-            Some(super::space::Drag::Resize { .. } | super::space::Drag::Snapshot { .. })
+            Some(
+                super::space::Drag::Resize { .. }
+                    | super::space::Drag::Snapshot { .. }
+                    | super::space::Drag::Marquee { .. }
+                    | super::space::Drag::Item { .. }
+            )
         );
         match event {
             InputEvent::PointerMotionAbsolute { event } => {
@@ -83,10 +91,13 @@ impl State {
                 }
                 if event.state() == ButtonState::Released {
                     let ends_drag = match &self.space.drag {
-                        Some(super::space::Drag::Pan { button }) => *button == event.button_code(),
+                        Some(
+                            super::space::Drag::Pan { button }
+                            | super::space::Drag::Resize { button, .. },
+                        ) => *button == event.button_code(),
                         Some(
                             super::space::Drag::Item { .. }
-                            | super::space::Drag::Resize { .. }
+                            | super::space::Drag::Marquee { .. }
                             | super::space::Drag::Snapshot { .. },
                         ) => event.button() == Some(MouseButton::Left),
                         None => false,
@@ -102,10 +113,21 @@ impl State {
                                     self.schedule_save();
                                 }
                             }
+                            Some(super::space::Drag::Marquee { .. }) => self.request_redraw(),
                             Some(super::space::Drag::Item {
                                 target,
-                                changed: true,
-                            }) => self.reorder_space_pane(&target),
+                                alignment,
+                                group,
+                            }) => {
+                                if alignment.offset() != (0., 0.) {
+                                    if group.is_empty() {
+                                        self.reorder_space_pane(&target);
+                                    } else {
+                                        self.schedule_save();
+                                    }
+                                }
+                                self.request_redraw();
+                            }
                             Some(super::space::Drag::Resize {
                                 target, original, ..
                             }) => {
@@ -128,7 +150,7 @@ impl State {
                     }
                     return None;
                 }
-                if self.space.transition.is_some() || camera_locked {
+                if self.space.transition.is_some() || self.space.drag.is_some() {
                     return None;
                 }
                 if event.button() == Some(MouseButton::Middle) {
@@ -138,7 +160,9 @@ impl State {
                     });
                     return None;
                 }
-                if event.button() != Some(MouseButton::Left) {
+                let right_resize =
+                    event.button() == Some(MouseButton::Right) && self.drag_leader_down();
+                if event.button() != Some(MouseButton::Left) && !right_resize {
                     if matches!(self.space.focus, Some(super::space::Target::App(_))) {
                         self.send_pointer_motion(location.into(), time);
                         self.send_pointer_button(event.button_code(), event.state(), time);
@@ -147,43 +171,92 @@ impl State {
                     return None;
                 }
                 let world = self.space_point(location);
-                self.cancel_space_camera();
                 let target = self.space.at(
                     world.0,
                     world.1,
                     &self.window_panes,
                     &self.terminal_visible_panes,
                 );
+                if right_resize && target.is_none() {
+                    return None;
+                }
+                self.cancel_space_camera();
+                let last_header = self.space.last_header_click.take();
                 if let Some(target) = target {
-                    self.raise_space_pane(&target);
                     self.space.last_blank_click = None;
                     let is_header = matches!(target, super::space::Target::Terminal(_))
                         && self.space.item(&target).is_some_and(|item| {
                             world.1 < self.space.geometry(item).1.floor() + 1.0
                         });
+                    let pane = match &target {
+                        super::space::Target::Terminal(id) => Some(*id),
+                        super::space::Target::App(surface) => self.window_pane_id(surface),
+                    };
+                    let resize = right_resize || self.space_resize_hit(&target, world).is_some();
+                    let moving = is_header || self.drag_leader_down();
+                    if moving || resize {
+                        self.cancel_link();
+                        self.space.pending_zoom = 0.;
+                        self.space.wheel_zoom_remainder = 0.;
+                    }
+                    if moving
+                        && !resize
+                        && self.space.marquee.panes.len() > 1
+                        && pane.is_some_and(|id| self.space.in_marquee(id))
+                    {
+                        let group = self.space.marquee.panes.clone();
+                        let alignment = self.drag_alignment(world, &group);
+                        self.space.drag = Some(super::space::Drag::Item {
+                            target,
+                            alignment,
+                            group,
+                        });
+                        return None;
+                    }
+                    self.raise_space_pane(&target);
                     self.space.selected = Some(target.clone());
                     self.space_focus(Some(target.clone()));
-                    let corner = self.space_resize_hit(&target, world);
                     if let super::space::Target::Terminal(id) = &target {
                         self.space.terminal_entrances.remove(id);
                     }
-                    if let Some((width, height)) = corner.and_then(|_| {
-                        self.space
+                    if is_header
+                        && !resize
+                        && let super::space::Target::Terminal(id) = target
+                    {
+                        if last_header.is_some_and(|(previous, when, point)| {
+                            previous == id
+                                && when.elapsed() < std::time::Duration::from_millis(400)
+                                && (point.0 - location.0).hypot(point.1 - location.1)
+                                    < self.touchscreen.tap_radius()
+                        }) {
+                            if let Err(e) = self.fit_space_selection(id, false) {
+                                self.stop_with_error(e);
+                            }
+                            return None;
+                        }
+                        self.space.last_header_click =
+                            Some((id, std::time::Instant::now(), location));
+                    }
+
+                    if resize
+                        && let Some((width, height)) = self
+                            .space
                             .item(&target)
                             .map(|item| (item.width, item.height))
-                    }) {
+                    {
                         // Keep the camera and cell dimensions fixed under the grab.
-                        self.space.pending_zoom = 0.0;
-                        self.space.wheel_zoom_remainder = 0.0;
+                        self.space.handle = None;
                         self.space.drag = Some(super::space::Drag::Resize {
+                            button: event.button_code(),
                             target,
-                            start: world,
+                            alignment: self.drag_alignment(world, pane.as_slice()),
                             original: (width, height),
                         });
-                    } else if is_header || self.drag_leader_down() {
+                    } else if moving {
                         self.space.drag = Some(super::space::Drag::Item {
                             target,
-                            changed: false,
+                            group: Vec::new(),
+                            alignment: self.drag_alignment(world, pane.as_slice()),
                         });
                     } else {
                         self.send_pointer_motion(location.into(), time);
@@ -191,8 +264,10 @@ impl State {
                         self.space.pointer_to_app.insert(event.button_code());
                     }
                 } else if let Some(panes) = self.space.snapshot_header(world) {
+                    let panes = panes.to_vec();
+                    self.clear_marquee();
                     self.space.drag = Some(super::space::Drag::Snapshot {
-                        panes: panes.to_vec(),
+                        panes,
                         start: world,
                         offset: (0., 0.),
                     });
@@ -201,10 +276,26 @@ impl State {
                 } else {
                     self.space_focus(None);
                     self.space.selected = None;
+                    self.clear_marquee();
+                    if self
+                        .seat
+                        .get_keyboard()
+                        .is_some_and(|k| k.modifier_state().shift)
+                    {
+                        self.cancel_link();
+                        self.space.last_blank_click = None;
+                        self.space.pending_zoom = 0.;
+                        self.space.drag = Some(super::space::Drag::Marquee {
+                            start: location,
+                            end: location,
+                        });
+                        self.queue_terminal_redraw();
+                        return None;
+                    }
                     let double = self.space.last_blank_click.is_some_and(|(when, point)| {
                         when.elapsed() < std::time::Duration::from_millis(400)
-                            && (point.0 - location.0).abs() < 6.0
-                            && (point.1 - location.1).abs() < 6.0
+                            && (point.0 - location.0).abs() < self.touchscreen.tap_radius()
+                            && (point.1 - location.1).abs() < self.touchscreen.tap_radius()
                     });
                     if double {
                         self.space.last_blank_click = None;
@@ -239,12 +330,7 @@ impl State {
                 let scale = event.scale();
                 if scale.is_finite() && scale > 0.0 {
                     let previous = self.space.pinch_scale.replace(scale).unwrap_or(scale);
-                    self.space.pinch_remainder += (scale / previous).ln() * 18.0;
-                    // Reuse font sizes while retaining sub-step gesture movement.
-                    let step = (self.space.pinch_remainder / 0.5).trunc() * 0.5;
-                    self.space.pinch_remainder -= step;
-                    self.space.pending_zoom += step as f32;
-                    self.space.zoom_anchor = self.pointer_location.unwrap_or((0.0, 0.0));
+                    self.pinch_zoom(scale / previous, self.pointer_location.unwrap_or_default());
                 }
                 None
             }
@@ -347,17 +433,44 @@ impl State {
         }
     }
 
+    pub(super) fn pinch_zoom(&mut self, ratio: f64, anchor: (f64, f64)) {
+        if ratio.is_finite() && ratio > 0.0 {
+            self.space.pinch_remainder += ratio.ln() * 18.0;
+            // Reuse font sizes while retaining sub-step gesture movement.
+            let step = (self.space.pinch_remainder / 0.5).trunc() * 0.5;
+            self.space.pinch_remainder -= step;
+            self.space.pending_zoom += step as f32;
+            self.space.zoom_anchor = anchor;
+        }
+    }
+
     fn space_motion(&mut self, location: (f64, f64), time: u32) {
         let old = self.pointer_location.unwrap_or(location);
         self.set_pointer_location(location);
+        self.update_hover_focus();
         if self.space.snapshots.is_some() {
             self.snapshot_motion(location);
             return;
         }
+        let from_panel = self.space.widget_press.is_some();
         if self.space.drag.is_none()
             && self.space.pointer_to_app.is_empty()
             && self.link_motion(location)
         {
+            if from_panel {
+                // Release the panel preview even if the drag started horizontally.
+                let pointer = self.seat.get_pointer().expect("pointer was created");
+                pointer.motion(
+                    self,
+                    None,
+                    &smithay::input::pointer::MotionEvent {
+                        location: location.into(),
+                        serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+                        time,
+                    },
+                );
+                pointer.frame(self);
+            }
             return;
         }
         if let Some(drag) = self.space.drag.take() {
@@ -366,8 +479,15 @@ impl State {
             let delta = (after.0 - before.0, after.1 - before.1);
             if (location.0 - old.0).abs() + (location.1 - old.1).abs() > 1.0 {
                 self.space.last_blank_click = None;
+                self.space.last_header_click = None;
             }
             let changed;
+            let mut guides_changed = false;
+            let bypass = || {
+                self.seat
+                    .get_keyboard()
+                    .is_some_and(|k| k.modifier_state().ctrl)
+            };
             self.space.drag = Some(match drag {
                 super::space::Drag::Snapshot {
                     panes,
@@ -392,33 +512,51 @@ impl State {
                     changed = before != (self.space.x.floor(), self.space.y.floor());
                     super::space::Drag::Pan { button }
                 }
+                super::space::Drag::Marquee { start, .. } => {
+                    self.space.select_rect(self.space_point(start), after);
+                    self.space.drag = Some(super::space::Drag::Marquee {
+                        start,
+                        end: location,
+                    });
+                    self.request_redraw();
+                    return;
+                }
                 super::space::Drag::Item {
                     target,
-                    changed: was_changed,
+                    group,
+                    mut alignment,
                 } => {
-                    changed = self.move_space_item(&target, delta);
+                    let (step, redraw) = alignment.update(after, false, bypass());
+                    guides_changed = redraw;
+                    changed = step != (0., 0.)
+                        && if group.is_empty() {
+                            self.move_space_item(&target, step)
+                        } else {
+                            self.move_space_panes(&group, step)
+                        };
                     super::space::Drag::Item {
                         target,
-                        changed: was_changed || changed,
+                        alignment,
+                        group,
                     }
                 }
                 super::space::Drag::Resize {
+                    button,
                     target,
-                    start,
+                    mut alignment,
                     original,
                 } => {
-                    // Measure from the initial grab so reversing at minimum size
-                    // doesn't detach the bottom-right corner from the pointer.
-                    let width = f64::from(original.0) + (after.0 - start.0);
-                    let height = f64::from(original.1) + (after.1 - start.1);
+                    let ((dx, dy), redraw) = alignment.update(after, true, bypass());
+                    guides_changed = redraw;
                     changed = self.resize_space_item(
                         &target,
-                        width.round().max(8.0) as u16,
-                        height.round().max(4.0) as u16,
+                        (f64::from(original.0) + dx).max(8.0) as u16,
+                        (f64::from(original.1) + dy).max(4.0) as u16,
                     );
                     super::space::Drag::Resize {
+                        button,
                         target,
-                        start,
+                        alignment,
                         original,
                     }
                 }
@@ -433,6 +571,8 @@ impl State {
                 } else if let Err(error) = self.update_space_placements(false) {
                     self.stop_with_error(error.context("move space object"));
                 }
+                self.request_redraw();
+            } else if guides_changed {
                 self.request_redraw();
             }
         } else {

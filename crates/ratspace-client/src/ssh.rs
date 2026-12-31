@@ -50,8 +50,34 @@ impl FromStr for Target {
 
 /// Non-interactive OpenSSH transport. The remote shell joins all trailing arguments.
 pub fn ssh_command(host: &str) -> Result<Command> {
+    command_for(host, false)
+}
+
+/// Pairing exchanges a one-time credential. Require an authenticated host and
+/// disable forwarding even if a more permissive default is in the SSH config.
+pub fn pairing_command(host: &str) -> Result<Command> {
+    let mut command = command_for(host, true)?;
+    command.args([SSH_RATSPACE, "--json", "pair"]);
+    Ok(command)
+}
+
+fn command_for(host: &str, pairing: bool) -> Result<Command> {
     ensure!(valid_host(host), "invalid SSH host");
     let mut command = Command::new("ssh");
+    if pairing {
+        command.args([
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ForwardX11=no",
+            "-S",
+            "none",
+        ]);
+    }
     command.args([
         "-T",
         "-o",
@@ -169,4 +195,14 @@ fn accepts_ssh_aliases_without_allowing_shell_or_option_injection() {
     ] {
         assert!(s.parse::<Target>().is_err(), "{s}")
     }
+}
+
+#[test]
+fn pairing_is_a_fixed_command_on_a_verified_host() {
+    assert!(pairing_command("-oProxyCommand=bad").is_err());
+    let command = pairing_command("dev@lab").unwrap();
+    let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+    assert!(args.contains(&"StrictHostKeyChecking=yes"));
+    assert!(args.contains(&"ForwardAgent=no"));
+    assert!(args.ends_with(&["--", "dev@lab", SSH_RATSPACE, "--json", "pair"]));
 }

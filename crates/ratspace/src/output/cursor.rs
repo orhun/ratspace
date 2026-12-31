@@ -1,4 +1,4 @@
-//! XCursor theme loading for the direct TTY output.
+//! XCursor theme loading for software cursors.
 
 use crate::config::PointerConfig;
 use anyhow::{Context, Result, bail};

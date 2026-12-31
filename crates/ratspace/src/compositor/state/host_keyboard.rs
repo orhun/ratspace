@@ -1,4 +1,5 @@
 //! Synchronize keys and locks across focus changes in a nested window.
+mod selection;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use super::State;
@@ -20,6 +21,14 @@ use wayland_client::{
 
 impl State {
     pub(crate) fn host_focus(&mut self, focused: bool) {
+        self.alerts.focus(focused);
+        if !focused {
+            self.silence_voice();
+            #[cfg(feature = "lock")]
+            self.locker.clear_password();
+        }
+        // Preserve the actual window focus for unlock. Only the session
+        // behind the lock should remain unfocused.
         self.clipboard_focus(focused);
         let keyboard = self.seat.get_keyboard().expect("keyboard was created");
         let time = Clock::<Monotonic>::new().now().as_micros() as u32;
@@ -43,6 +52,9 @@ impl State {
                 }
             }
         } else {
+            self.cancel_touches();
+            self.pending_hover = None;
+            self.compose.reset();
             if self.selecting.take().is_some() {
                 self.space.pointer_to_app.remove(&0x110);
             }
@@ -55,7 +67,9 @@ impl State {
             self.pane_repeat = None;
             self.forwarded_keys.clear();
         }
-        self.forward(crate::session::wire::Request::Focus(focused));
+        self.forward(crate::session::wire::Request::Focus(
+            focused && !self.locked(),
+        ));
         let _ = self.display_handle.flush_clients();
     }
 
@@ -64,6 +78,13 @@ impl State {
         backend: Rc<RefCell<WinitGraphicsBackend<GlesRenderer>>>,
     ) {
         self.host_locks = HostLocks::new(backend);
+        if self
+            .host_locks
+            .as_ref()
+            .is_some_and(|host| host.locks.touch)
+        {
+            self.touch_input(crate::session::wire::Touch::Available, false);
+        }
     }
 
     /// Apply a host lock change before resolving the next key for either client.
@@ -71,7 +92,9 @@ impl State {
         let Some(caps) = self.host_locks.as_mut().and_then(HostLocks::before_press) else {
             return;
         };
-        self.forward(crate::session::wire::Request::CapsLock(caps));
+        if !self.locked() {
+            self.forward(crate::session::wire::Request::CapsLock(caps));
+        }
         self.apply_caps_lock(caps);
     }
 
@@ -182,6 +205,8 @@ impl HostLocks {
 
 #[derive(Default)]
 struct Locks {
+    touch: bool,
+    selection: selection::Selection,
     keyboard: Option<(u32, wl_keyboard::WlKeyboard)>,
     // Keep rapid leave/enter pairs in the same order as winit's focus events.
     enters: VecDeque<Vec<u8>>,
@@ -208,6 +233,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Locks {
             } if interface == "wl_seat" && version >= 3 => {
                 registry.bind::<wl_seat::WlSeat, _, _>(name, 3, qh, name);
             }
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == "wl_data_device_manager" && version >= 2 => {
+                this.selection.manager = Some(registry.bind(name, 2, qh, ()));
+            }
             wl_registry::Event::GlobalRemove { name } => this.remove_keyboard(name),
             _ => {}
         }
@@ -227,9 +259,13 @@ impl Dispatch<wl_seat::WlSeat, u32> for Locks {
             capabilities: WEnum::Value(caps),
         } = event
         {
+            this.touch |= caps.contains(wl_seat::Capability::Touch);
             if !caps.contains(wl_seat::Capability::Keyboard) {
                 this.remove_keyboard(*name);
             } else if this.keyboard.is_none() {
+                if let Some(manager) = &this.selection.manager {
+                    this.selection.device = Some(manager.get_data_device(seat, qh, ()));
+                }
                 this.keyboard = Some((*name, seat.get_keyboard(qh, ())));
             }
         }
@@ -240,6 +276,10 @@ impl Locks {
     fn remove_keyboard(&mut self, name: u32) {
         if let Some((_, keyboard)) = self.keyboard.take_if(|(id, _)| *id == name) {
             keyboard.release();
+            self.selection.clear();
+            if let Some(device) = self.selection.device.take() {
+                device.release();
+            }
             self.enters.clear();
             self.presses.clear();
             self.caps = None;

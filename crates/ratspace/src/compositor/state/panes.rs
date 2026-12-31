@@ -11,10 +11,16 @@ use crate::{
 };
 
 use super::State;
+use crate::compositor::input::PopupSize;
 
 pub(super) enum Split<'a> {
     Shell(Option<&'a CommandSpec>),
-    Component(Launch<'a>),
+    Popup(&'a CommandSpec, PopupSize),
+    Component {
+        launch: Launch<'a>,
+        popup: Option<PopupSize>,
+        widget: Option<&'a str>,
+    },
 }
 
 pub(super) struct PaneHit {
@@ -122,20 +128,32 @@ impl State {
         if self.detached() || self.viewing_session() {
             return Ok(());
         }
+        if self.space.visible {
+            self.position_widgets();
+        }
         if self.hovered_terminal.is_some() {
             self.refresh_link_hover();
         }
         let Some(multiplexer) = &self.multiplexer else {
             return Ok(());
         };
-        let notice = self
-            .space
-            .snapshots
-            .as_ref()
-            .map(|_| "Snapshot")
-            .or_else(|| self.link_hint())
-            .or_else(|| self.notice.map(|(_, label)| label));
-        if self.leader_pressed_at.is_some() || notice.is_some() || self.tab_notice.is_some() {
+        if let Some(renderer) = &mut self.terminal_renderer {
+            renderer.effects.begin(self.animations);
+        }
+        let notice = if self.integrated_panel() {
+            self.link_hint()
+        } else {
+            self.space
+                .snapshots
+                .as_ref()
+                .map(|_| "Snapshot")
+                .or_else(|| self.link_hint())
+                .or_else(|| self.notice.map(|(_, label)| label))
+        };
+        if self.legacy_bar_visible()
+            || notice.is_some()
+            || (!self.bar.layer() && self.tab_notice.is_some())
+        {
             let show_status = self.bar_status_requested()
                 || self.bar_opacities_at(std::time::Instant::now()).1 > 0.0;
             self.terminal_renderer
@@ -166,6 +184,7 @@ impl State {
             }
         }
         if self.space.visible {
+            let sky = self.space_sky();
             let hidden: Vec<_> = self
                 .window_panes
                 .iter()
@@ -182,11 +201,18 @@ impl State {
                 .terminal_renderer
                 .as_mut()
                 .context("terminal renderer not initialized")?
-                .draw_space(&self.space, multiplexer, &hidden);
+                .draw_space(
+                    &self.space,
+                    multiplexer,
+                    &hidden,
+                    self.animations.transfer_style,
+                    sky,
+                );
         }
         if multiplexer.active_tab_empty() {
             let stars = self
-                .wallpaper
+                .wallpapers
+                .multiplexer
                 .image
                 .is_none()
                 .then_some(self.space.star_tick);
@@ -241,11 +267,10 @@ impl State {
         if self.space.visible {
             return self.update_space_placements(true);
         }
-        let (cols, rows) = self.terminal_size();
         let pane_areas = self
             .multiplexer
             .as_ref()
-            .map(|multiplexer| multiplexer.arrange(Rect::new(0, 0, cols, rows)))
+            .map(|multiplexer| multiplexer.arrange(self.work_area()))
             .unwrap_or_default();
         for (pane_id, area) in pane_areas {
             let content_area = self.pane_style.inner_area(area);
@@ -316,13 +341,15 @@ impl State {
         }
         let point = (col, row).into();
         let (id, area) = multiplexer
-            .arrange(Rect::new(0, 0, cols, rows))
+            .arrange(self.work_area())
             .into_iter()
             .rev()
             .find(|(_, area)| area.contains(point))?;
         let inner = self.pane_style.inner_area(area);
         // Dialog buttons can extend into the cells reserved for terminal borders.
-        let part = if inner.contains(point) || multiplexer.pane(id).is_some_and(Pane::is_dialog) {
+        let part = if multiplexer.pane(id).is_some_and(|p| p.collapsed) {
+            PanePart::Header
+        } else if inner.contains(point) || multiplexer.pane(id).is_some_and(Pane::is_dialog) {
             PanePart::Content
         } else if row == area.y && (inner.x..inner.right()).contains(&col) {
             PanePart::Header
@@ -368,7 +395,7 @@ impl State {
         let output_size = self.desktop.output_geometry(output)?.size;
         let (cols, rows) = self.terminal_size();
         let area = multiplexer
-            .arrange(Rect::new(0, 0, cols, rows))
+            .arrange(self.work_area())
             .into_iter()
             .find_map(|(id, area)| (id == pane_id).then_some(area))?;
         let project = |start: u16, length: u16, cells: u16, extent: i32| {
@@ -382,8 +409,28 @@ impl State {
         Some(((x, y), (w, h).into()))
     }
 
-    /// Give Sessions a temporary tab, even when the last shell has exited.
-    /// The picker needs no source pane and is excluded from saved layouts.
+    pub(super) fn open_splash_config(&mut self) -> Result<()> {
+        let area = self.pane_style.inner_area(self.work_area());
+        let exe = std::env::current_exe()?
+            .into_os_string()
+            .into_string()
+            .ok()
+            .context("invalid executable path")?;
+        let spec = CommandSpec {
+            argv: vec![exe, "config".into()],
+            ..CommandSpec::shell(std::env::current_dir()?)
+        };
+        let mux = self.multiplexer.as_ref().context("missing workspace")?;
+        let pane = Pane::spawn(
+            area.width.max(1),
+            area.height.max(1),
+            &self.host,
+            mux.next_pane_id(),
+            Some(&spec),
+        )?;
+        self.open_splash_tool(pane)
+    }
+
     pub(super) fn open_splash_picker(&mut self) -> Result<()> {
         let mux = self.multiplexer.as_mut().context("missing workspace")?;
         let launch = Launch {
@@ -395,7 +442,13 @@ impl State {
         };
         let cwd = launch.directory(std::env::current_dir().ok())?;
         let pane = Pane::component(launch, &cwd, &self.host, mux.next_pane_id(), None)?;
-        self.splash_picker = Some(mux.add_tab(pane));
+        self.open_splash_tool(pane)
+    }
+
+    /// Keep the startup shell intact and return to the menu when the tool exits.
+    fn open_splash_tool(&mut self, pane: Pane) -> Result<()> {
+        let mux = self.multiplexer.as_mut().context("missing workspace")?;
+        self.splash_tool = Some(mux.add_tab(pane));
         self.dismiss_splash();
         self.set_app_focus(None);
         self.resize_terminal()?;
@@ -404,7 +457,7 @@ impl State {
     }
 
     /// Toggle a component in the current tab, keeping its source pane alive.
-    pub(super) fn toggle_component(&mut self, name: &str) -> Result<()> {
+    pub(super) fn toggle_component(&mut self, name: &str, popup: Option<PopupSize>) -> Result<()> {
         if let Some(mux) = &self.multiplexer
             && let Some(id) = mux.active_tab_pane_ids().into_iter().find(|id| {
                 mux.pane(*id).is_some_and(|pane| {
@@ -416,14 +469,21 @@ impl State {
         {
             return self.request_close_pane(id);
         }
+        if self.launch_at_source(name, popup.is_some()) {
+            return Ok(());
+        }
         self.split_active_pane(
-            Split::Component(Launch {
-                name,
-                scope: Default::default(),
-                confirm: false,
-                file: None,
-                position: None,
-            }),
+            Split::Component {
+                launch: Launch {
+                    name,
+                    scope: Default::default(),
+                    confirm: false,
+                    file: None,
+                    position: None,
+                },
+                popup,
+                widget: None,
+            },
             None,
         )
     }
@@ -454,13 +514,17 @@ impl State {
             self.finish_space_animations()?;
         }
         let (cols, rows) = self.terminal_size();
-        let area = Rect::new(0, 0, cols, rows);
+        let area = if self.space.visible {
+            Rect::new(0, 0, cols, rows)
+        } else {
+            self.work_area()
+        };
         let Some(multiplexer) = &self.multiplexer else {
             return Ok(());
         };
         let active_id = multiplexer.active_pane_id();
         let empty = multiplexer.active_tab_empty();
-        let active_area = if empty {
+        let active_area = if empty || multiplexer.active_pane().is_some_and(|p| p.collapsed) {
             area
         } else if let Some((_, rect)) = multiplexer
             .arrange(area)
@@ -473,11 +537,23 @@ impl State {
         };
         let axis = axis
             .unwrap_or_else(|| SplitAxis::for_pane(active_area, self.output_size, (cols, rows)));
+        let popup = match split {
+            Split::Popup(_, size) => Some(size.cells(self.popup_grid(), false)),
+            Split::Component {
+                launch,
+                popup: Some(size),
+                ..
+            } => Some(size.cells(
+                (area.width, area.height),
+                matches!(launch.name, "picker" | "emoji"),
+            )),
+            _ => None,
+        };
         let dimension = match axis {
             SplitAxis::LeftRight => active_area.width,
             SplitAxis::TopBottom => active_area.height,
         };
-        if !empty && !self.space.visible && dimension < 2 {
+        if popup.is_none() && !empty && !self.space.visible && dimension < 2 {
             return Ok(());
         }
 
@@ -487,8 +563,11 @@ impl State {
             axis.divide(active_area)
         };
         let existing_content_area = self.pane_style.inner_area(existing_pane_area);
-        let new_content_area = self.pane_style.inner_area(new_pane_area);
-        if !self.space.visible
+        let new_content_area = self
+            .pane_style
+            .inner_area(popup.map_or(new_pane_area, |(w, h)| Rect::new(0, 0, w, h)));
+        if popup.is_none()
+            && !self.space.visible
             && (existing_content_area.width == 0
                 || existing_content_area.height == 0
                 || new_content_area.width == 0
@@ -497,24 +576,48 @@ impl State {
             return Ok(());
         }
         let id = multiplexer.next_pane_id();
-        let pane = match split {
-            Split::Component(launch) => {
-                let cwd = launch
-                    .directory(multiplexer.active_pane().and_then(Pane::working_directory))?;
-                Pane::component(launch, &cwd, &self.host, id, (!empty).then_some(active_id))?
-            }
-            Split::Shell(spec) => Pane::spawn(
+        let spawn = |spec| {
+            Pane::spawn(
                 new_content_area.width.max(1),
                 new_content_area.height.max(1),
                 &self.host,
                 id,
                 spec,
-            )?,
+            )
+        };
+        let pane = match split {
+            Split::Component {
+                launch,
+                widget: Some(name),
+                ..
+            } => {
+                let cwd = launch.directory(None)?;
+                let mut pane = Pane::component(launch, &cwd, &self.host, id, None)?;
+                pane.widget_sources.push(name.to_owned());
+                pane
+            }
+            Split::Component { launch, .. } => {
+                // Local tools linked to an import use the SDK to inspect its
+                // source. Never use a remote path as the local process cwd.
+                let cwd = launch.directory(multiplexer.active_pane().and_then(|pane| {
+                    if pane.remote().is_some() {
+                        dirs::home_dir()
+                    } else {
+                        pane.working_directory()
+                    }
+                }))?;
+                Pane::component(launch, &cwd, &self.host, id, (!empty).then_some(active_id))?
+            }
+            Split::Shell(spec) => spawn(spec)?,
+            Split::Popup(spec, _) => spawn(Some(spec))?,
         };
         self.begin_pane_animation();
         self.multiplexer
             .as_mut()
-            .and_then(|multiplexer| multiplexer.split_active(pane, axis))
+            .and_then(|multiplexer| match popup {
+                Some(size) => multiplexer.open_floating(pane, size, axis),
+                None => multiplexer.split_active(pane, axis),
+            })
             .context("split active pane")?;
         if self.space.visible {
             self.cancel_space_camera();
@@ -523,13 +626,20 @@ impl State {
                 item.moved = true;
             }
         }
-        if let Split::Component(launch) = split {
+        if let Split::Component { launch, widget, .. } = split {
             crate::components::remember(launch.name);
             self.api.record(
-                if empty { id } else { active_id },
+                if empty || widget.is_some() {
+                    id
+                } else {
+                    active_id
+                },
                 "Component opened",
                 launch.name,
             );
+        } else if let Split::Popup(spec, _) = split {
+            self.command_popups.push((spec.argv.clone(), id));
+            self.api.record(id, "Terminal opened", &spec.argv[0]);
         } else {
             self.api.record(id, "Terminal opened", "Split pane");
         }
@@ -551,7 +661,11 @@ impl State {
             .as_ref()
             .map_or(1, Multiplexer::active_tab_number);
         let (cols, rows) = self.terminal_size();
-        let area = Rect::new(0, 0, cols, rows);
+        let area = if self.space.visible {
+            Rect::new(0, 0, cols, rows)
+        } else {
+            self.work_area()
+        };
         let content_area = self.pane_style.inner_area(area);
         if content_area.width == 0 || content_area.height == 0 {
             return Ok(());
@@ -802,16 +916,8 @@ impl State {
     }
 
     /// Open an ExecPopup binding's command in a floating pane over the tab, or close the one it
-    /// opened if that's still running here. Its directory is the active pane's. Space places
-    /// panes on its own canvas, so popups open outside it.
-    pub(super) fn toggle_popup(
-        &mut self,
-        argv: &[String],
-        popup: crate::compositor::input::PopupSize,
-    ) -> Result<()> {
-        if self.space.visible {
-            return Ok(());
-        }
+    /// opened if it's still running here. Its directory is the active pane's.
+    pub(super) fn toggle_popup(&mut self, argv: &[String], popup: PopupSize) -> Result<()> {
         let Some(mux) = &self.multiplexer else {
             return Ok(());
         };
@@ -839,32 +945,7 @@ impl State {
             resume: false,
             confirm: false,
         };
-        let (cols, rows) = self.terminal_size();
-        let percent = |cells: u16, percent: u8| {
-            (u32::from(cells) * u32::from(percent) / 100).clamp(1, u32::from(cells.max(1))) as u16
-        };
-        let size = (percent(cols, popup.width), percent(rows, popup.height));
-        let content = self.pane_style.inner_area(Rect::new(0, 0, size.0, size.1));
-        let id = mux.next_pane_id();
-        let pane = Pane::spawn(
-            content.width.max(1),
-            content.height.max(1),
-            &self.host,
-            id,
-            Some(&spec),
-        )?;
-        self.begin_pane_animation();
-        self.multiplexer
-            .as_mut()
-            .and_then(|mux| mux.open_floating(pane, size))
-            .context("open popup")?;
-        self.command_popups.push((spec.argv, id));
-        self.api.record(id, "Terminal opened", &argv[0]);
-        self.finish_pane_animation();
-        self.set_app_focus(None);
-        self.resize_terminal()?;
-        self.request_redraw();
-        Ok(())
+        self.split_active_pane(Split::Popup(&spec, popup), Some(SplitAxis::LeftRight))
     }
 
     pub(super) fn toggle_floating_pane(&mut self) -> Result<()> {

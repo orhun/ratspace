@@ -8,8 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-ratspace-protocol = { path = "../ratspace-protocol", version = "0.5.0" }
-ratspace-component = { path = "../ratspace-component", version = "0.5.0" }
+ratspace-protocol = { path = "../ratspace-protocol", version = "0.6.0" }
+ratspace-component = { path = "../ratspace-component", version = "0.6.0" }
 serde_json = "1"
 serde = "1"
 anyhow.workspace = true

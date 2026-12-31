@@ -27,6 +27,7 @@ impl State {
             "r-up" => self.apply_layout_action(ResizeUp, false),
             "r-down" => self.apply_layout_action(ResizeDown, false),
             "tab" => self.spawn_tab(None, self.shell_in_active_directory().as_ref()),
+            _ if n == 0 => self.open_stream_tab(action),
             "tab-home" => self.spawn_tab(None, None),
             "split-home" => self.split_active_pane(Split::Shell(None), None),
             "split" | "split-right" | "split-down" => {
@@ -41,7 +42,10 @@ impl State {
                     axis,
                 )
             }
-            "picker" => self.toggle_component("picker"),
+            "picker" => {
+                self.toggle_component("picker", Some(crate::compositor::input::PopupSize::DEFAULT))
+            }
+            "clipboard" => self.toggle_component("clipboard", None),
             "layout" => self.cycle_layout(),
             _ => Ok(()),
         };
@@ -53,9 +57,53 @@ impl State {
         }
     }
 
-    pub(super) fn stream_input(&mut self, id: PaneId, event: Event) {
+    fn open_stream_tab(&mut self, action: &str) -> anyhow::Result<()> {
+        let Some(suffix) = action.strip_prefix("tab-") else {
+            return Ok(());
+        };
+        let (component, number) = match suffix.split_once('-') {
+            Some((name @ ("picker" | "clipboard"), n)) => (Some(name), n),
+            _ => (None, suffix),
+        };
+        let Some(number) = number
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=20).contains(n))
+        else {
+            return Ok(());
+        };
+        // A concurrent viewer may already have filled the reserved tab.
+        let Some(mux) = &self.multiplexer else {
+            return Ok(());
+        };
+        if mux.numbered_tab(number).is_some()
+            && !(mux.active_tab_empty() && mux.active_tab_number() == number)
+        {
+            return Ok(());
+        }
+        if let Some(name) = component {
+            self.select_numbered_tab(number)?;
+            let popup = (name == "picker").then_some(crate::compositor::input::PopupSize::DEFAULT);
+            self.toggle_component(name, popup)
+        } else {
+            self.spawn_tab(Some(number), None)
+        }
+    }
+
+    pub(in crate::compositor::state::api) fn stream_input(&mut self, id: PaneId, event: Event) {
         if let Some(surface) = self.visible_app(id).cloned() {
-            self.stream_app(surface, event);
+            if let Event::Paste(text) = event {
+                let app = self.api.app_number(&surface);
+                let paste = crate::api::server::Paste {
+                    mime: "text/plain;charset=utf-8",
+                    bytes: text.into_bytes().into(),
+                };
+                if self.stage_paste(app, paste).is_ok() {
+                    self.try_paste_app(id, surface, self.detached());
+                }
+            } else {
+                self.stream_app(surface, event);
+            }
             return;
         }
         let Some(pane) = self.multiplexer.as_mut().and_then(|mux| mux.pane_mut(id)) else {

@@ -39,7 +39,7 @@ impl State {
         Response::success(
             request.id,
             json!({
-                "sequence": self.api.sequence, "workspace": self.api.snapshot
+                "sequence": self.api.sequence, "workspace": self.api.last_workspace()
             }),
         )
     }
@@ -63,7 +63,7 @@ impl State {
         {
             self.api.publish(snapshot);
             if self.api.subscribers.is_empty() {
-                self.api.snapshot = None;
+                self.api.last_event = None;
             }
         }
         None
@@ -74,25 +74,41 @@ impl WorkspaceApi {
     fn prune(&mut self) {
         self.subscribers.retain(Subscriber::connected);
         if self.subscribers.is_empty() {
-            self.snapshot = None;
+            self.last_event = None;
         }
+    }
+
+    fn last_workspace(&self) -> Option<&Value> {
+        self.last_event
+            .as_ref()
+            .map(|event| &event["params"]["workspace"])
     }
 
     fn publish(&mut self, snapshot: Value) {
         self.last_check = Some(Instant::now());
-        if let Some(previous) = &self.snapshot {
+        let changes = if let Some(previous) = self.last_workspace() {
             if previous == &snapshot {
                 return;
             }
             let changes = workspace_changes(previous, &snapshot);
             self.sequence += 1;
-            let event = Arc::new(json!({"jsonrpc": "2.0", "method": "event", "params": {
-                "sequence": self.sequence, "type": "workspace.changed", "changes": changes, "workspace": snapshot
-            }}));
-            self.subscribers
-                .retain(|subscriber| subscriber.send(event.clone()));
-        }
-        self.snapshot = Some(snapshot);
+            changes
+        } else {
+            // The first subscription establishes a baseline without an event.
+            Vec::new()
+        };
+
+        // Move the tree into the queued event and share it with the next
+        // comparison. Serializing it through json! would copy every pane.
+        let mut event = json!({"jsonrpc": "2.0", "method": "event", "params": {
+            "sequence": self.sequence, "type": "workspace.changed"
+        }});
+        event["params"]["workspace"] = snapshot;
+        event["params"]["changes"] = Value::Array(changes);
+        let event = Arc::new(event);
+        self.subscribers
+            .retain(|subscriber| subscriber.send(event.clone()));
+        self.last_event = Some(event);
     }
 }
 
@@ -139,11 +155,18 @@ fn workspace_changes(previous: &Value, current: &Value) -> Vec<Value> {
                 continue;
             };
             if let Some(old_item) = old_by_id.get(id) {
-                let fields: Vec<_> = item
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|object| object.iter())
-                    .filter_map(|(key, value)| (old_item.get(key) != Some(value)).then_some(key))
+                if *old_item == item {
+                    continue;
+                }
+                // Optional fields such as collapsed and compact disappear
+                // entirely when the pane expands or its summary is cleared.
+                let (Some(before), Some(after)) = (old_item.as_object(), item.as_object()) else {
+                    continue;
+                };
+                let fields: Vec<_> = after
+                    .iter()
+                    .filter_map(|(key, value)| (before.get(key) != Some(value)).then_some(key))
+                    .chain(before.keys().filter(|key| !after.contains_key(*key)))
                     .collect();
                 if !fields.is_empty() {
                     changes.push(
@@ -156,4 +179,38 @@ fn workspace_changes(previous: &Value, current: &Value) -> Vec<Value> {
         }
     }
     changes
+}
+
+#[test]
+fn expanding_a_component_reports_removed_fields() {
+    let before = json!({"panes":[
+        {"id":"pane-1","collapsed":true,"compact":"4 files"},
+        {"id":"pane-2","title":"unchanged"}
+    ]});
+    let after = json!({"panes":[{"id":"pane-1"},{"id":"pane-2","title":"unchanged"}]});
+    let changes = workspace_changes(&before, &after);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["id"], "pane-1");
+    assert_eq!(changes[0]["change"], "updated");
+    let fields = changes[0]["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields.contains(&json!("collapsed")));
+    assert!(fields.contains(&json!("compact")));
+}
+
+#[test]
+fn unchanged_workspace_reuses_the_event_and_sequence() {
+    let mut api = WorkspaceApi::default();
+    let snapshot = json!({"mode":"space","panes":[{"id":"pane-1"}]});
+    api.publish(snapshot.clone());
+    let first = api.last_event.clone().unwrap();
+    api.publish(snapshot.clone());
+    assert!(Arc::ptr_eq(&first, api.last_event.as_ref().unwrap()));
+    assert_eq!(api.sequence, 0);
+    api.publish(json!({"mode":"space","panes":[]}));
+    assert_eq!(api.sequence, 1);
+    assert_eq!(first["params"]["workspace"], snapshot);
+    let params = &api.last_event.as_ref().unwrap()["params"];
+    assert_eq!(params["changes"][0]["change"], "removed");
+    assert_eq!(params["workspace"]["panes"], json!([]));
 }

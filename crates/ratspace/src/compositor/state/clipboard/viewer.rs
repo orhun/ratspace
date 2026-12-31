@@ -53,6 +53,14 @@ impl State {
         self.clipboard.viewer = false;
     }
 
+    pub(in crate::compositor::state) fn transfer_viewer_paste(&self, fd: OwnedFd) {
+        if self.clipboard.host_focused {
+            self.clipboard
+                .worker
+                .transfer(Input::Host, Destination::PasteClient(fd));
+        }
+    }
+
     pub(in crate::compositor::state) fn transfer_viewer_clipboard(&self, fd: OwnedFd, read: bool) {
         if !self.clipboard.host_focused {
             return;

@@ -1,6 +1,8 @@
 //! A local layout leaf with a remote owner. The owner fits the PTY or component
 //! to the visible grid, while graphical apps keep their own surface size.
 mod dialog;
+mod terminal;
+use crate::terminal::{Terminal, links::WebId, remote::Link};
 
 use super::{Content, Pane, PaneId, Statuses};
 use crate::session::profiles::{Profile, Profiles};
@@ -20,16 +22,26 @@ pub(crate) struct RemotePane {
     pub generation: String,
     pub id: u64,
     pub sender: Option<Sender>,
+    pub(crate) deliveries: crate::multiplexer::delivery::Backlog,
+    restarted: bool,
+    retry_key: Option<String>,
     pub confirm: bool,
     pub graphical: bool,
     pub space: Option<model::Area>,
     pub component: Option<String>,
+    pub(super) compact: String,
     pub pane_scoped: bool,
     pub viewport: std::cell::Cell<Option<(u16, u16)>>,
     pub approval: Option<(u64, String)>,
     pub(super) size: (u16, u16),
     pub(super) statuses: Statuses,
     pub(super) image: Option<Image>,
+    pub(super) review: Option<Box<Terminal>>,
+    pub(crate) pending: Option<terminal::Pending>,
+    links: Vec<Link>,
+    next_links: Option<Vec<Link>>,
+    hovered: Option<WebId>,
+    pub(super) revision: u64,
     grid: Option<Buffer>,
     overlay: Option<Buffer>,
     origin: (u16, u16),
@@ -79,6 +91,19 @@ impl Pane {
         sender: Sender,
         profiles: &Profiles,
     ) -> Self {
+        let mut p = Self::offline(key, machine, generation, meta.id, profiles);
+        p.remote_mut().unwrap().sender = Some(sender);
+        p.remote_meta(meta);
+        p
+    }
+
+    pub(crate) fn offline(
+        key: &str,
+        machine: &str,
+        generation: &str,
+        id: u64,
+        profiles: &Profiles,
+    ) -> Self {
         let mut p = Self::window(PaneId::first(), false);
         p.sources.clear();
         p.content = Content::Remote(Box::new(RemotePane {
@@ -89,18 +114,28 @@ impl Pane {
                 .cloned()
                 .unwrap_or_default(),
             generation: generation.into(),
-            id: meta.id,
-            sender: Some(sender),
+            id,
+            sender: None,
+            deliveries: Default::default(),
+            restarted: false,
+            retry_key: None,
             confirm: false,
-            component: meta.component.clone(),
-            pane_scoped: meta.pane_scoped,
+            component: None,
+            compact: String::new(),
+            pane_scoped: false,
             viewport: Default::default(),
             approval: None,
-            graphical: meta.graphical,
-            space: meta.space,
+            graphical: false,
+            space: None,
             size: (1, 1),
             statuses: Statuses::default(),
             image: None,
+            review: None,
+            pending: None,
+            links: Vec::new(),
+            next_links: None,
+            hovered: None,
+            revision: 0,
             grid: None,
             overlay: None,
             origin: (0, 0),
@@ -108,7 +143,7 @@ impl Pane {
             reports: String::new(),
             image_bounds: Default::default(),
         }));
-        p.remote_meta(meta);
+        p.title = format!("{key} · pane-{id}");
         p
     }
 
@@ -117,8 +152,17 @@ impl Pane {
         if r.component != meta.component || r.graphical != meta.graphical {
             r.component.clone_from(&meta.component);
             r.viewport.set(None);
+            r.review = None;
+            r.pending = None;
+            r.links.clear();
+            r.next_links = None;
+            r.hovered = None;
             r.cropped = None;
             r.overlay = None;
+        }
+        let text = meta.compact.as_deref().unwrap_or_default();
+        if r.compact != text {
+            r.compact = ratspace_component::protocol::compact_line(text.to_owned());
         }
         r.pane_scoped = meta.pane_scoped;
         r.graphical = meta.graphical;
@@ -177,11 +221,39 @@ impl RemotePane {
         self.sender.is_none() || self.confirm
     }
 
-    pub fn update(&mut self, mut update: Update) -> io::Result<()> {
+    pub fn disconnect(&mut self, restarted: bool, shortcut: Option<&str>) {
+        self.pending = None;
+        self.sender = None;
+        self.deliveries = Default::default();
+        self.viewport.set(None);
+        self.restarted = restarted;
+        self.retry_key = shortcut.map(str::to_owned);
+        self.fit();
+    }
+
+    pub fn update_retry_key(&mut self, shortcut: Option<&str>) {
+        if self.sender.is_none() && self.retry_key.as_deref() != shortcut {
+            self.retry_key = shortcut.map(str::to_owned);
+            self.fit();
+        }
+    }
+
+    pub fn update(&mut self, mut update: Update, legacy: bool) -> io::Result<()> {
         if let Some(image) = update.image.take() {
             self.image = image
         }
         update.apply(&mut self.grid)?;
+        self.revision = self.revision.wrapping_add(1);
+        if let Some(links) = self.next_links.take() {
+            self.links = links;
+            self.hovered = None;
+        } else if legacy && self.is_terminal() {
+            self.links = self
+                .grid
+                .as_ref()
+                .map(crate::terminal::remote::legacy_links)
+                .unwrap_or_default();
+        }
         self.fit();
         Ok(())
     }
@@ -223,8 +295,12 @@ impl RemotePane {
             .or(self.grid.as_ref())
     }
 
+    pub(crate) fn source_row(&self, row: u16) -> u16 {
+        row.saturating_add(self.origin.1)
+    }
+
     pub fn send(&self, mut event: Event) -> bool {
-        if self.dimmed() {
+        if self.dimmed() || self.pending.is_some() || self.review.is_some() {
             return false;
         }
         if let Event::Mouse(mouse) = &mut event {
@@ -241,7 +317,7 @@ impl RemotePane {
                 mouse.row = (y * 65535.) as u16;
             } else {
                 mouse.column = mouse.column.saturating_add(self.origin.0);
-                mouse.row = mouse.row.saturating_add(self.origin.1);
+                mouse.row = self.source_row(mouse.row);
             }
         }
         self.sender
@@ -292,6 +368,12 @@ impl RemotePane {
             self.cropped = Some(shown);
         }
         self.overlay = None;
+        if self.sender.is_none() {
+            self.next_links = None;
+            self.links.clear();
+            self.hovered = None;
+        }
+        self.highlight_link();
         if self.dimmed() {
             let mut buffer = Buffer::empty(area);
             if let Some(b) = self.grid() {
@@ -332,7 +414,13 @@ impl RemotePane {
                 let host = self.sender.as_ref().map(|_| self.machine.as_str());
                 dialog::confirm(&mut buffer, host, accent);
             } else {
-                dialog::offline(&mut buffer, self.display_name(), accent);
+                dialog::offline(
+                    &mut buffer,
+                    self.display_name(),
+                    accent,
+                    self.restarted,
+                    self.retry_key.as_deref(),
+                );
             }
             self.overlay = Some(buffer);
         }

@@ -1,3 +1,5 @@
+mod inherited;
+use std::fs::File;
 use std::{
     collections::VecDeque,
     env,
@@ -12,7 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use smithay::reexports::rustix::{
     event::{PollFd, PollFlags, poll},
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -26,7 +28,7 @@ use crate::{
 
 /// Owns the shell PTY and relays its output to the app loop.
 pub struct PtySession {
-    master: Box<dyn MasterPty + Send>,
+    master: File,
     writer: Box<dyn Write + Send>,
     pending_input: VecDeque<u8>,
     output: Receiver<Vec<u8>>,
@@ -70,6 +72,27 @@ impl CommandSpec {
     }
 }
 
+/// Resolve terminal editors the same way for scrollback and component drafts.
+pub(crate) fn editor_command(overrides: impl Fn(&str) -> Option<String>) -> Result<Vec<String>> {
+    let command = ["EDITOR", "VISUAL"]
+        .into_iter()
+        .find_map(|name| {
+            overrides(name)
+                .or_else(|| env::var(name).ok())
+                .filter(|v| !v.trim().is_empty())
+        })
+        .or_else(|| {
+            ["vi", "vim", "nvim", "nano", "hx", "helix"]
+                .into_iter()
+                .find(|name| PtySession::resolve_program(name.as_ref()).is_some())
+                .map(str::to_owned)
+        })
+        .context("Set EDITOR to an installed terminal editor")?;
+    let argv = shell_words::split(&command).context("Cannot parse the editor command")?;
+    anyhow::ensure!(!argv.is_empty(), "Missing editor command");
+    Ok(argv)
+}
+
 impl PtySession {
     pub fn process_id(&self) -> Option<u32> {
         self.child.child.process_id()
@@ -77,8 +100,9 @@ impl PtySession {
 
     /// Prefer the foreground job when the shell is running an editor or agent.
     pub fn foreground_pid(&self) -> Option<u32> {
-        self.master
-            .process_group_leader()
+        rustix::termios::tcgetpgrp(&self.master)
+            .ok()
+            .map(|pid| pid.as_raw_nonzero().get())
             .and_then(|pid| u32::try_from(pid).ok())
             .filter(|pid| *pid > 0)
     }
@@ -95,18 +119,15 @@ impl PtySession {
         let pair = pty
             .openpty(Self::pty_size(cols, rows))
             .context("create shell PTY")?;
-        let reader = pair.master.try_clone_reader().context("open PTY reader")?;
         let raw_fd = pair.master.as_raw_fd().context("get PTY file descriptor")?;
         // The master owns this descriptor throughout duplication.
-        let reader_fd = unsafe { BorrowedFd::borrow_raw(raw_fd) }
+        let master = unsafe { BorrowedFd::borrow_raw(raw_fd) }
             .try_clone_to_owned()
             .context("duplicate PTY file descriptor")?;
         // The writer and reader are duplicates of the same master. Never let a
         // paste block rendering while the child is busy or its output queue is full.
-        fcntl_setfl(&reader_fd, fcntl_getfl(&reader_fd)? | OFlags::NONBLOCK)
+        fcntl_setfl(&master, fcntl_getfl(&master)? | OFlags::NONBLOCK)
             .context("set nonblocking PTY I/O")?;
-        let (cancel_read, cancel_write) =
-            UnixStream::pair().context("create PTY cancellation signal")?;
         let writer = pair.master.take_writer().context("open PTY writer")?;
         let mut command = if let Some(spec) = spec.filter(|s| s.confirm) {
             let mut command = CommandBuilder::new(env::current_exe()?);
@@ -161,22 +182,66 @@ impl PtySession {
         drop(pair.slave);
         let child = ChildGuard::new(child);
 
-        // Backpressure a noisy shell instead of building an unbounded output queue.
-        let (output_tx, output) = host.output_channel(64);
-        let reader_thread = thread::Builder::new()
-            .name("ratspace-pty-reader".into())
-            .spawn(move || relay_output(reader, reader_fd, cancel_read, output_tx))
-            .context("start PTY reader")?;
+        Self::start(master.into(), writer, child, host)
+    }
 
-        Ok(Self {
-            master: pair.master,
+    pub(crate) fn inherit(master: File, pid: u32, host: &PaneHost) -> Result<Self> {
+        let writer = Box::new(master.try_clone()?);
+        let child = ChildGuard::new(Box::new(inherited::Inherited::new(pid)?));
+        Self::start(master, writer, child, host)
+    }
+
+    fn start(
+        master: File,
+        writer: Box<dyn Write + Send>,
+        child: ChildGuard,
+        host: &PaneHost,
+    ) -> Result<Self> {
+        let mut session = Self {
+            master,
             writer,
-            pending_input: VecDeque::new(),
-            output,
-            reader_thread: Some(reader_thread),
-            cancel_reader: Some(cancel_write),
             child,
-        })
+            pending_input: VecDeque::new(),
+            output: std::sync::mpsc::channel().1,
+            reader_thread: None,
+            cancel_reader: None,
+        };
+        session.resume_reader(host)?;
+        Ok(session)
+    }
+
+    pub(crate) fn resume_reader(&mut self, host: &PaneHost) -> Result<()> {
+        if self.reader_thread.is_some() {
+            return Ok(());
+        }
+        let (cancel_read, cancel_write) = UnixStream::pair()?;
+        let reader = self.master.try_clone()?;
+        let (output_tx, output) = host.output_channel(64);
+        self.reader_thread = Some(
+            thread::Builder::new()
+                .name("ratspace-pty-reader".into())
+                .spawn(move || relay_output(&reader, &reader, cancel_read, output_tx))
+                .context("start PTY reader")?,
+        );
+        self.output = output;
+        self.cancel_reader = Some(cancel_write);
+        Ok(())
+    }
+
+    // Drain the bounded queue before joining: a busy reader may be in send().
+    pub(crate) fn pause(&mut self) -> Result<Vec<u8>> {
+        self.cancel_reader.take();
+        let data = self.output.iter().flatten().collect();
+        if let Some(reader) = self.reader_thread.take() {
+            reader
+                .join()
+                .map_err(|_| anyhow!("PTY reader thread panicked"))?;
+        }
+        Ok(data)
+    }
+
+    pub(crate) fn master(&self) -> &File {
+        &self.master
     }
 
     pub(crate) fn has_pending_input(&self) -> bool {
@@ -204,9 +269,16 @@ impl PtySession {
 
     /// Updates the shell's PTY dimensions.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        self.master
-            .resize(Self::pty_size(cols, rows))
-            .context("resize shell PTY")
+        rustix::termios::tcsetwinsize(
+            &self.master,
+            rustix::termios::Winsize {
+                ws_row: rows.max(1),
+                ws_col: cols.max(1),
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .context("resize shell PTY")
     }
 
     /// Reads one queued output chunk without blocking.

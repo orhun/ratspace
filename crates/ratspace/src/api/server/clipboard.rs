@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::{
     api::{Request, Response, RpcError},
-    clipboard_history::{Preview, SharedHistory},
+    compositor::state::clipboard::{Preview, SharedHistory},
 };
 
 fn entry(preview: &Preview) -> Value {
@@ -22,7 +22,7 @@ fn entry_id(request: &Request) -> Result<i64, RpcError> {
 
 pub(super) fn handle(request: Request, history: &SharedHistory) -> Response {
     let result = match request.method.as_str() {
-        "clipboard.list" => list(history),
+        "clipboard.list" => list(history, request.params.get("if_revision")),
         _ => delete(&request, history),
     };
     match result {
@@ -31,9 +31,26 @@ pub(super) fn handle(request: Request, history: &SharedHistory) -> Response {
     }
 }
 
-fn list(history: &SharedHistory) -> Result<Value, RpcError> {
-    let previews = history.lock().unwrap().list()?;
-    Ok(previews.iter().map(entry).collect())
+fn list(history: &SharedHistory, since: Option<&Value>) -> Result<Value, RpcError> {
+    let history = history.lock().unwrap();
+    // Read the revision first so a concurrent copy can never be missed.
+    let revision = since.map(|_| history.revision()).transpose()?;
+    if let Some(revision) = revision
+        && since == Some(&json!(revision))
+    {
+        return Ok(Value::Null);
+    }
+    let previews = history.list()?;
+    drop(history);
+    let entries: Value = previews.iter().map(entry).collect();
+    Ok(match revision {
+        Some(revision) => {
+            let mut result = json!({"revision": revision});
+            result["entries"] = entries;
+            result
+        }
+        None => entries,
+    })
 }
 
 fn delete(request: &Request, history: &SharedHistory) -> Result<Value, RpcError> {

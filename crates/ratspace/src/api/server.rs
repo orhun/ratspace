@@ -1,16 +1,20 @@
 //! Local socket transport. Workspace calls run on the compositor loop.
 mod clipboard;
+pub(crate) mod files;
 mod paste;
+pub(crate) mod source;
 pub(crate) mod stream;
 pub(crate) use paste::Paste;
 mod screenshot;
+mod snapshot;
 pub(crate) use screenshot::{Frame, save_capture, save_png};
+pub(crate) use snapshot::{RemoteInfo, Restore};
 mod session;
 mod subscription;
 pub(crate) use subscription::Subscriber;
 
 use super::{MAX_REQUEST, REQUEST_TIMEOUT, Request, Response};
-use crate::clipboard_history::SharedHistory;
+use crate::compositor::state::clipboard::SharedHistory;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use smithay::reexports::calloop::{
@@ -24,22 +28,55 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::Instant,
 };
 
-const MAX_CONNECTIONS: usize = 16;
+// Preserve the full viewer budget, with separate room for short RPCs.
+const MAX_PERSISTENT: usize = 16;
+pub(crate) const MAX_READS: usize = 32;
+const MAX_CONNECTIONS: usize = MAX_PERSISTENT + MAX_READS + 4;
+
+struct Slot(&'static AtomicUsize);
+
+static READS: AtomicUsize = AtomicUsize::new(0);
+static PERSISTENT: AtomicUsize = AtomicUsize::new(0);
+
+impl Slot {
+    fn acquire(count: &'static AtomicUsize, limit: usize) -> Option<Self> {
+        count
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(count))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 pub(crate) enum Dispatch {
+    Upgrade(Request, UnixStream),
     PickSource(i32, UnixStream),
     Profiles(crate::session::profiles::Profiles),
-    Remote(
-        String,
-        mpsc::SyncSender<Option<Arc<ratspace_client::model::Workspace>>>,
+    Remote(String, mpsc::SyncSender<Option<RemoteInfo>>),
+    Retry(
+        Option<String>,
+        mpsc::SyncSender<Result<crate::session::remote::Retry>>,
     ),
     Import(Box<crate::session::remote::Event>),
     Stream(stream::Command),
+    Source(source::Lookup),
+    Files(files::Event),
     Call(Message),
     Stop,
 }
@@ -52,6 +89,12 @@ pub(crate) struct Message {
 }
 
 pub(crate) enum Transport {
+    Restore(Box<Restore>),
+    Retry {
+        opened: Box<crate::session::remote::Opened>,
+        epoch: u64,
+        sender: channel::Sender<Dispatch>,
+    },
     Import(
         Option<Box<crate::session::remote::Opened>>,
         channel::Sender<Dispatch>,
@@ -59,7 +102,8 @@ pub(crate) enum Transport {
     Request,
     Paste(Paste),
     Copy(Arc<str>),
-    Capture(CaptureReply),
+    CopyImage(Arc<[u8]>),
+    Capture(mpsc::SyncSender<Result<Captured>>),
     Subscribe(Subscriber),
     Switch(UnixStream),
     Notifications(crate::config::NotificationConfig),
@@ -183,7 +227,7 @@ fn read_request(mut stream: &UnixStream) -> Result<Request, Response> {
     Ok(request)
 }
 
-fn write_response(writer: &mut impl Write, response: &Response) -> Result<()> {
+pub(crate) fn write_response(writer: &mut impl Write, response: &Response) -> Result<()> {
     serde_json::to_writer(&mut *writer, response)?;
     writer.write_all(b"\n")?;
     writer.flush()?;
@@ -199,7 +243,50 @@ fn serve(
     let mut events = None;
     let mut stop = false;
     let mut delete = false;
-    let response = match read_request(&stream) {
+    let request = read_request(&stream);
+    let _slot = if let Ok(req) = &request
+        && matches!(
+            req.method.as_str(),
+            "session.stream" | "events.subscribe" | "component.watch" | "approval.request"
+        ) {
+        let Some(slot) = Slot::acquire(&PERSISTENT, MAX_PERSISTENT) else {
+            return write_response(
+                &mut &stream,
+                &Response::error(
+                    req.id.clone(),
+                    -32000,
+                    "too many viewers or subscriptions, disconnect one and retry",
+                ),
+            );
+        };
+        Some(slot)
+    } else {
+        None
+    };
+    let response = match request {
+        Ok(request)
+            if matches!(
+                request.method.as_str(),
+                "workspace.send" | "workspace.receive"
+            ) =>
+        {
+            match files::handle(&request, &sender) {
+                Ok(path) => Response::success(request.id, serde_json::json!({"path":path})),
+                Err(error) => Response::error(request.id, -32000, format!("{error:#}")),
+            }
+        }
+        Ok(request) if request.method == "component.source" => {
+            if let Some(_slot) = Slot::acquire(&READS, MAX_READS) {
+                let pid = rustix::net::sockopt::socket_peercred(&stream)?.pid;
+                return source::handle(request, pid.as_raw_nonzero().get() as u32, &sender, stream);
+            } else {
+                Response::error(request.id, -32000, "Component reads busy, retry shortly")
+            }
+        }
+        Ok(request) if request.method == "session.upgrade" => {
+            let _ = sender.send(Dispatch::Upgrade(request, stream));
+            return Ok(());
+        }
         Ok(request) if request.method == "session.stream" => return stream::serve(stream, sender),
         Ok(request) if request.method == "portal.pick" => {
             // The chooser is exec'd by the portal. Derive its parent from
@@ -276,7 +363,11 @@ fn dispatch(
     let deadline = Instant::now()
         + if matches!(
             request.method.as_str(),
-            "workspace.import" | "workspace.browse"
+            "workspace.import"
+                | "workspace.spawn"
+                | "workspace.browse"
+                | "workspace.retry"
+                | "snapshot.restore"
         ) {
             std::time::Duration::from_secs(29)
         } else {
@@ -287,14 +378,46 @@ fn dispatch(
     let mut history_entries = None;
     let delete = request.method == "session.delete";
     let transport = match request.method.as_str() {
-        "workspace.import" | "workspace.browse" => {
-            use crate::session::remote::{Opened, selection};
-            let key = request.params["target"].as_str().unwrap_or_default();
+        "snapshot.restore" => {
+            let Ok(name) = serde_json::from_value(request.params["name"].clone()) else {
+                return Ok(Response::error(request.id, -32602, "invalid snapshot name"));
+            };
+            match Restore::prepare(name, sender, deadline) {
+                Ok(restore) => Transport::Restore(Box::new(restore)),
+                Err(error) => return Ok(Response::error(request.id, -32000, format!("{error:#}"))),
+            }
+        }
+        "workspace.retry" => {
+            let target = match &request.params["target"] {
+                Value::Null => None,
+                Value::String(key) => Some(key.clone()),
+                _ => return Ok(Response::error(request.id, -32602, "invalid target")),
+            };
             let (reply, rx) = mpsc::sync_channel(1);
             sender
-                .send(Dispatch::Remote(key.to_owned(), reply))
+                .send(Dispatch::Retry(target, reply))
                 .map_err(|_| anyhow::anyhow!("compositor unavailable"))?;
-            let cached = wait_for_reply(rx, Some(deadline)).context("remote lookup timed out")?;
+            let retry =
+                match wait_for_reply(rx, Some(deadline)).context("remote lookup timed out")? {
+                    Ok(retry) => retry,
+                    Err(e) => return Ok(Response::error(request.id, -32000, e.to_string())),
+                };
+            // Dial off the compositor thread, using the original transport.
+            let opened =
+                match crate::session::remote::Opened::with_transport(&retry.key, retry.paired) {
+                    Ok(opened) => opened,
+                    Err(e) => return Ok(Response::error(request.id, -32000, format!("{e:#}"))),
+                };
+            Transport::Retry {
+                opened: Box::new(opened),
+                epoch: retry.epoch,
+                sender: sender.clone(),
+            }
+        }
+        "workspace.import" | "workspace.spawn" | "workspace.browse" => {
+            use crate::session::remote::{Opened, selection};
+            let key = request.params["target"].as_str().unwrap_or_default();
+            let cached = RemoteInfo::lookup(key, sender, deadline)?.map(|info| info.meta);
             // A tree refresh must never redial a workspace just disconnected elsewhere.
             if cached.is_none()
                 && request.method == "workspace.browse"
@@ -327,6 +450,14 @@ fn dispatch(
         "app.stage" => match Paste::prepare(&request.params) {
             Ok(paste) => Transport::Paste(paste),
             Err(error) => return Ok(Response::error(request.id, -32602, error.to_string())),
+        },
+        "clipboard.image" => match Paste::prepare(&request.params) {
+            Ok(paste) if paste.mime == "image/png" => Transport::CopyImage(paste.bytes),
+            _ => return Ok(Response::error(request.id, -32602, "expected a PNG file")),
+        },
+        "clipboard.copy" => match request.params["text"].as_str() {
+            Some(text) if !text.is_empty() => Transport::Copy(text.into()),
+            _ => return Ok(Response::error(request.id, -32602, "text is required")),
         },
         "clipboard.select" => match clipboard::text(&request, history) {
             Ok(text) => Transport::Copy(text),
@@ -399,10 +530,14 @@ fn dispatch(
         let image = wait_for_reply(result, timeout)
             .context("capture timed out")
             .and_then(|image| image);
-        return Ok(match image.and_then(Frame::image).and_then(save_capture) {
-            Ok(value) => Response::success(response.id, value),
-            Err(error) => Response::error(response.id, -32000, format!("{error:#}")),
-        });
+        return Ok(
+            match image.and_then(|capture| {
+                screenshot::save_with_clipboard(capture.frame.image()?, capture.copy)
+            }) {
+                Ok(value) => Response::success(response.id, value),
+                Err(error) => Response::error(response.id, -32000, format!("{error:#}")),
+            },
+        );
     }
     if response.error.is_none()
         && let Some(max_entries) = history_entries
@@ -430,4 +565,23 @@ fn dispatch(
     Ok(response)
 }
 
-pub(crate) type CaptureReply = mpsc::SyncSender<Result<Frame>>;
+pub(crate) type CopyImage = Box<dyn FnOnce(Arc<[u8]>) + Send>;
+
+pub(crate) struct Captured {
+    pub frame: Frame,
+    pub copy: Option<CopyImage>,
+}
+
+pub(crate) struct CaptureReply {
+    pub sender: mpsc::SyncSender<Result<Captured>>,
+    pub copy: Option<CopyImage>,
+}
+
+impl CaptureReply {
+    pub fn send(self, frame: Result<Frame>) {
+        let _ = self.sender.send(frame.map(|frame| Captured {
+            frame,
+            copy: self.copy,
+        }));
+    }
+}

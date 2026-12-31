@@ -1,5 +1,6 @@
 //! Session-local desktop notifications. Only the session's event loop mutates the inbox.
 pub(crate) mod appearance;
+pub(crate) mod audio;
 pub(crate) mod bus;
 pub(crate) mod remote;
 
@@ -27,6 +28,9 @@ pub(crate) fn clean(text: &str, limit: usize) -> String {
 pub(crate) struct Notification {
     pub id: u32,
     pub revision: u64,
+    /// Unix seconds at the originating session, including for mirrored entries.
+    #[serde(default)]
+    pub time: Option<i64>,
     pub app: String,
     pub summary: String,
     pub body: String,
@@ -49,6 +53,7 @@ pub(crate) struct Incoming {
     pub replaces: u32,
     pub resident: bool,
     pub transient: bool,
+    pub silent: bool,
     pub timeout: i32,
     pub keys: Vec<String>,
     pub content: Notification,
@@ -80,6 +85,7 @@ struct Entry {
 pub(crate) struct Inbox {
     entries: VecDeque<Entry>,
     sequence: u64,
+    pending_sound: bool,
     next_id: u32,
     pub settings: NotificationConfig,
     deadline: Option<Instant>,
@@ -115,8 +121,21 @@ impl Inbox {
 
     pub fn configure(&mut self, settings: NotificationConfig) {
         self.settings = settings;
-        let count = if settings.enabled {
-            usize::from(settings.max_visible)
+        self.limit_banners();
+    }
+
+    pub fn take_sound(&mut self) -> Option<(&NotificationConfig, &Notification)> {
+        if !std::mem::take(&mut self.pending_sound) {
+            return None;
+        }
+        self.banners()
+            .next()
+            .map(|(notice, _)| (&self.settings, notice))
+    }
+
+    fn limit_banners(&mut self) {
+        let count = if self.settings.enabled {
+            usize::from(self.settings.max_visible)
         } else {
             0
         };
@@ -190,6 +209,7 @@ impl Inbox {
                     && e.message.sender == message.sender
             }) {
             self.entries.remove(i);
+            message.silent = true;
             message.replaces
         } else {
             if self.entries.len() == HISTORY
@@ -205,9 +225,14 @@ impl Inbox {
                 }
             }
         };
+        self.pending_sound = !message.silent;
         self.sequence += 1;
         message.content.id = id;
         message.content.revision = self.sequence;
+        message
+            .content
+            .time
+            .get_or_insert_with(|| chrono::Utc::now().timestamp());
         // A popup can disappear while its actions remain available in the center.
         let expires = match message.timeout {
             1.. => Some(now + Duration::from_millis(message.timeout as u64)),
@@ -219,7 +244,7 @@ impl Inbox {
             expires,
             shown: Some(now),
         });
-        self.configure(self.settings);
+        self.limit_banners();
         id
     }
 
@@ -320,6 +345,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_new_visible_alert_plays_once() {
+        let mut inbox = Inbox::default();
+        let now = Instant::now();
+        let id = inbox.notify(sample("app", 0), now);
+        assert_eq!(inbox.take_sound().unwrap().1.id, id);
+        assert!(inbox.take_sound().is_none());
+        inbox.notify(sample("app", id), now);
+        assert!(inbox.take_sound().is_none());
+        inbox.notify(
+            Incoming {
+                silent: true,
+                ..Default::default()
+            },
+            now,
+        );
+        assert!(inbox.take_sound().is_none());
+        inbox.configure(NotificationConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        inbox.notify(sample("app", 0), now);
+        assert!(inbox.take_sound().is_none());
+    }
+
     fn sample(sender: &str, replaces: u32) -> Incoming {
         Incoming {
             sender: Some(sender.into()),
@@ -331,6 +381,17 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn inbox_dates_local_messages_and_preserves_a_forwarded_timestamp() {
+        let mut inbox = Inbox::default();
+        inbox.notify(Incoming::default(), Instant::now());
+        assert!(inbox.banner().unwrap().time.is_some());
+        let mut message = Incoming::default();
+        message.content.time = Some(12345);
+        inbox.notify(message, Instant::now());
+        assert_eq!(inbox.banner().unwrap().time, Some(12345));
     }
 
     #[test]

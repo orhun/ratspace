@@ -37,10 +37,37 @@ impl Corner {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Sound {
+    #[default]
+    Space,
+    Voice,
+    File,
+    Off,
+}
+
+impl Sound {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Space => "space",
+            Self::Voice => "voice",
+            Self::File => "file",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NotificationConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub sound: Sound,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub sound_file: String,
     pub position: Corner,
     pub timeout: u16,
     #[serde(default = "default_font_size")]
@@ -58,6 +85,9 @@ impl Default for NotificationConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            sound: Sound::default(),
+            muted: false,
+            sound_file: String::new(),
             position: Corner::TopRight,
             timeout: 5,
             font_size: default_font_size(),
@@ -75,7 +105,21 @@ impl NotificationConfig {
     pub const MARGIN: std::ops::RangeInclusive<u16> = 0..=128;
     pub const COUNT: std::ops::RangeInclusive<u16> = 1..=8;
 
-    pub fn validate(self) -> Result<()> {
+    pub fn silent(&self) -> bool {
+        self.muted || self.sound == Sound::Off
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.sound == Sound::File {
+            ensure!(
+                self.sound_file.starts_with('/') || self.sound_file.starts_with("~/"),
+                "Use / or ~/ at the start of the sound file path"
+            );
+        }
+        ensure!(
+            self.sound_file.len() <= 4096 && !self.sound_file.contains(char::is_control),
+            "Invalid sound file path"
+        );
         for (name, number, range) in [
             ("timeout", self.timeout, Self::TIMEOUT),
             ("font_size", self.font_size, Self::FONT_SIZE),
@@ -91,7 +135,7 @@ impl NotificationConfig {
         Ok(())
     }
 
-    fn edit(self, text: &str) -> Result<String> {
+    fn edit(&self, text: &str) -> Result<String> {
         let mut doc = text.parse::<DocumentMut>()?;
         let section = doc
             .entry("notifications")
@@ -100,6 +144,9 @@ impl NotificationConfig {
             .context("expected a notifications table")?;
         for (key, mut new) in [
             ("enabled", value(self.enabled)),
+            ("sound", value(self.sound.label())),
+            ("muted", value(self.muted)),
+            ("sound_file", value(&self.sound_file)),
             ("position", value(self.position.label())),
             ("timeout", value(i64::from(self.timeout))),
             ("font_size", value(i64::from(self.font_size))),
@@ -116,7 +163,7 @@ impl NotificationConfig {
     }
 
     // Only the API worker writes files. No user-supplied paths or raw TOML.
-    pub fn save(self) -> Result<()> {
+    pub fn save(&self) -> Result<()> {
         self.validate()?;
         static LOCK: Mutex<()> = Mutex::new(());
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -137,8 +184,13 @@ impl NotificationConfig {
                     contents = text;
                     if source != personal {
                         let mut doc = contents.parse::<DocumentMut>()?;
-                        if let Some(image) = Config::load()?.theme.background_image {
+                        let theme = Config::load()?.theme;
+                        if let Some(image) = theme.background_image {
                             doc["theme"]["background_image"] =
+                                value(image.to_str().context("wallpaper path is not UTF-8")?);
+                        }
+                        if let Some(image) = theme.space.background_image {
+                            doc["theme"]["space"]["background_image"] =
                                 value(image.to_str().context("wallpaper path is not UTF-8")?);
                         }
                         contents = doc.to_string();

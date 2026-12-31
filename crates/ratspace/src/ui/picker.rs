@@ -19,6 +19,7 @@ pub(crate) struct Panel {
 
 pub(crate) struct PickerTheme {
     pub(crate) ui: UiPalette,
+    pub(crate) standalone: bool,
     pub(crate) accent: Color,
     pub(crate) available: Color,
     pub(crate) interval: Option<Duration>,
@@ -34,6 +35,7 @@ impl PickerTheme {
     pub(crate) fn new(theme: &ThemeConfig) -> anyhow::Result<Self> {
         Ok(Self {
             ui: UiPalette::new(theme)?,
+            standalone: false,
             accent: ui::color(&theme.normal.yellow)?,
             available: ui::color(&theme.normal.green)?,
             interval: theme.space.interval(),
@@ -62,11 +64,12 @@ impl PickerTheme {
         let margin = if area.width < 16 { 0 } else { 2 };
         let width = (area.width - margin).min(max_width);
         let left = (area.width - width) / 2;
-        let logo = width >= ui::logo_width() && area.height >= 17.max(min_rows + 12);
-        let header = if area.height < min_rows + 3 {
-            0
-        } else if logo {
+        let logo =
+            self.standalone && width >= ui::logo_width() && area.height >= 17.max(min_rows + 12);
+        let header = if logo {
             ui::LOGO.len() as u16 + 4
+        } else if area.height < min_rows + 3 {
+            0
         } else {
             2
         };
@@ -85,7 +88,7 @@ impl PickerTheme {
         let text = Style::default().fg(self.ui.text);
         let muted = text.fg(self.ui.muted);
         let accent = text.fg(self.accent);
-        // Keep the starfield clear of the wordmark, labels and prompt.
+        // Keep the starfield clear of the labels and prompt.
         let panel = Rect::new(left, top, width, header + height + footer);
         Clear.render(panel, buf);
         buf.set_style(panel, text.bg(self.ui.background()));
@@ -94,12 +97,7 @@ impl PickerTheme {
         }
         if header > 0 {
             let y = table.y - 2;
-            let label = if !logo && usize::from(width) >= title.len() + 14 {
-                format!("ratspace / {title}")
-            } else {
-                title.to_owned()
-            };
-            let (x, _) = buf.set_stringn(left, y, &label, width as usize, accent.bold());
+            let (x, _) = buf.set_stringn(left, y, title, width as usize, accent.bold());
             let counter = if count > height as usize {
                 format!("  {}/{}", selected + 1, count)
             } else {

@@ -35,6 +35,7 @@ See the [frequently asked questions](faq.md).
 | [Ratspace](./#try-it-out) | Wayland | Tile apps alongside terminals or arrange them freely in Space |
 | [Sway](https://swaywm.org/) | Wayland | Split, stack or tab windows |
 | [Hyprland](https://wiki.hypr.land/configuring/layouts/) | Wayland | Choose a dwindle, master, scrolling or monocle layout |
+| [Omarchy](https://omarchy.org/manual/navigation/) (Arch Linux) | Wayland via Hyprland | Switch each workspace between tiling, floating and scrolling |
 | [niri](https://github.com/niri-wm/niri) | Wayland | Scroll horizontally through columns |
 | [Emacs + EXWM](https://github.com/emacs-exwm/exwm) | X11 | Manage graphical apps alongside editor buffers in Emacs |
 | [ratpoison](https://ratpoison.sourceforge.net/docs/Commands.html) | X11 | Split the screen into frames and switch windows by number |

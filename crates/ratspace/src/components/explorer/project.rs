@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(in crate::components) const PREVIEW_BYTES: usize = 512 * 1024;
+pub(in crate::components) const PREVIEW_BYTES: usize = ratspace_protocol::MAX_SOURCE;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::components) struct Entry {

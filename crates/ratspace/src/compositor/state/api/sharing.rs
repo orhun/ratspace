@@ -6,6 +6,40 @@ use ratspace_protocol::Kind;
 use std::sync::Arc;
 
 impl State {
+    pub(super) fn api_copy_text(
+        &mut self,
+        req: &Request,
+        text: Arc<str>,
+    ) -> Result<Value, RpcError> {
+        use crate::notifications::appearance::Kind as Notice;
+        let trimmed = text.trim();
+        let ticket = trimmed.strip_prefix("ratspace join ").unwrap_or(trimmed);
+        let code = ticket.strip_prefix("rs1-");
+        if req.params["invitation"] == true
+            || code.is_some_and(|s| !s.contains(char::is_whitespace))
+        {
+            if !code.is_some_and(|s| !s.is_empty() && !s.contains(char::is_whitespace)) {
+                self.notify(
+                    Notice::Warning,
+                    "Could not copy invitation",
+                    "Create a new invitation in Remotes.",
+                    None,
+                );
+                return Err(RpcError::invalid("invalid pairing invitation"));
+            }
+            self.copy_invitation(text);
+            self.notify(
+                Notice::Success,
+                "Pairing invitation copied",
+                "Paste it on the other device.",
+                None,
+            );
+        } else {
+            self.copy_text(text);
+        }
+        Ok(json!({"copied": true}))
+    }
+
     pub(super) fn configure_clipboard(&mut self, req: &Request) -> Result<Value, RpcError> {
         let enabled = req.params["enabled"]
             .as_bool()

@@ -5,11 +5,14 @@ use serde::{Deserialize, Deserializer, de::Error};
 use crate::multiplexer::MultiplexerAction;
 
 mod animations;
+mod components;
+pub(crate) use components::{Components, Placement, RemoteRead, registered_id};
+pub(crate) mod editor;
 mod load;
 mod notifications;
-pub(crate) use notifications::{Corner, NotificationConfig};
+pub(crate) use notifications::{Corner, NotificationConfig, Sound};
 
-pub(crate) use animations::Animations;
+pub(crate) use animations::{Animations, TransferStyle};
 
 /// Name of the Wayland display environment variable.
 pub(crate) const WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
@@ -18,6 +21,12 @@ const MAX_HISTORY_ENTRIES: usize = 1000;
 /// Application settings loaded from the TOML configuration file.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Config {
+    pub(crate) voice: crate::voice::Settings,
+    #[cfg(feature = "lock")]
+    #[serde(default)]
+    pub(crate) spacelock: spacelock::Config,
+    #[serde(default)]
+    pub(crate) components: Components,
     /// Font settings for the terminal renderer.
     pub(crate) font: FontConfig,
     /// Keyboard repeat behavior.
@@ -32,6 +41,8 @@ pub(crate) struct Config {
     /// Environment variables passed to shell processes.
     #[serde(default)]
     pub(crate) env: HashMap<String, String>,
+    #[serde(default)]
+    pub(crate) autostart: Autostart,
     /// Exact Wayland app IDs mapped to numbered tabs.
     #[serde(default)]
     pub(crate) window_groups: HashMap<String, crate::multiplexer::Membership>,
@@ -43,7 +54,9 @@ pub(crate) struct Config {
     /// Shortcuts and per-mode leader modifiers.
     #[serde(default)]
     pub(crate) bindings: BindingsConfig,
-    /// Command providing status blocks for the leader overlay.
+    #[serde(default)]
+    spacebar: toml::Table,
+    /// A managed layer panel or a command providing i3bar blocks.
     #[serde(default)]
     pub(crate) bar: BarConfig,
     /// Clipboard history settings.
@@ -82,9 +95,13 @@ fn parse_history_entries<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u
     Ok(entries)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct BarConfig {
+    pub(crate) visibility: BarVisibility,
+    pub(crate) backend: BarBackend,
+    #[serde(skip)]
+    pub(crate) panel: Option<spacebar::Settings>,
     /// An empty command disables the status provider.
     pub(crate) command: Vec<String>,
     /// Screen edge used by the overlay.
@@ -103,18 +120,46 @@ pub(crate) enum StatusColors {
     Provider,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub(crate) use spacebar::Position as BarPosition;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum BarPosition {
-    Top,
+pub(crate) enum BarVisibility {
     #[default]
-    Bottom,
+    Always,
+    Auto,
+    Leader,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum BarBackend {
+    #[default]
+    Auto,
+    I3bar,
+    LayerShell,
+}
+
+impl BarConfig {
+    pub(crate) fn layer(&self) -> bool {
+        match self.backend {
+            BarBackend::LayerShell => true,
+            BarBackend::I3bar => false,
+            BarBackend::Auto => self.command.first().is_some_and(|name| {
+                name == "spacebar" || std::path::Path::new(name).ends_with("waybar")
+            }),
+        }
+    }
 }
 
 impl Default for BarConfig {
     fn default() -> Self {
         Self {
-            command: vec!["i3status".into()],
+            command: vec!["spacebar".into()],
+            visibility: BarVisibility::Always,
+            backend: BarBackend::Auto,
+            panel: None,
             position: BarPosition::default(),
             font_size: None,
             status_colors: StatusColors::default(),
@@ -122,7 +167,7 @@ impl Default for BarConfig {
     }
 }
 
-/// Cursor and pointer settings for the TTY backend.
+/// Cursor, pointer and hover-focus settings.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct PointerConfig {
@@ -133,8 +178,25 @@ pub(crate) struct PointerConfig {
     /// Libinput acceleration in the range -1.0 to 1.0.
     pub(crate) touchpad_acceleration: f64,
     pub(crate) mouse_acceleration: f64,
+    /// Adaptive is libinput's default. Flat moves the pointer the same
+    /// distance at every speed.
+    pub(crate) mouse_acceleration_profile: AccelerationProfile,
     /// Multiplier for continuous scrolling, independent of cursor acceleration.
     pub(crate) touchpad_scroll_speed: f64,
+    /// Change keyboard focus after hovering a different pane.
+    pub(crate) hover_focus: bool,
+    /// Delay in milliseconds before hover focus changes.
+    pub(crate) hover_focus_delay_ms: u64,
+}
+
+/// Libinput pointer acceleration profile.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(not(feature = "tty"), allow(dead_code))]
+pub(crate) enum AccelerationProfile {
+    #[default]
+    Adaptive,
+    Flat,
 }
 
 impl Default for PointerConfig {
@@ -144,7 +206,10 @@ impl Default for PointerConfig {
             cursor_size: None,
             touchpad_acceleration: 0.3,
             mouse_acceleration: 0.0,
+            mouse_acceleration_profile: AccelerationProfile::Adaptive,
             touchpad_scroll_speed: 1.5,
+            hover_focus: false,
+            hover_focus_delay_ms: 0,
         }
     }
 }
@@ -169,13 +234,53 @@ impl Default for OutputConfig {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub(crate) struct Autostart {
+    pub(crate) commands: Vec<Vec<String>>,
+}
+
+pub(crate) fn validate_command(args: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        args.first().is_some_and(|s| !s.trim().is_empty()),
+        "missing executable"
+    );
+    anyhow::ensure!(
+        !args.iter().any(|arg| arg.contains('\0')),
+        "command must not contain NUL bytes"
+    );
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct BindingsConfig {
+    pub(crate) system: SystemKeys,
     pub(crate) terminal: Option<BindingList>,
     pub(crate) multiplexer: LeaderBindings,
     pub(crate) space: LeaderBindings,
     pub(crate) resize: LeaderBindings,
     #[serde(rename = "move")]
     pub(crate) movement: LeaderBindings,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct SystemKeys {
+    pub(crate) volume_feedback: bool,
+    pub(crate) keys: Vec<SystemKey>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SystemKey {
+    pub(crate) key: String,
+    pub(crate) leader: Option<bool>,
+    #[serde(default)]
+    pub(crate) with: String,
+    #[serde(default)]
+    pub(crate) repeat: bool,
+    #[serde(default)]
+    pub(crate) lock: bool,
+    pub(crate) command: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -296,6 +401,8 @@ impl Default for UiThemeConfig {
 #[serde(default)]
 pub(crate) struct SpaceThemeConfig {
     pub(crate) background: String,
+    /// Center-cropped wallpaper in place of the Space starfield.
+    pub(crate) background_image: Option<std::path::PathBuf>,
     pub(crate) star_dim: String,
     pub(crate) star_medium: String,
     pub(crate) star_bright: String,
@@ -314,6 +421,7 @@ impl Default for SpaceThemeConfig {
     fn default() -> Self {
         Self {
             background: "#111827".into(),
+            background_image: None,
             star_dim: "#39485b".into(),
             star_medium: "#58697e".into(),
             star_bright: "#8292a5".into(),
@@ -415,12 +523,16 @@ pub(crate) struct MultiplexerBinding {
     pub(crate) command: Option<Vec<String>>,
     /// Key that triggers the configured action.
     pub(crate) key: String,
+    /// Set to false to match only the explicit modifiers in `with`.
+    pub(crate) leader: Option<bool>,
     /// Additional modifiers required for this binding.
     #[serde(default)]
     pub(crate) with: String,
     /// Action to invoke when this key combination is pressed.
     pub(crate) action: MultiplexerAction,
-    /// ExecPopup dimensions in percent of the workspace.
+    /// Float this component over the workspace. Defaults to true for the picker.
+    pub(crate) popup: Option<bool>,
+    /// Popup dimensions in percent of the workspace.
     pub(crate) width: Option<u8>,
     pub(crate) height: Option<u8>,
 }

@@ -97,7 +97,8 @@ pub(crate) struct Picker {
 
 impl Picker {
     pub fn load(mode: Mode, current: Option<Name>, sessions: Vec<Entry>) -> anyhow::Result<Self> {
-        let theme = PickerTheme::load()?;
+        let mut theme = PickerTheme::load()?;
+        theme.standalone = mode != Mode::Switch;
         Ok(Self::new(mode, current, sessions, theme))
     }
 

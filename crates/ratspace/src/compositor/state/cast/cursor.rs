@@ -13,7 +13,6 @@ use smithay::{
     utils::{Physical, Size},
 };
 
-#[cfg(feature = "tty")]
 #[derive(Default)]
 pub(super) struct Theme {
     config: PointerConfig,
@@ -21,7 +20,6 @@ pub(super) struct Theme {
     scale: f64,
 }
 
-#[cfg(feature = "tty")]
 impl Theme {
     pub(super) fn clear(&mut self) {
         self.cache.take();
@@ -35,12 +33,9 @@ impl Capture {
         cast
     }
 
-    pub(in crate::compositor::state) fn set_pointer(&mut self, _pointer: &PointerConfig) {
-        #[cfg(feature = "tty")]
-        {
-            self.cursors.config = _pointer.clone();
-            self.cursors.clear();
-        }
+    pub(in crate::compositor::state) fn set_pointer(&mut self, pointer: &PointerConfig) {
+        self.cursors.config = pointer.clone();
+        self.cursors.clear();
     }
 }
 
@@ -51,8 +46,7 @@ pub(super) struct Sprite {
 }
 
 impl State {
-    #[cfg(feature = "tty")]
-    pub(super) fn cast_cursor(&mut self, crop: Rect) -> Option<Sprite> {
+    pub(super) fn cursor_sprite(&mut self, crop: Rect) -> Option<Sprite> {
         let ((x, y), smithay::input::pointer::CursorImageStatus::Named(icon)) =
             self.pointer_cursor()?
         else {
@@ -80,9 +74,23 @@ impl State {
         })
     }
 
-    #[cfg(not(feature = "tty"))]
-    pub(super) fn cast_cursor(&mut self, _: Rect) -> Option<Sprite> {
-        None
+    // A nested Wayland client cannot warp its host cursor. Reuse the XCursor
+    // sprite at the touch position until the host mouse moves again.
+    pub(crate) fn touch_cursor_visible(&self) -> bool {
+        self.touchscreen.cursor_active
+            && !self.locked()
+            && !matches!(self.cast.cursors.cache.get(), Some(None))
+    }
+
+    pub(crate) fn touch_cursor_element(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        scale: f64,
+    ) -> anyhow::Result<Option<MemoryRenderBufferRenderElement<GlesRenderer>>> {
+        let Some(sprite) = self.cursor_sprite(Rect::from_size(self.output_size.into())) else {
+            return Ok(None);
+        };
+        sprite.element(renderer, scale).map(Some)
     }
 }
 
@@ -90,6 +98,7 @@ impl Sprite {
     pub(super) fn element(
         &self,
         renderer: &mut GlesRenderer,
+        scale: f64,
     ) -> anyhow::Result<MemoryRenderBufferRenderElement<GlesRenderer>> {
         Ok(MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -97,7 +106,7 @@ impl Sprite {
             &self.buffer,
             None,
             None,
-            None,
+            Some(self.rect.size.to_f64().to_logical(scale).to_i32_ceil()),
             Kind::Cursor,
         )?)
     }

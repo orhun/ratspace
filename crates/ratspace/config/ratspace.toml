@@ -1,180 +1,30 @@
-[font]
-family = "JetBrainsMono Nerd Font Mono"
-size = 32.0
-
-[keyboard]
-tui_leader = "alt"
-# layout = "fr" # XKB layout, e.g. "de" or "us(dvorak)"
-# options = "caps:escape" # XKB options, e.g. "caps:escape"
-repeat_delay = 180
-repeat_rate = 80
-
-[pointer]
-# cursor_theme = "Adwaita"
-cursor_size = 32
-touchpad_acceleration = 0.3 # from -1.0 to 1.0
-mouse_acceleration = 0.0
-touchpad_scroll_speed = 1.5
+###########
+# Desktop #
+###########
 
 [output]
 max_fps = 60 # Session rendering ceiling, also limited by the attached display.
 scale = 1.0 # TTY only, 1.0 to 4.0. Restart or reattach to apply.
 
-[env]
-TERM = "xterm-256color"
-XDG_SESSION_TYPE = "wayland"
-ELECTRON_OZONE_PLATFORM_HINT = "wayland"
-QT_QPA_PLATFORM = "wayland;xcb"
-# QT_QPA_PLATFORMTHEME = "xdgdesktopportal"
-
-# [window_groups]
-# firefox = [1, 2]
-# spotify = "*"
-# discord = 3
-
-[bar]
-command = ["i3status"]
-position = "top" # top or bottom
-font_size = 22.0
-status_colors = "provider" # theme or provider
-
-[clipboard]
-history_entries = 100 # set to 0 to disable
-persist = false # set to true to keep the history after a reboot, needs a session restart
-
-[notifications]
-enabled = true
-position = "top-right" # top-left, top-right, bottom-left or bottom-right
-timeout = 5 # seconds
-font_size = 26 # pixels
-width = 46 # columns
-margin = 12 # pixels
-max_visible = 3
-
-[bindings.terminal]
-keys = [
-  { key = "c", with = "ctrl|alt", action = "Copy" },
-  { key = "v", with = "ctrl|alt", action = "Paste" },
-  { key = "Space", with = "ctrl|shift", action = "ToggleViMode" },
-]
-
-[bindings.multiplexer]
-leader = "super"
-keys = [
-  { key = "Shift", action = "ShowBar" },
-  { key = "d", action = "Detach" },
-  { key = "n", action = "NewPane" },
-  { key = "n", with = "shift", action = "NewPaneHome" },
-  { key = "p", action = "TogglePin" },
-  { key = "e", action = "EditScrollback" },
-  { key = "c", action = "ToggleComponent", component = "picker" },
-  { key = "y", action = "ToggleComponent", component = "clipboard" },
-  { key = "q", action = "ClosePane" },
-  { key = "q", with = "shift", action = "ClosePane" },
-  { key = "w", action = "CloseWindow" },
-  { key = "t", action = "NewTab" },
-  { key = "t", with = "shift", action = "NewTabHome" },
-  { key = "x", action = "CloseTab" },
-  { key = "]", action = "NextTab" },
-  { key = "[", action = "PreviousTab" },
-  { key = "\\", action = "CycleLayout" },
-  { key = "f", action = "ToggleFloatingPane" },
-  { key = "z", action = "TogglePaneFullscreen" },
-  { key = "h", action = "FocusPreviousPane" },
-  { key = "l", action = "FocusNextPane" },
-  { key = "Left", action = "FocusLeft" },
-  { key = "Right", action = "FocusRight" },
-  { key = "Up", action = "FocusUp" },
-  { key = "Down", action = "FocusDown" },
-  { key = "a", action = "NextAttention" },
-  { key = "a", with = "shift", action = "ReturnFromAttention" },
-  { key = "Enter", action = "SpawnTerminal" },
-  { key = "Enter", with = "shift", action = "ToggleTerminalFocus" },
-  { key = "=", action = "IncreasePaneFontSize" },
-  { key = "-", action = "DecreasePaneFontSize" },
-  { key = "0", action = "ResetPaneFontSize" },
-  { key = "=", with = "shift", action = "IncreaseFontSize" },
-  { key = "-", with = "shift", action = "DecreaseFontSize" },
-  { key = "0", with = "shift", action = "ResetFontSize" },
-  { key = "Space", action = "ToggleSpace" },
-  { key = "r", action = "ResizeMode" },
-  { key = "m", action = "MoveMode" },
-  { key = "1", action = "Tab1" },
-  { key = "2", action = "Tab2" },
-  { key = "3", action = "Tab3" },
-  { key = "4", action = "Tab4" },
-  { key = "5", action = "Tab5" },
-  { key = "6", action = "Tab6" },
-  { key = "7", action = "Tab7" },
-  { key = "8", action = "Tab8" },
-  { key = "9", action = "Tab9" },
-  { key = "1", with = "shift", action = "MovePaneToTab1" },
-  { key = "2", with = "shift", action = "MovePaneToTab2" },
-  { key = "3", with = "shift", action = "MovePaneToTab3" },
-  { key = "4", with = "shift", action = "MovePaneToTab4" },
-  { key = "5", with = "shift", action = "MovePaneToTab5" },
-  { key = "6", with = "shift", action = "MovePaneToTab6" },
-  { key = "7", with = "shift", action = "MovePaneToTab7" },
-  { key = "8", with = "shift", action = "MovePaneToTab8" },
-  { key = "9", with = "shift", action = "MovePaneToTab9" },
-]
-
-[bindings.space]
-leader = "super"
-keys = [
-  { key = "s", action = "Snapshots" },
-  { key = "0", with = "ctrl", action = "ResetView" },
-  { key = "f", action = "ToggleFullscreen" },
-  { key = "Left", action = "PanLeft" },
-  { key = "Right", action = "PanRight" },
-  { key = "Up", action = "PanUp" },
-  { key = "Down", action = "PanDown" },
-  { key = "=", with = "ctrl", action = "ZoomIn" },
-  { key = "-", with = "ctrl", action = "ZoomOut" },
-  { key = "h", with = "shift", action = "MoveLeft" },
-  { key = "l", with = "shift", action = "MoveRight" },
-  { key = "k", with = "shift", action = "MoveUp" },
-  { key = "j", with = "shift", action = "MoveDown" },
-]
-
-# In resize and move modes these keys also work after you release the leader.
-[bindings.resize]
-leader = "super"
-keys = [
-  { key = "Escape", action = "ExitResize" },
-  { key = "Enter", action = "ExitResize" },
-  { key = "h", action = "ResizeLeft" },
-  { key = "l", action = "ResizeRight" },
-  { key = "k", action = "ResizeUp" },
-  { key = "j", action = "ResizeDown" },
-  { key = "Left", action = "ResizeLeft" },
-  { key = "Right", action = "ResizeRight" },
-  { key = "Up", action = "ResizeUp" },
-  { key = "Down", action = "ResizeDown" },
-]
-
-[bindings.move]
-leader = "super"
-keys = [
-  { key = "Escape", action = "ExitMove" },
-  { key = "Enter", action = "ExitMove" },
-  { key = "h", action = "MoveLeft" },
-  { key = "l", action = "MoveRight" },
-  { key = "k", action = "MoveUp" },
-  { key = "j", action = "MoveDown" },
-  { key = "Left", action = "MoveLeft" },
-  { key = "Right", action = "MoveRight" },
-  { key = "Up", action = "MoveUp" },
-  { key = "Down", action = "MoveDown" },
-]
+[font]
+family = "JetBrainsMono Nerd Font Mono"
+size = 32.0
 
 [compositor]
 detach_on_close = false # Set to true to keep programs running after closing the window.
 # file_chooser = "system" # "system" (gtk/kde/lxqt) or "explorer" (built-in Explorer)
 
+[compositor.style]
+border = "rounded" # none, plain, rounded, double, or thick
+active_border_color = "#74879a"
+inactive_border_color = "#465363"
+
 [compositor.animations]
 enabled = true
-# Durations in milliseconds. Use 0 to skip a transition.
+startup = true
+activity_traces = true # Recent terminal output in the pane title.
+orbiting_borders = true # While a program reports work in progress.
+transfer_style = "rat" # rat or dot
 pane_ms = 220
 tab_ms = 220
 window_ms = 200
@@ -186,23 +36,173 @@ transfer_ms = 480
 bar_in_ms = 180
 bar_out_ms = 200
 
-[compositor.style]
-border = "rounded" # none, plain, rounded, double, or thick
-active_border_color = "#74879a"
-inactive_border_color = "#465363"
+[env]
+TERM = "xterm-256color"
+XDG_SESSION_TYPE = "wayland"
+ELECTRON_OZONE_PLATFORM_HINT = "wayland"
+QT_QPA_PLATFORM = "wayland;xcb"
+# QT_QPA_PLATFORMTHEME = "xdgdesktopportal"
+
+[autostart]
+commands = [
+  # ["firefox", "--new-window"],
+]
+
+# Open apps on specific tabs or use "*" for every tab.
+# [window_groups]
+# firefox = [1, 2]
+# spotify = "*"
+# discord = 3
+
+#######################
+# Input and clipboard #
+#######################
+
+[keyboard]
+tui_leader = "alt" # Terminal viewer only
+# layout = "fr" # XKB layout, e.g. "de" or "us(dvorak)"
+# options = "caps:escape" # XKB options, e.g. "caps:escape"
+repeat_delay = 180 # milliseconds
+repeat_rate = 80 # repeats per second
+
+[pointer]
+# cursor_theme = "Adwaita"
+cursor_size = 32
+touchpad_acceleration = 0.3 # from -1.0 to 1.0
+mouse_acceleration = 0.0
+mouse_acceleration_profile = "adaptive" # or "flat" for constant speed
+touchpad_scroll_speed = 1.5
+hover_focus = false
+hover_focus_delay_ms = 0 # 0 to 5000 ms
+
+[clipboard]
+history_entries = 100 # set to 0 to disable
+persist = false # set to true to keep the history after a reboot, needs a session restart
+
+[voice]
+backend = "whisper" # whisper (multilingual) or vosk (streaming)
+vosk_python = "python3" # Python with the vosk package
+vosk_model = "~/.local/share/ratspace/voice/vosk-model-small-en-us-0.15"
+# Local 16 kHz mono PCM input. The provider reads WAV on stdin and prints text.
+device = "" # PipeWire node name, empty uses the default input
+recorder = ["pw-record", "--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"]
+provider = ["whisper-cli", "-m", "{model}", "-l", "{language}", "-t", "2", "-np", "-nt", "-otxt", "-of", "-", "-f", "-"]
+model = "~/.local/share/ratspace/voice/ggml-base.bin"
+languages = ["auto", "en", "de", "tr"] # First entry is the dictation default
+partials = true # Preview speech before you stop
+history = 0 # Recent drafts per Voice pane, in memory only (0 to 100)
+reader = ["espeak-ng", "--stdin"] # Or ["whisrs", "speak", "--text", "-"]
+
+# Screen lock, notifications and status bar
+
+[spacelock]
+idle_seconds = 300 # 0 disables automatic locking
+animation = "random" # background, e.g. saturn, galaxy or eclipse
+shader = "random" # lettering, e.g. moonlight, stardust or solar
+position = "center" # ASCII logo: center, top, bottom, top-left, top-right, bottom-left or bottom-right
+
+[notifications]
+enabled = true
+sound = "space" # space, voice (uses voice.reader), file or off
+muted = false # Press m in Notifications to toggle sound.
+sound_file = "" # e.g. "~/Sounds/ping.ogg" when sound = "file"
+position = "top-right" # top-left, top-right, bottom-left or bottom-right
+timeout = 5 # seconds
+font_size = 26 # pixels
+width = 46 # columns
+margin = 12 # pixels
+max_visible = 3
+
+[bar]
+command = ["spacebar"]
+visibility = "always" # always, auto, leader or hidden
+position = "top" # top or bottom
+font_size = 22.0 # i3bar providers
+status_colors = "provider" # theme or provider
+
+# Spacebar layout and widgets. Each list follows the order shown on screen.
+[spacebar]
+integration = true
+left = ["session", "remotes", "activity", "live"]
+center = ["tabs"]
+right = ["network", "bluetooth", "cpu", "memory", "disk", "volume", "battery", "clock"]
+details = [] # while holding the leader
+
+# Click a system widget to open a pane in the current tab. Use [] to disable.
+[spacebar.on_click]
+network = ["sudo", "impala"]
+bluetooth = ["bluetui"]
+cpu = ["btop"]
+volume = ["wiremix"]
+
+[spacebar.tabs]
+layout_preview = true
+minimap = true
+progress = true
+attention = true
+remote_colors = true
+
+[spacebar.activity]
+max_length = 40
+
+# Set warning = 0 to disable a warning or override its color with warning_color.
+[spacebar.cpu]
+warning = 90 # percent used
+# warning_color = "#f6c453"
+
+[spacebar.memory]
+warning = 90 # percent used
+
+[spacebar.temperature]
+warning = 80 # °C
+
+[spacebar.battery]
+format = "{icon} {percent}% {remaining}"
+warning = 20 # percent remaining
+
+[spacebar.disk]
+paths = ["/"]
+format = "{path} {available} free"
+warning = 5 # percent free
+
+[spacebar.volume]
+warning = 101 # percent
+
+[spacebar.clock]
+format = "%d-%m-%Y %H:%M:%S"
+
+[spacebar.i3status]
+command = ["i3status"]
+
+[spacebar.theme]
+height = 36
+font = "monospace"
+font_size = 24.0
+spacing = 24
+
+stars = true
+twinkle = true
+previews = true
+animate_previews = true
+animate_notices = true
+particles = true # Sparkles around changed items
+
+background = "#111827"
+foreground = "#d6deeb"
+accent = "#f6c453"
+muted = "#91a4bc"
+success = "#a3be8c"
+warning = "#eca09a"
+
+########################
+# Wallpaper and colors #
+########################
 
 [theme]
 # background_image = "~/Pictures/wallpaper.jpg"
 # pane_opacity = 0.8 # 0.0 to 1.0, defaults to 0.8 with an image and 1.0 otherwise
 foreground = "#d6deeb"
 background = "#111827"
-
-[theme.bar]
-text = "#cbd5e1"
-muted = "#8a9aaa"
-active = "#27384d"
-selected = "#273344"
-inactive = "#1b2534"
 
 [theme.ui]
 text = "#cbd5e1"
@@ -211,7 +211,15 @@ active = "#27384d"
 selected = "#273344"
 inactive = "#1b2534"
 
+[theme.bar]
+text = "#cbd5e1"
+muted = "#8a9aaa"
+active = "#27384d"
+selected = "#273344"
+inactive = "#1b2534"
+
 [theme.space]
+# background_image = "~/Pictures/space.jpg" # replaces the starfield
 background = "#111827"
 star_dim = "#39485b"
 star_medium = "#58697e"
@@ -238,3 +246,197 @@ blue = "#a3bcff"
 magenta = "#d6adf5"
 cyan = "#a1e8db"
 white = "#ffffff"
+
+################
+# Key bindings #
+################
+
+# Short commands on the machine with the keyboard, even in a remote session.
+[bindings.system]
+volume_feedback = true # Play a short chirp on volume changes with pw-play.
+keys = [
+  { key = "s", with = "shift", lock = true, command = ["systemctl", "suspend"] },
+  { key = "XF86AudioRaiseVolume", leader = false, repeat = true, command = ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", "1%+"] },
+  { key = "XF86AudioLowerVolume", leader = false, repeat = true, command = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "1%-"] },
+  { key = "XF86AudioMute", leader = false, command = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"] },
+  { key = "XF86AudioMicMute", leader = false, command = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"] },
+  { key = "XF86MonBrightnessUp", leader = false, repeat = true, command = ["light", "-A", "5"] },
+  { key = "XF86MonBrightnessDown", leader = false, repeat = true, command = ["light", "-U", "5"] },
+]
+
+[bindings.terminal]
+keys = [
+  { key = "c", with = "ctrl|alt", action = "Copy" },
+  { key = "v", with = "ctrl|alt", action = "Paste" },
+  { key = "Space", with = "ctrl|shift", action = "ToggleViMode" },
+]
+
+[bindings.multiplexer]
+leader = "super"
+keys = [
+  # Panes and windows
+  { key = "n", action = "NewPane" },
+  { key = "n", with = "shift", action = "NewPaneHome" },
+  { key = "n", with = "ctrl", action = "NewRemotePane" },
+  { key = "n", with = "ctrl|shift", action = "NewRemotePaneHome" },
+  { key = "Enter", action = "SpawnTerminal" },
+  { key = "Enter", with = "shift", action = "ToggleTerminalFocus" },
+  { key = "w", action = "CloseWindow" },
+  { key = "q", action = "ClosePane" },
+  { key = "q", with = "shift", action = "ClosePane" },
+
+  # Focus
+  { key = "h", action = "FocusPreviousPane" },
+  { key = "l", action = "FocusNextPane" },
+  { key = "Left", action = "FocusLeft" },
+  { key = "Right", action = "FocusRight" },
+  { key = "Up", action = "FocusUp" },
+  { key = "Down", action = "FocusDown" },
+
+  # Layout and modes
+  { key = "Space", action = "ToggleSpace" },
+  { key = "\\", action = "CycleLayout" },
+  { key = "f", action = "ToggleFloatingPane" },
+  { key = "z", action = "TogglePaneFullscreen" },
+  { key = "p", action = "TogglePin" },
+  { key = "m", action = "MoveMode" },
+  { key = "r", action = "ResizeMode" },
+
+  # Components and tools
+  { key = "v", action = "Dictate" },
+  { key = "c", action = "ToggleComponent", component = "picker", popup = true },
+  { key = "y", action = "ToggleComponent", component = "clipboard" },
+  { key = ".", action = "ToggleComponent", component = "emoji", popup = true },
+  { key = "e", action = "EditScrollback" },
+  { key = "Shift", action = "ShowBar" },
+
+  # Wi-Fi: https://github.com/pythops/impala
+  { key = "w", with = "shift", action = "ExecPopup", command = ["sudo", "impala"] },
+  # Bluetooth: https://github.com/pythops/bluetui
+  { key = "b", with = "shift", action = "ExecPopup", command = ["bluetui"] },
+  # Volume: https://github.com/tsowell/wiremix
+  { key = "v", with = "shift", action = "ExecPopup", command = ["wiremix"] },
+
+  # Activity and alerts
+  { key = "i", action = "NextActivity" },
+  { key = "a", action = "NextAttention" },
+  { key = "a", with = "shift", action = "ReturnFromAttention" },
+
+  # Tabs
+  { key = "t", action = "NewTab" },
+  { key = "t", with = "shift", action = "NewTabHome" },
+  { key = "x", action = "CloseTab" },
+  { key = "[", action = "PreviousTab" },
+  { key = "]", action = "NextTab" },
+
+  # Switch to a tab
+  { key = "1", action = "Tab1" },
+  { key = "2", action = "Tab2" },
+  { key = "3", action = "Tab3" },
+  { key = "4", action = "Tab4" },
+  { key = "5", action = "Tab5" },
+  { key = "6", action = "Tab6" },
+  { key = "7", action = "Tab7" },
+  { key = "8", action = "Tab8" },
+  { key = "9", action = "Tab9" },
+  { key = "0", action = "Tab10" },
+
+  # Switch to tabs 11 through 20
+  { key = "1", with = "ctrl", action = "Tab11" },
+  { key = "2", with = "ctrl", action = "Tab12" },
+  { key = "3", with = "ctrl", action = "Tab13" },
+  { key = "4", with = "ctrl", action = "Tab14" },
+  { key = "5", with = "ctrl", action = "Tab15" },
+  { key = "6", with = "ctrl", action = "Tab16" },
+  { key = "7", with = "ctrl", action = "Tab17" },
+  { key = "8", with = "ctrl", action = "Tab18" },
+  { key = "9", with = "ctrl", action = "Tab19" },
+  { key = "0", with = "ctrl", action = "Tab20" },
+
+  # Move the focused pane to a tab
+  { key = "1", with = "shift", action = "MovePaneToTab1" },
+  { key = "2", with = "shift", action = "MovePaneToTab2" },
+  { key = "3", with = "shift", action = "MovePaneToTab3" },
+  { key = "4", with = "shift", action = "MovePaneToTab4" },
+  { key = "5", with = "shift", action = "MovePaneToTab5" },
+  { key = "6", with = "shift", action = "MovePaneToTab6" },
+  { key = "7", with = "shift", action = "MovePaneToTab7" },
+  { key = "8", with = "shift", action = "MovePaneToTab8" },
+  { key = "9", with = "shift", action = "MovePaneToTab9" },
+  { key = "0", with = "shift", action = "MovePaneToTab10" },
+
+  # Font size
+  { key = "=", action = "IncreasePaneFontSize" },
+  { key = "-", action = "DecreasePaneFontSize" },
+  { key = "Home", action = "ResetPaneFontSize" },
+  { key = "=", with = "shift", action = "IncreaseFontSize" },
+  { key = "-", with = "shift", action = "DecreaseFontSize" },
+  { key = "Home", with = "shift", action = "ResetFontSize" },
+
+  # Screenshots
+  { key = "Print", leader = false, action = "Screenshot" },
+  { key = "Print", leader = false, with = "shift", action = "ScreenshotRegion" },
+  { key = "Print", action = "ScreenshotPane" },
+
+  # Sessions
+  { key = "l", with = "shift", action = "LockScreen" },
+  { key = "d", with = "shift", action = "Detach" },
+  { key = "r", with = "shift", action = "ReconnectRemote" },
+]
+
+# In Space, these shortcuts take precedence over multiplexer shortcuts.
+[bindings.space]
+leader = "super"
+keys = [
+  # Pan and zoom
+  { key = "Left", action = "PanLeft" },
+  { key = "Right", action = "PanRight" },
+  { key = "Up", action = "PanUp" },
+  { key = "Down", action = "PanDown" },
+  { key = "=", with = "ctrl", action = "ZoomIn" },
+  { key = "-", with = "ctrl", action = "ZoomOut" },
+  { key = "Home", with = "ctrl", action = "ResetView" },
+  { key = "f", with = "shift", action = "ToggleFullscreen" },
+
+  # Move panes
+  { key = "o", action = "OrganizeSpace" },
+  { key = "h", with = "shift", action = "MoveLeft" },
+  { key = "Right", with = "shift", action = "MoveRight" },
+  { key = "k", with = "shift", action = "MoveUp" },
+  { key = "j", with = "shift", action = "MoveDown" },
+
+  # Connections and snapshots
+  { key = "c", with = "shift", action = "ConnectPane" },
+  { key = "s", action = "Snapshots" },
+]
+
+# In move and resize modes, these keys also work after you release the leader.
+[bindings.move]
+leader = "super"
+keys = [
+  { key = "Escape", action = "ExitMove" },
+  { key = "Enter", action = "ExitMove" },
+  { key = "h", action = "MoveLeft" },
+  { key = "l", action = "MoveRight" },
+  { key = "k", action = "MoveUp" },
+  { key = "j", action = "MoveDown" },
+  { key = "Left", action = "MoveLeft" },
+  { key = "Right", action = "MoveRight" },
+  { key = "Up", action = "MoveUp" },
+  { key = "Down", action = "MoveDown" },
+]
+
+[bindings.resize]
+leader = "super"
+keys = [
+  { key = "Escape", action = "ExitResize" },
+  { key = "Enter", action = "ExitResize" },
+  { key = "h", action = "ResizeLeft" },
+  { key = "l", action = "ResizeRight" },
+  { key = "k", action = "ResizeUp" },
+  { key = "j", action = "ResizeDown" },
+  { key = "Left", action = "ResizeLeft" },
+  { key = "Right", action = "ResizeRight" },
+  { key = "Up", action = "ResizeUp" },
+  { key = "Down", action = "ResizeDown" },
+]

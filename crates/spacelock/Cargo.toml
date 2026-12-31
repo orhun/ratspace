@@ -1,0 +1,38 @@
+[package]
+name = "spacelock"
+description = "Animated Wayland screen locker with Linux PAM authentication"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["wayland"]
+preview = ["dep:ratatui"]
+wayland = ["dep:crossterm", "preview", "dep:wayland-protocols", "dep:smithay-client-toolkit", "dep:wayland-client", "dep:clap", "dep:anyhow"]
+
+[[bin]]
+name = "spacelock"
+required-features = ["wayland"]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+bytemuck = "1"
+crossterm = { version = "0.29", optional = true }
+ratatui = { workspace = true, features = ["crossterm"], optional = true }
+pollster = "0.4"
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+wayland-protocols = { version = "0.32", features = ["client"], optional = true }
+clap = { version = "4.6", features = ["derive"], optional = true }
+fastrand = "2"
+font8x8 = "0.3"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+smithay-client-toolkit = { version = "0.20", optional = true }
+wayland-client = { version = "0.31", optional = true }
+xkeysym = "0.2"
+zeroize = "1"
+
+[build-dependencies]
+cc = "1"

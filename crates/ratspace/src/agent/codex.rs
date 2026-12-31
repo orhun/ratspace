@@ -43,7 +43,12 @@ impl<'a> Launch<'a> {
     }
 }
 
-pub(super) fn resolve(proc: &Path, home: &Path, args: &[&OsStr]) -> Match {
+pub(super) fn resolve(
+    proc: &Path,
+    home: &Path,
+    args: &[&OsStr],
+    footer: impl FnOnce() -> Option<String>,
+) -> Match {
     let root = home.join("sessions");
     let direct = open_logs(proc, &root);
     if let [file] = direct.as_slice() {
@@ -64,13 +69,72 @@ pub(super) fn resolve(proc: &Path, home: &Path, args: &[&OsStr]) -> Match {
     } else {
         direct
     };
+    let launch = Launch::from_args(args);
+    if launch == Launch::Picker
+        && args.contains(&OsStr::new("--all"))
+        && let Some(footer) = footer()
+    {
+        // The TUI keeps the launch directory even after switching projects.
+        // Never pick the daemon's newest thread across unrelated projects.
+        return selected_project(home, &footer, &active);
+    }
     select(
         home,
         cwd.as_deref(),
-        Launch::from_args(args),
+        launch,
         &active,
         started(proc).ok_or(WAITING)?,
     )
+}
+
+/// A narrow Codex pane can include the padded border of an adjacent status column.
+pub(crate) fn thread_title(text: &str) -> &str {
+    text.split_once("    │")
+        .map_or(text, |(title, _)| title)
+        .trim()
+}
+
+/// Recognize the model, directory and optional thread name in a Codex status line.
+pub(crate) fn footer(text: &str) -> Option<(&str, Option<&str>)> {
+    text.lines().rev().take(4).find_map(|line| {
+        let mut fields = line.trim().split(" · ");
+        if !fields.next()?.get(..4)?.eq_ignore_ascii_case("gpt-") {
+            return None;
+        }
+        let dir = fields.next()?;
+        if dir != "~" && !dir.starts_with("~/") && !dir.starts_with('/') {
+            return None;
+        }
+        Some((
+            dir,
+            fields.next().map(thread_title).filter(|s| !s.is_empty()),
+        ))
+    })
+}
+
+/// A footer is only a hint. Require an open rollout and a matching project
+/// in Codex's own index, using the thread name to break ties.
+fn selected_project(home: &Path, footer: &str, active: &[PathBuf]) -> Match {
+    if active.is_empty() {
+        return Err(WAITING);
+    }
+    let (dir, name) = self::footer(footer).ok_or(WAITING)?;
+    let cwd = match dir.strip_prefix("~/") {
+        Some(path) => dirs::home_dir().ok_or(WAITING)?.join(path),
+        None if dir == "~" => dirs::home_dir().ok_or(WAITING)?,
+        None if dir.starts_with('/') => PathBuf::from(dir),
+        _ => return Err(WAITING),
+    };
+    let paths = indexed(home, Some(&cwd), None).ok_or(WAITING)?;
+    let open = || paths.iter().filter(|path| active.contains(path));
+    match unique(open()) {
+        Ok(path) => path.ok_or(WAITING),
+        Err(_) => {
+            let name = name.ok_or(AMBIGUOUS)?;
+            let named = indexed(home, None, Some(name)).ok_or(AMBIGUOUS)?;
+            unique(open().filter(|path| named.contains(path)))?.ok_or(AMBIGUOUS)
+        }
+    }
 }
 
 fn daemon_logs(home: &Path, root: &Path) -> Vec<PathBuf> {
@@ -105,6 +169,23 @@ fn session_db(home: &Path) -> Option<Connection> {
     .ok()?;
     db.busy_timeout(Duration::from_millis(40)).ok()?;
     Some(db)
+}
+
+/// Only use an explicit thread name. The index's "title" can be the first prompt.
+pub(crate) fn session_name(path: &Path) -> Option<String> {
+    let home = path
+        .ancestors()
+        .find(|p| p.ends_with("sessions"))?
+        .parent()?;
+    let name: String = session_db(home)?
+        .query_row(
+            "SELECT name FROM threads WHERE rollout_path=?1",
+            [path.to_str()?],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let name = crate::notifications::clean(&name, 96);
+    (!name.is_empty()).then_some(name)
 }
 
 // Only read routing metadata. Usage and models come from the selected log.
@@ -281,6 +362,8 @@ mod tests {
         let home = tmp.path();
         let first = add(home, ID, "first", 1);
         let second = add(home, SECOND, "second", 2);
+        assert_eq!(session_name(&first).as_deref(), Some("first"));
+        assert_eq!(session_name(&second).as_deref(), Some("second"));
         let cwd = Some(Path::new("/work"));
         let since = SystemTime::now() + Duration::from_secs(60);
         let active = std::slice::from_ref(&first);
@@ -349,6 +432,30 @@ mod tests {
         assert_eq!(
             select(home, None, Launch::Explicit(ID), &[], SystemTime::now()),
             Ok(file)
+        );
+    }
+
+    #[test]
+    fn all_projects_picker_requires_an_open_rollout_for_the_visible_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let a = add(home, ID, "first", 1);
+        let b = add(home, SECOND, "second", 2);
+        let footer = "  GPT-6.3-Astra high · /work · first  \n";
+        let both = [a.clone(), b.clone()];
+        assert_eq!(selected_project(home, footer, &both), Ok(a.clone()));
+        assert_eq!(
+            selected_project(home, "GPT-6 high · /work", &both),
+            Err(AMBIGUOUS)
+        );
+        assert_eq!(
+            selected_project(home, "GPT-6 high · /elsewhere", &both),
+            Err(WAITING)
+        );
+        assert_eq!(selected_project(home, footer, &[]), Err(WAITING));
+        assert_eq!(
+            selected_project(home, "some text · /work", &[a]),
+            Err(WAITING)
         );
     }
 

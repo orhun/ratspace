@@ -36,7 +36,7 @@ impl Pane {
 
     /// Foreground jobs and directory changes don't always produce PTY output.
     pub(crate) fn refresh_title(&mut self) -> bool {
-        let Content::Shell { pty, .. } = &self.content else {
+        let Content::Shell { pty, terminal, .. } = &self.content else {
             return false;
         };
         if self.label.is_some() {
@@ -53,7 +53,13 @@ impl Pane {
         let job = (Some(pid) != root)
             .then(|| fs::read_to_string(format!("/proc/{pid}/comm")).ok())
             .flatten();
-        let next = shell(job.as_deref().or(self.command.as_deref()), &cwd);
+        let next = if terminal.statuses.codex_active()
+            && let Some(name) = terminal.codex_session()
+        {
+            format!("Codex · {name}")
+        } else {
+            shell(job.as_deref().or(self.command.as_deref()), &cwd)
+        };
         if next == self.title {
             return false;
         }

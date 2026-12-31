@@ -1,6 +1,10 @@
 //! Read the launching pane or opt into the whole Ratspace workspace.
+mod output;
+mod source;
+pub use output::{Chunk, Exit, Output};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub use source::{Change, Directory, DirectoryEntry, EntryKind, FileContents, Git, GitStatus};
 use std::{
     io::{self, BufRead, BufReader, Write},
     os::unix::net::UnixStream,
@@ -137,7 +141,18 @@ pub fn request(
     params: &Value,
 ) -> io::Result<(Value, BufReader<UnixStream>)> {
     stream.set_read_timeout(Some(
-        if matches!(method, "workspace.import" | "workspace.browse") {
+        if matches!(method, "workspace.send" | "workspace.receive") {
+            Duration::from_secs(150)
+        } else if matches!(
+            method,
+            "workspace.import"
+                | "component.source"
+                | "workspace.spawn"
+                | "workspace.browse"
+                | "workspace.retry"
+                | "snapshot.restore"
+                | "session.upgrade"
+        ) {
             Duration::from_secs(30)
         } else {
             REQUEST_TIMEOUT

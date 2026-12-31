@@ -13,7 +13,7 @@ use super::{
 use ratspace_component::prelude::*;
 use serde_json::json;
 
-const PROMPT: Port<String> = Port::state("prompt");
+pub(super) const PROMPT: Port<String> = Port::state("prompt");
 
 #[derive(PartialEq)]
 enum Source {
@@ -21,6 +21,17 @@ enum Source {
     Image(String),
     Terminal(String, String),
     Text(&'static str, String),
+}
+
+impl Source {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::File(_) => "file",
+            Self::Image(_) => "screenshot",
+            Self::Terminal(..) => "terminal",
+            Self::Text(name, _) => name,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -123,11 +134,41 @@ impl Builder {
             self.auto_publish = false;
             self.target = destinations.first().cloned();
         }
+        self.import_context(&sources);
         self.sources = sources;
         self.destinations = destinations;
         self.review = None;
         self.resolve();
         true
+    }
+
+    // Plain drafts already include all inputs. For explicit templates, insert
+    // newly available context once. Never modify the text on every log update.
+    fn import_context(&mut self, sources: &[Source]) {
+        if !self.draft.contains("{{") || !view::complete(&self.draft) {
+            return;
+        }
+        for source in sources {
+            let key = source.key();
+            if key == "terminal" || self.sources.iter().any(|old| old.key() == key) {
+                continue;
+            }
+            // Runner exposes two views of the same execution. Prefer its failure
+            // when available, and respect a template that already chose one.
+            if matches!(key, "errors" | "latest")
+                && (self.draft.contains("{{errors}}") || self.draft.contains("{{latest}}"))
+            {
+                continue;
+            }
+            let variable = format!("{{{{{key}}}}}");
+            if !self.draft.contains(&variable) && self.draft.len() + 2 + variable.len() <= 4096 {
+                self.auto_publish = false;
+                self.draft.push_str("\n\n");
+                self.draft.push_str(&variable);
+                self.original = None;
+                self.template = 0;
+            }
+        }
     }
 
     fn title(&self, id: &str) -> &str {
@@ -393,6 +434,9 @@ impl Component for Builder {
             }
             KeyCode::Down => self.scroll = self.scroll.saturating_add(1),
             KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Char('c') if self.review.is_some() && key.modifiers.is_empty() => {
+                super::collapse()
+            }
             _ if self.review.is_some() => return false,
             KeyCode::Char(c)
                 if !key
@@ -453,13 +497,14 @@ impl Component for Builder {
         .bold()
         .fg(BLUE)
         .render(title, buf);
+        const SCREENSHOT: &str = "PNG {{screenshot}}";
         let mut labels = self
             .sources
             .iter()
             .map(|s| match s {
                 Source::Terminal(id, _) => self.title(id).to_owned(),
-                Source::Text(name, _) => name.to_string(),
-                Source::Image(_) => "PNG".to_owned(),
+                Source::Text(name, _) => format!("{{{{{name}}}}}"),
+                Source::Image(_) => SCREENSHOT.to_owned(),
                 Source::File(path) => std::path::Path::new(path)
                     .file_name()
                     .unwrap_or_default()
@@ -467,7 +512,7 @@ impl Component for Builder {
                     .replace(char::is_control, ""),
             })
             .collect::<Vec<_>>();
-        labels.sort_by_key(|s| s != "PNG");
+        labels.sort_by_key(|s| s != SCREENSHOT);
         let summary = if labels.is_empty() {
             "Connect a terminal, file or capture".to_owned()
         } else {
@@ -557,4 +602,22 @@ mod tests {
         builder.event(press(KeyCode::F(1)));
         assert!(builder.help);
     }
+}
+
+#[test]
+fn template_imports_runner_output_once_without_submitting() {
+    let mut b = Builder {
+        draft: "Review {{diff}}".into(),
+        auto_publish: true,
+        ..Default::default()
+    };
+    let sources = [Source::Text("latest", "result".into())];
+    b.import_context(&sources);
+    b.import_context(&sources);
+    assert_eq!(b.draft, "Review {{diff}}\n\n{{latest}}");
+    assert!(!b.auto_publish);
+    b.sources = sources.into();
+    b.draft = "Review {{diff}}".into();
+    b.import_context(&[Source::Text("latest", "new".into())]);
+    assert_eq!(b.draft, "Review {{diff}}");
 }

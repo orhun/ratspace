@@ -13,6 +13,7 @@ pub(crate) struct Notice {
     pub content: Notification,
     default_action: bool,
     resident: bool,
+    silent: bool,
     pub withdrawn: bool,
 }
 
@@ -86,6 +87,7 @@ impl Feed {
             if !send(Notice {
                 content: n.clone(),
                 resident: item.resident,
+                silent: item.silent,
                 default_action: item.keys.first().is_some_and(|k| k == "default"),
                 withdrawn: false,
             }) {
@@ -160,6 +162,7 @@ impl Inbox {
         self.notify(
             Incoming {
                 content: Notification {
+                    time: n.time,
                     app: format!("{} · {key}", clean(&n.app, 80)),
                     summary: clean(&n.summary, 160),
                     body: clean(&n.body, 1024),
@@ -176,6 +179,7 @@ impl Inbox {
                     sender: Some(sender.clone()),
                 }),
                 resident: notice.resident,
+                silent: notice.silent,
                 keys,
                 replaces,
                 ..Default::default()

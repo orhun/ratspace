@@ -4,6 +4,7 @@ use crate::config::ThemeConfig;
 use anyhow::{Context, Result, bail};
 use ratatui::{
     buffer::Buffer,
+    layout::Rect,
     style::{Color, Style},
 };
 
@@ -26,12 +27,33 @@ pub(crate) fn draw_space_stars(
     theme: &UiPalette,
     twinkle_strength: u8,
 ) {
+    visit_stars(
+        cells.area,
+        (world_x, world_y),
+        tick,
+        theme,
+        twinkle_strength,
+        |pos, symbol, color| {
+            cells[pos].set_symbol(symbol).set_fg(color);
+        },
+    );
+}
+
+#[optimize(speed)]
+fn visit_stars(
+    area: Rect,
+    (world_x, world_y): (i32, i32),
+    tick: u8,
+    theme: &UiPalette,
+    twinkle_strength: u8,
+    mut paint: impl FnMut((u16, u16), &'static str, Color),
+) {
     const TILE_WIDTH: i64 = 8;
     const TILE_HEIGHT: i64 = 4;
     let left = i64::from(world_x);
     let top = i64::from(world_y);
-    let right = left + i64::from(cells.area.width);
-    let bottom = top + i64::from(cells.area.height);
+    let right = left + i64::from(area.width);
+    let bottom = top + i64::from(area.height);
     if right <= left || bottom <= top {
         return;
     }
@@ -97,9 +119,9 @@ pub(crate) fn draw_space_stars(
                 blend(theme.space_background[1], g),
                 blend(theme.space_background[2], b),
             );
-            let col = cells.area.x + (x - left) as u16;
-            let row = cells.area.y + (y - top) as u16;
-            cells[(col, row)].set_symbol(symbol).set_fg(color);
+            let col = area.x + (x - left) as u16;
+            let row = area.y + (y - top) as u16;
+            paint((col, row), symbol, color);
         }
     }
 }
@@ -155,6 +177,38 @@ impl UiPalette {
         Color::Rgb(r, g, b)
     }
 
+    /// Paint only the gaps in the displayed frame. Stars never become part
+    /// of component text, copied data, remote deltas or the input to a workflow.
+    pub(crate) fn component_sky(&self, cells: &mut Buffer, area: Rect, origin: (i32, i32)) {
+        let background = self.background();
+        let panel = crate::components::PANEL;
+        if background != panel {
+            for pos in area.positions() {
+                let cell = &mut cells[pos];
+                if cell.bg == panel {
+                    cell.set_bg(background);
+                }
+            }
+        }
+        visit_stars(
+            area,
+            origin,
+            0,
+            self,
+            self.twinkle_strength,
+            |(x, y), symbol, color| {
+                let mut clear =
+                    x.saturating_sub(2).max(area.x)..=x.saturating_add(2).min(area.right() - 1);
+                if clear.all(|col| {
+                    let cell = &cells[(col, y)];
+                    cell.bg == background && cell.symbol() == " " && cell.modifier.is_empty()
+                }) {
+                    cells[(x, y)].set_symbol(symbol).set_fg(color);
+                }
+            },
+        );
+    }
+
     pub(crate) fn sky(&self, cells: &mut Buffer, tick: u8) {
         cells.set_style(cells.area, Style::default().bg(self.background()));
         draw_space_stars(
@@ -199,6 +253,34 @@ mod tests {
             animate_stars,
             space_background: [17, 24, 39],
         }
+    }
+
+    #[test]
+    fn component_stars_stay_in_the_gaps_and_follow_a_clipped_pane() {
+        let theme = star_theme(false);
+        let mut frame = Buffer::empty(Rect::new(0, 0, 80, 40));
+        frame.set_style(frame.area, Style::default().bg(crate::components::PANEL));
+        let mut clipped = Buffer::empty(Rect::new(0, 0, 40, 20));
+        clipped.set_style(clipped.area, Style::default().bg(crate::components::PANEL));
+        theme.component_sky(&mut frame, Rect::new(0, 0, 80, 40), (0, 0));
+        theme.component_sky(&mut clipped, Rect::new(0, 0, 40, 20), (17, 8));
+        assert!(clipped.content.iter().any(|c| c.symbol() != " "));
+        for (x, y) in clipped.area.positions().map(|pos| (pos.x, pos.y)) {
+            assert_eq!(frame[(x + 17, y + 8)], clipped[(x, y)]);
+        }
+
+        let mut content = Buffer::empty(frame.area);
+        content.set_style(content.area, Style::default().bg(crate::components::PANEL));
+        for row in content.area.rows() {
+            if row.y % 2 == 0 {
+                content.set_style(row, Style::default().bg(Color::Blue));
+            } else {
+                content.set_string(0, row.y, "界  ".repeat(20), Style::default());
+            }
+        }
+        let before = content.clone();
+        theme.component_sky(&mut content, before.area, (0, 0));
+        assert_eq!(content, before);
     }
 
     #[test]

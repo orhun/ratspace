@@ -1,4 +1,3 @@
-#[cfg(feature = "tty")]
 pub(crate) mod cursor;
 pub(crate) mod headless;
 mod scene;

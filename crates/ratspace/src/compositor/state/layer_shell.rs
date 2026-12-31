@@ -19,7 +19,9 @@ use smithay::{
     },
 };
 
-use super::State;
+use super::{ClientState, State};
+use ratatui::layout::Rect;
+use smithay::reexports::wayland_server::Resource;
 
 delegate_layer_shell!(State);
 
@@ -66,6 +68,7 @@ impl WlrLayerShellHandler for State {
         if self.layer_focus.as_ref() == Some(surface.wl_surface()) {
             self.restore_layer_focus();
         }
+        self.refresh_layer_zone();
         self.update_exclusive_layer_focus();
         self.request_redraw();
     }
@@ -101,13 +104,134 @@ impl State {
             let _ = popup.send_configure();
         }
         if changed_layer {
+            self.refresh_layer_zone();
             self.update_exclusive_layer_focus();
         }
     }
 
-    pub(super) fn arrange_layers(&self) {
+    // Keep the terminal, pointer projection and application layout on the
+    // same physical cell grid. Only whole cells can be given to a PTY.
+    pub(super) fn work_area(&self) -> Rect {
+        let (cols, rows) = self.terminal_size();
+        if self.fullscreen.is_some() {
+            return Rect::new(0, 0, cols, rows);
+        }
+        let [left, mut top, right, mut bottom] = self.layer_insets;
+        if self.legacy_persistent() && self.attachment.is_some() {
+            match self.bar.position {
+                crate::config::BarPosition::Top => top += self.panel_height(),
+                crate::config::BarPosition::Bottom => bottom += self.panel_height(),
+            }
+        }
+        let (cw, ch) = self.terminal_renderer.as_ref().unwrap().cell_pixel_size();
+        let cells = |px: i32, size: usize| {
+            (px.max(0) as usize).div_ceil(size).min(u16::MAX as usize) as u16
+        };
+        let x = cells(left, cw).min(cols.saturating_sub(1));
+        let y = cells(top, ch).min(rows.saturating_sub(1));
+        Rect::new(
+            x,
+            y,
+            (cols - x).saturating_sub(cells(right, cw)).max(1),
+            (rows - y).saturating_sub(cells(bottom, ch)).max(1),
+        )
+    }
+
+    pub(super) fn popup_grid(&self) -> (u16, u16) {
+        if self.space.visible {
+            return self.terminal_size();
+        }
+        let area = self.work_area();
+        (area.width, area.height)
+    }
+
+    pub(super) fn managed_layer(layer: &WlrSurface) -> bool {
+        layer.wl_surface().client().is_some_and(|client| {
+            client
+                .get_data::<ClientState>()
+                .is_some_and(|data| data.managed_panel)
+        })
+    }
+
+    pub(super) fn layer_visible(&self, layer: &LayerSurface) -> bool {
+        self.panel_visible() || !Self::managed_layer(layer.layer_surface())
+    }
+
+    fn layer_margins(&self) -> [i32; 4] {
+        let Some(output) = self.output.as_ref() else {
+            return [0; 4];
+        };
+        let mut map = layer_map_for_output(output);
+        map.cleanup();
+        if map.len() == 0 {
+            // Reserve the first frame too, before the bundled client maps.
+            let mut insets = [0; 4];
+            if self.bar.visibility == crate::config::BarVisibility::Always
+                && self.bar.panel.is_some()
+                && self.status_provider.is_some()
+            {
+                insets[if self.bar.position == crate::config::BarPosition::Top {
+                    1
+                } else {
+                    3
+                }] = self.configured_panel_height();
+            }
+            return insets;
+        }
+        if self.bar.visibility != crate::config::BarVisibility::Always
+            && map
+                .layers()
+                .all(|layer| Self::managed_layer(layer.layer_surface()))
+        {
+            return [0; 4];
+        }
+        let zone = map.non_exclusive_zone();
+        let Some(mode) = output.current_mode() else {
+            return [0; 4];
+        };
+        // LayerMap rounds fractional output dimensions. Space rounds up,
+        // which would otherwise occasionally reserve an extra row or column.
+        let size = output.current_transform().transform_size(
+            mode.size
+                .to_f64()
+                .to_logical(output.current_scale().fractional_scale())
+                .to_i32_round::<i32>(),
+        );
+        let scale = output.current_scale().fractional_scale();
+        [
+            zone.loc.x,
+            zone.loc.y,
+            size.w - zone.loc.x - zone.size.w,
+            size.h - zone.loc.y - zone.size.h,
+        ]
+        .map(|px| (f64::from(px.max(0)) * scale).round() as i32)
+    }
+
+    fn refresh_layer_zone(&mut self) {
+        // Preserve the last attached layout while the host runs headless.
+        if self.detached() {
+            return;
+        }
+        let margins = self.layer_margins();
+        if self.layer_insets == margins {
+            return;
+        }
+        self.layer_insets = margins;
+        if self.terminal_renderer.is_none() {
+            return;
+        }
+        self.pane_animations.clear();
+        self.pending_pane_geometry = None;
+        if let Err(error) = self.resize_terminal() {
+            self.stop_with_error(error);
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn arrange_layers(&mut self) {
         if let Some(output) = &self.output {
             layer_map_for_output(output).arrange();
+            self.layer_insets = self.layer_margins();
         }
     }
 
@@ -125,6 +249,9 @@ impl State {
         let mut elements = Vec::new();
         for kind in layers {
             for layer in map.layers_on(*kind).rev() {
+                if !self.layer_visible(layer) {
+                    continue;
+                }
                 let Some(geometry) = map.layer_geometry(layer) else {
                     continue;
                 };
@@ -149,6 +276,13 @@ impl State {
         let point = Point::<f64, Logical>::from(point);
         for kind in [Layer::Overlay, Layer::Top] {
             for layer in map.layers_on(kind).rev() {
+                // Spacebar displays the Snapshot mode label, but the drag owns the whole canvas.
+                if !self.layer_visible(layer)
+                    || (self.space.snapshots.is_some()
+                        && Self::managed_layer(layer.layer_surface()))
+                {
+                    continue;
+                }
                 let Some(geometry) = map.layer_geometry(layer) else {
                     continue;
                 };
@@ -170,6 +304,7 @@ impl State {
     }
 
     pub(super) fn focus_layer(&mut self, surface: WlSurface) {
+        self.pending_hover = None;
         self.shell_key_repeat = None;
         self.release_popup_grab(Some(&surface));
         self.layer_focus = Some(surface.clone());
@@ -178,6 +313,7 @@ impl State {
     }
 
     pub(super) fn restore_layer_focus(&mut self) {
+        self.pending_hover = None;
         if self.layer_focus.take().is_some() {
             self.release_popup_grab(None);
             let keyboard = self.seat.get_keyboard().expect("keyboard was created");
@@ -189,6 +325,9 @@ impl State {
         let map = layer_map_for_output(self.output.as_ref()?);
         [Layer::Overlay, Layer::Top].into_iter().find_map(|kind| {
             map.layers_on(kind).rev().find_map(|layer| {
+                if !self.layer_visible(layer) {
+                    return None;
+                }
                 let surface = layer.layer_surface().wl_surface();
                 let interactive = with_states(surface, |states| {
                     states

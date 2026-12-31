@@ -20,7 +20,7 @@ type Area = Rectangle<i32, Logical>;
 pub(super) struct PaneFonts {
     cache: FxHashMap<PaneId, Raster>,
     images: FxHashMap<PaneId, (std::sync::Weak<[u8]>, MemoryRenderBuffer)>,
-    layers: Vec<FontLayer>,
+    pub(super) layers: Vec<FontLayer>,
     translucent: bool,
 }
 
@@ -84,10 +84,10 @@ impl PaneFonts {
 // Built-in components use a panel fill instead of the terminal default.
 // In translucent panes let that fill share the grid background, keeping
 // explicit selections and syntax highlights opaque.
-fn reset_panel(cells: &mut Cells, area: Rect) {
+fn reset_panel(cells: &mut Cells, area: Rect, background: ratatui::style::Color) {
     for pos in area.intersection(cells.area).positions() {
         let cell = &mut cells[pos];
-        if cell.bg == crate::components::PANEL {
+        if cell.bg == background || cell.bg == crate::components::PANEL {
             cell.bg = ratatui::style::Color::Reset;
         }
     }
@@ -120,10 +120,10 @@ impl TerminalRenderer {
         };
         let scale = pane.font_scale * fullscreen_scale.unwrap_or(1.0);
         if scale == 1.0 {
-            super::draw_pane(pane, inner, &mut self.cells);
+            super::draw_pane(pane, inner, &mut self.cells, &self.ui);
             self.draw_image(id, pane, rect(inner));
             if self.pane_fonts.translucent && pane.component_frame().is_some() {
-                reset_panel(&mut self.cells, inner);
+                reset_panel(&mut self.cells, inner, self.ui.background());
             }
             if focused
                 && let Some(screen) = pane.terminal()
@@ -160,10 +160,7 @@ impl TerminalRenderer {
         if w <= 0 || h <= 0 {
             return;
         }
-        let factor = (w as f64 * cw as f64 / f64::from(im.width))
-            .min(h as f64 * ch as f64 / f64::from(im.height));
-        let iw = ((factor * f64::from(im.width) / cw as f64).round() as i32).clamp(1, w);
-        let ih = ((factor * f64::from(im.height) / ch as f64).round() as i32).clamp(1, h);
+        let (iw, ih) = crate::components::fit_image(im, (w, h), (cw, ch));
         let full = Area::new(
             (x(r.x) + (w - iw) / 2, y(r.y) + (h - ih) / 2).into(),
             (iw, ih).into(),
@@ -284,9 +281,9 @@ impl TerminalRenderer {
                 None
             }
         } else {
-            draw_component(pane, origin, (cols, rows), &mut raster.cells);
+            draw_component(pane, origin, (cols, rows), &mut raster.cells, &self.ui);
             if self.pane_fonts.translucent {
-                reset_panel(&mut raster.cells, grid);
+                reset_panel(&mut raster.cells, grid, self.ui.background());
             }
             None
         };

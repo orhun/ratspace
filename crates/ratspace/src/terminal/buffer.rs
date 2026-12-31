@@ -106,7 +106,7 @@ pub(crate) fn render_clipped(
     }
 }
 
-fn cell_style(attributes: Attributes, reverse_video: bool) -> Style {
+pub(crate) fn cell_style(attributes: Attributes, reverse_video: bool) -> Style {
     let style = Style::default()
         .fg(color(attributes.foreground()))
         .bg(color(attributes.background()));
@@ -145,6 +145,43 @@ mod tests {
     use super::*;
     use crate::terminal::selection::Selection;
     use ratatui::layout::Rect;
+
+    #[test]
+    fn scrolling_a_wide_emoji_out_of_view_restores_both_cells() {
+        use ratatui_smithay::RatatuiSmithay;
+
+        let mut renderer =
+            RatatuiSmithay::new(240, 180, 24.0, "monospace", [255; 3], [0; 3]).unwrap();
+        let (cols, rows) = renderer.cell_size();
+        let mut term = Terminal::new(cols, rows).unwrap();
+        // One line of scrollback, with the circle just above the viewport.
+        term.process_output(format!("  🟡{}", "\r\n".repeat(rows.into())).as_bytes())
+            .unwrap();
+        let mut cells = RatatuiBuffer::empty(Rect::new(0, 0, cols, rows));
+        let dirty = (0..rows).collect::<Vec<_>>();
+        let mut frame = |scroll, expected| {
+            term.scroll(scroll);
+            cells.reset();
+            render_clipped(&term, (0, 0), (cols, rows), &mut cells);
+            assert_eq!(cells[(2, 0)].symbol(), expected);
+            assert_eq!(cells[(3, 0)].symbol(), " ");
+            renderer.draw(&cells, &dirty, None).unwrap();
+            let mut pixels = Vec::new();
+            renderer
+                .pixels()
+                .clone()
+                .render()
+                .draw(|bytes| {
+                    pixels.extend_from_slice(bytes);
+                    Ok::<_, ()>(Vec::new())
+                })
+                .unwrap();
+            pixels
+        };
+        let empty = frame(0, " ");
+        frame(1, "🟡");
+        assert!(frame(-1, " ") == empty, "emoji left pixels behind");
+    }
 
     #[test]
     fn ascii_and_unicode_keep_styles_and_selection_across_clipping() {

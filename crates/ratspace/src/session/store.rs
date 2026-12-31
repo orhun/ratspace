@@ -31,6 +31,8 @@ pub(crate) struct Desktop {
     pub font: f32,
     pub layout: Option<Layout>,
     pub space: Space,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<super::remote::SavedImport>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -49,6 +51,9 @@ pub(crate) struct Space {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SnapshotFrame {
     pub name: Name,
+    /// Only restored groups own a tab. A selection can span multiple tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_tab: Option<PaneId>,
     pub panes: Vec<PaneId>,
 }
 
@@ -67,7 +72,7 @@ impl Desktop {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             self.version == VERSION,
             "unsupported checkpoint version {}",
@@ -82,6 +87,7 @@ impl Desktop {
         if let Some(layout) = &self.layout {
             layout.validate()?;
         }
+        super::remote::SavedImport::validate(&self.imports, self.layout.as_ref())?;
         let bounded = |(x, y): (f64, f64)| x.abs() < 1e10 && y.abs() < 1e10;
         if let Some(font) = self.space.grid_font {
             ensure!(
@@ -311,6 +317,18 @@ impl Writer {
             !create || saved.is_none(),
             "session '{name}' has a checkpoint, use 'ratspace open {name}' or 'ratspace session forget {name}'"
         );
+        Ok((Self::start(lock, path)?, saved))
+    }
+
+    pub(crate) fn handoff_lock(&self) -> Result<File> {
+        Ok(self.lock.try_clone()?)
+    }
+
+    pub(crate) fn adopt(name: &Name, lock: File) -> Result<Self> {
+        Self::start(lock, directory()?.join(format!("{name}.json")))
+    }
+
+    fn start(lock: File, path: PathBuf) -> Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<Job>(1);
         let target = Arc::new(Mutex::new(Target {
             path,
@@ -350,15 +368,12 @@ impl Writer {
                     }
                 }
             })?;
-        Ok((
-            Self {
-                lock,
-                target,
-                tx,
-                due: Some(Instant::now()),
-            },
-            saved,
-        ))
+        Ok(Self {
+            lock,
+            target,
+            tx,
+            due: Some(Instant::now()),
+        })
     }
 
     pub fn rename(&mut self, lease: &mut super::Lease, name: Name) -> Result<()> {

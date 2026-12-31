@@ -78,7 +78,7 @@ impl State {
             && self.star_interval.is_some()
             && (self.empty_tab_sky()
                 || self.splash.as_ref().is_some_and(|s| s.idle)
-                || (self.space.visible
+                || (self.space_sky()
                     && self.space.transition.is_none()
                     && self.space.exits.is_empty()));
         if let Some(star) = &mut self.meteors.active {
@@ -111,7 +111,7 @@ impl State {
         let t = star.clock.progress(star.frame);
         let rect = star.bounds(t);
         // A pane may have moved into the path since launch.
-        if !(self.space.visible || self.splash.is_some() || self.empty_tab_sky())
+        if !(self.space_sky() || self.splash.is_some() || self.empty_tab_sky())
             || !self.clear_sky(rect)
         {
             return Ok(None);

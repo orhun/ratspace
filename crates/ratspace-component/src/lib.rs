@@ -59,6 +59,13 @@ pub trait Component {
     /// Paint the entire pane. The origin is (0, 0), even in Space.
     fn render(&mut self, buffer: &mut Buffer);
 
+    /// A short, single-line Spacebar summary. Return None to remove it.
+    /// Use existing state here. Ratspace calls this after a render and only
+    /// sends changes. The text is visible to viewers of this workspace.
+    fn compact(&self) -> Option<String> {
+        None
+    }
+
     /// Reusable settings for saved workflows, up to 16 KiB of JSON. Return
     /// null to opt out. Never include secrets, rendered output or live IDs.
     fn snapshot_config(&self) -> serde_json::Value {
@@ -175,6 +182,7 @@ fn drive<C: Component, T>(
     let mut buffer = Buffer::empty(Rect::default());
     let mut encoder = protocol::Encoder::default();
     let mut size = Rect::default();
+    let spacebar = std::env::var_os("RATSPACE_COMPONENT_SPACEBAR").is_some();
     let snapshots = std::env::var_os("RATSPACE_COMPONENT_SNAPSHOTS").is_some();
     for event in events {
         let redraw = match event? {
@@ -210,6 +218,9 @@ fn drive<C: Component, T>(
             component.render(&mut buffer);
             if snapshots {
                 encoder.set_config(component.snapshot_config());
+            }
+            if spacebar {
+                encoder.set_compact(component.compact());
             }
             encoder.send(&mut output, &mut buffer)?;
         }

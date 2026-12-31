@@ -86,6 +86,7 @@ impl State {
 
     /// Capture the outgoing workspace before changing tabs.
     pub(super) fn capture_tab_transition(&mut self) {
+        self.fullscreen_zoom = None;
         self.floating_exit = None;
         self.tab_transition =
             if self.detached() || self.space.visible || self.animations.tab.is_zero() {
@@ -214,6 +215,7 @@ impl State {
         if self.pane_animations.is_empty()
             && self.floating_exit.is_none()
             && self.tab_transition.is_none()
+            && self.fullscreen_zoom.is_none()
             && self.window_fade.is_none()
         {
             self.last_pane_animation_frame = None;
@@ -234,6 +236,13 @@ impl State {
             .is_some_and(|exit| exit.clock.finished(now))
         {
             self.floating_exit = None;
+        }
+        if self
+            .fullscreen_zoom
+            .as_ref()
+            .is_some_and(|zoom| zoom.clock.finished(now))
+        {
+            self.fullscreen_zoom = None;
         }
         let window_fade_finished = self.window_fade.as_ref().is_some_and(|animation| {
             animation.clock.finished(now)
@@ -331,8 +340,7 @@ impl State {
         let Some(multiplexer) = &self.multiplexer else {
             return Vec::new();
         };
-        let (cols, rows) = self.terminal_size();
-        let mut arrangement = multiplexer.arrange(Rect::new(0, 0, cols, rows));
+        let mut arrangement = multiplexer.arrange(self.work_area());
         if let Some(source) = self.dragged_pane {
             if multiplexer.pane_is_floating(source) {
                 if let Some(preview) = self.drag_preview_area

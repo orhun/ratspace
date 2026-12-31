@@ -8,6 +8,7 @@ cp install.sh ../crates/ratspace/config/ratspace.toml "$out/"
 cp -R index.html style.css site.js assets architecture components demo first-look "$out/"
 
 cp ../crates/ratspace/src/notifications/sky.json "$out/demo/"
+cp ../crates/ratspace/src/config/editor/palettes.txt "$out/demo/"
 
 # mdBook gives the template Markdown paths. Share the published page URLs.
 sed -i \

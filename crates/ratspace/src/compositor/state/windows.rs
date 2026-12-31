@@ -52,6 +52,7 @@ impl WindowFit {
 }
 
 /// Maps a window's XDG geometry to its assigned pane, preserving aspect ratio.
+#[derive(Clone, Copy)]
 pub(super) struct WindowMapping {
     bounds: Rectangle<i32, Logical>,
     scale: f64,

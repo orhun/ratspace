@@ -47,27 +47,28 @@ struct SavedComponent {
     name: String,
     scope: Scope,
     sources: Vec<PaneId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    widget_sources: Vec<String>,
     file: Option<String>,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     config: serde_json::Value,
 }
 
 impl Multiplexer {
-    pub(crate) fn save_layout(&self) -> Option<Layout> {
-        self.capture_layout(false)
-    }
-
-    fn capture_layout(&self, workflow: bool) -> Option<Layout> {
+    pub(crate) fn save_layout(&self, exclude: Option<PaneId>) -> Option<Layout> {
         let mut tabs = self.tabs.clone();
         let mut active_tab = self.active_tab;
         let mut panes = Vec::new();
         for (id, pane) in self.panes() {
-            if (!workflow && pane.remote().is_some())
+            if Some(id) == exclude
                 || pane.is_window_only()
-                || matches!(
-                    pane.component_name(),
-                    Some("clipboard" | "picker" | "sessions" | "snapshots" | "remotes")
-                )
+                || pane.remote().is_none()
+                    && matches!(
+                        pane.component_name(),
+                        Some(
+                            "clipboard" | "emoji" | "picker" | "sessions" | "snapshots" | "remotes"
+                        )
+                    )
             {
                 for tab in &mut tabs {
                     if tab.remove_from_layout(id)
@@ -89,6 +90,7 @@ impl Multiplexer {
                     name: name.to_owned(),
                     scope: pane.scope().unwrap_or_default(),
                     sources: pane.sources.clone(),
+                    widget_sources: pane.widget_sources.clone(),
                     file: pane.preview_file(),
                     config: serde_json::Value::Null,
                 });
@@ -136,6 +138,27 @@ impl Multiplexer {
 }
 
 impl Layout {
+    pub(crate) fn prepare_upgrade(&mut self, mux: &Multiplexer) -> Result<()> {
+        for saved in &mut self.panes {
+            if let Some(component) = &mut saved.component {
+                let pane = mux.pane(saved.id).context("component unavailable")?;
+                anyhow::ensure!(
+                    Builtin::recognizes(&component.name),
+                    "close external components before upgrading"
+                );
+                component.config = pane.component_config().cloned().unwrap_or_default();
+                saved.cwd = pane.working_directory();
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_leaf(&self, id: PaneId) -> bool {
+        self.panes
+            .iter()
+            .any(|p| p.id == id && p.component.is_none() && p.resume.is_none())
+    }
+
     pub(crate) fn resolve(&mut self) {
         for pane in &mut self.panes {
             if pane.component.is_none()
@@ -162,6 +185,7 @@ impl Layout {
         self,
         host: &PaneHost,
         (cols, rows): (u16, u16),
+        mut existing: BTreeMap<PaneId, Pane>,
         content: impl Fn(Rect) -> Rect,
     ) -> Result<Multiplexer> {
         // Only the active tab gets a regular resize pass. Initialize the
@@ -188,7 +212,9 @@ impl Layout {
             let cwd = cwd
                 .or_else(|| dirs::home_dir().filter(|p| p.is_dir()))
                 .unwrap_or_else(|| PathBuf::from("/"));
-            let mut pane = if let Some(c) = saved.component {
+            let mut pane = if let Some(pane) = existing.remove(&id) {
+                pane
+            } else if let Some(c) = saved.component {
                 let name = match c.name.as_str() {
                     "preview" | "artifacts" => "explorer",
                     "activity" => "notifications",
@@ -204,6 +230,7 @@ impl Layout {
                 let mut pane = Pane::component(launch, &cwd, host, id, c.sources.first().copied())?;
                 pane.restore_component_config(c.config)?;
                 pane.sources = c.sources;
+                pane.widget_sources = c.widget_sources;
                 pane.resize(cols, rows)?;
                 pane
             } else {

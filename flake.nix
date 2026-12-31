@@ -1,5 +1,5 @@
 {
-  description = "Ratspace — a terminal-first Wayland desktop";
+  description = "A programmable desktop accessible from anywhere 🐀🌌";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -51,6 +51,7 @@
             libgbm
             libinput
             libxkbcommon
+            pam
             pixman
             seatd
             udev
@@ -126,7 +127,7 @@
               passthru.providedSessions = [ "ratspace" ];
               meta = {
                 mainProgram = "ratspace";
-                description = "Terminal-first Wayland desktop with a built-in multiplexer";
+                description = "A programmable desktop accessible from anywhere 🐀🌌";
               };
             }
           );

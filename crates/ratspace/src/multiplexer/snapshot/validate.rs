@@ -89,6 +89,7 @@ impl Layout {
                 ensure!(
                     (matches!(c.name.as_str(), "preview" | "artifacts")
                         || Builtin::recognizes(&c.name)
+                        || crate::config::registered_id(&c.name).is_some()
                         || (std::path::Path::new(&c.name).is_absolute()
                             && !c.name.chars().any(char::is_control)))
                         && c.file.as_ref().is_none_or(|file| matches!(
@@ -97,6 +98,12 @@ impl Layout {
                         ) && std::path::Path::new(file)
                             .is_absolute()
                             && !file.contains('\0'))
+                        && c.widget_sources.len() <= 32
+                        && c.widget_sources.iter().all(|n| !n.is_empty()
+                            && n.len() <= 256
+                            && !n.chars().any(char::is_control))
+                        && c.widget_sources.iter().collect::<FxHashSet<_>>().len()
+                            == c.widget_sources.len()
                         && c.sources.iter().collect::<FxHashSet<_>>().len() == c.sources.len()
                         && c.sources
                             .iter()

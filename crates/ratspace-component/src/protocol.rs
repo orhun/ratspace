@@ -14,6 +14,18 @@ pub const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2)
 /// Largest grid accepted by a component during a resize.
 pub const MAX_CELLS: u32 = 262_144;
 pub const MAX_CONFIG: usize = 16 * 1024;
+const MAX_COMPACT: usize = 160;
+
+/// Keep component labels short, including those received from a remote host.
+pub fn compact_line(mut text: String) -> String {
+    text.truncate(text.floor_char_boundary(MAX_COMPACT));
+    if text.contains(char::is_control) {
+        text = text.replace(char::is_control, " ");
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -116,12 +128,22 @@ impl Image {
 pub struct Encoder {
     config: serde_json::Value,
     config_changed: bool,
+    compact: String,
+    compact_changed: bool,
     previous: Buffer,
     image: Option<Image>,
     bytes: Vec<u8>,
 }
 
 impl Encoder {
+    pub(super) fn set_compact(&mut self, value: Option<String>) {
+        let text = compact_line(value.unwrap_or_default());
+        if self.compact != text {
+            self.compact = text;
+            self.compact_changed = true;
+        }
+    }
+
     pub fn set_config(&mut self, config: serde_json::Value) {
         if self.config != config {
             self.config = config;
@@ -173,6 +195,13 @@ impl Encoder {
             packet[4] |= 8;
             packet.extend((bytes.len() as u16).to_le_bytes());
             packet.extend(bytes);
+        }
+        // Bit 4 is negotiated through RATSPACE_COMPONENT_SPACEBAR. An empty
+        // string clears a previously published summary.
+        if std::mem::take(&mut self.compact_changed) {
+            packet[4] |= 16;
+            packet.push(self.compact.len() as u8);
+            packet.extend_from_slice(self.compact.as_bytes());
         }
         if flag == 2
             && let Some(im) = &image
@@ -245,6 +274,7 @@ impl Encoder {
 
 /// Decoded off the compositor thread. A delta only allocates cells it changes.
 pub struct Update {
+    pub compact: Option<String>,
     pub config: Option<serde_json::Value>,
     pub image: Option<Option<Image>>,
     area: Rect,
@@ -300,7 +330,20 @@ pub fn read_frame(reader: &mut impl Read, scratch: &mut Vec<u8>) -> io::Result<U
     } else {
         None
     };
-    let image = match flags & !9 {
+    let compact = if flags & 16 != 0 {
+        let [len] = take::<1>(&mut data)?;
+        let bytes = data
+            .split_off(..usize::from(len))
+            .ok_or(ErrorKind::InvalidData)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| ErrorKind::InvalidData)?;
+        if text.len() > MAX_COMPACT || text.contains(char::is_control) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Some(text.to_owned())
+    } else {
+        None
+    };
+    let image = match flags & !25 {
         0 => None,
         4 => Some(None),
         2 => {
@@ -365,6 +408,7 @@ pub fn read_frame(reader: &mut impl Read, scratch: &mut Vec<u8>) -> io::Result<U
         }
     }
     Ok(Update {
+        compact,
         config,
         area,
         full,

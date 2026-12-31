@@ -39,7 +39,7 @@ impl Capture {
     fn finish(self, state: &mut State, result: Result<image::RgbaImage>) {
         match self.reply {
             Reply::Screenshot(tx) => {
-                let _ = tx.send(result.map(Screenshot::Window));
+                tx.send(result.map(Screenshot::Window));
             }
             Reply::Viewer { peer, pane } => state.stream_picture(peer, pane, result.ok()),
         }
@@ -55,17 +55,23 @@ impl State {
         if req.method == "pane.screenshot" {
             let pane = super::PaneId::from_external(req.numeric_id("pane")?)
                 .and_then(|id| self.multiplexer.as_ref()?.pane(id))
-                .filter(|p| p.is_open() && p.terminal().is_some())
-                .ok_or_else(|| RpcError::invalid("expected a live terminal pane"))?;
+                .filter(|p| {
+                    p.is_open() && (p.terminal().is_some() || p.component_frame().is_some())
+                })
+                .ok_or_else(|| {
+                    RpcError::invalid(
+                        "expected a live terminal or a component with a rendered frame",
+                    )
+                })?;
             let (w, h) = pane.size();
             if usize::from(w) * usize::from(h) > 131072 {
-                return Err(RpcError::invalid("terminal grid too large"));
+                return Err(RpcError::invalid("pane grid too large"));
             }
             let renderer = self
                 .terminal_renderer
                 .as_ref()
                 .ok_or_else(|| RpcError::invalid("display unavailable"))?;
-            let _ = reply.send(Ok(renderer.terminal_frame(pane, self.space.mux_font_size)));
+            reply.send(Ok(renderer.pane_frame(pane, self.space.mux_font_size)));
             return Ok(serde_json::Value::Null);
         }
         let (_, surface) = self.app_target(req)?;

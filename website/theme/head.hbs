@@ -17,7 +17,50 @@
 {{/if}}
 <script defer src="https://umami.orhun.dev/script.js" data-website-id="5d2e5489-caa7-475b-92a9-470005d75c2c"></script>
 <script type="module">
-    if (document.getElementById('component-picker')) import('{{path_to_root}}../demo/components.js')
+    // Keep links from published release notes and older guides working.
+    function followSection() {
+        const page = document.querySelector('main h1')?.id
+        const id = location.hash.slice(1)
+        if (!id) return
+        const section = document.getElementById(id)
+        if (section) {
+            if (section.matches('details')) section.open = true
+            return
+        }
+        if (page === 'configuration') {
+            if (id === 'x11-applications') location.replace('./#x11-applications')
+            else if (['key-bindings', 'panes-and-windows', 'tabs', 'space', 'components-and-activity',
+                'system-and-sessions', 'terminal', 'vi-mode', 'screenshots'].includes(id)) {
+                location.replace('key-bindings.html' + location.hash)
+            }
+        }
+        if (page === 'api-and-cli' && ['move-a-window-with-the-keyboard', 'group-apps-automatically'].includes(id)) {
+            location.replace(id === 'group-apps-automatically' ? 'configuration.html' + location.hash : 'key-bindings.html#tabs')
+        }
+        if (page === 'component-sdk' && ['build-a-component', 'your-first-component', '1-run-the-counter',
+            '2-listen-for-a-file', '3-connect-explorer'].includes(id)) {
+            location.replace('build-a-component.html' + location.hash)
+        }
+        if (page === 'api-reference' && ['display-protocol', 'session-stream'].includes(id)) {
+            location.replace('wire-protocol.html' + location.hash)
+        }
+    }
+    followSection()
+    addEventListener('hashchange', followSection)
+
+    // On phones, each API method gets a block with its own field labels.
+    for (const table of document.querySelectorAll('#api-reference ~ .table-wrapper table')) {
+        const headers = table.tHead.rows[0].cells
+        if (headers.length !== 3) continue
+        table.classList.add('api-methods')
+        for (const row of table.tBodies[0].rows) {
+            for (const i of [1, 2]) row.cells[i].dataset.label = headers[i].textContent
+        }
+    }
+
+    if (document.getElementById('config-demo')) import('{{path_to_root}}../demo/configuration.js')
+    if (document.getElementById('widget-demo')) import('{{path_to_root}}../demo/connections.js')
+    if (document.querySelector('.component-demo')) import('{{path_to_root}}../demo/components.js')
     if (document.querySelector('[data-remote-demo]')) {
         const style = document.createElement('link')
         style.rel = 'stylesheet'

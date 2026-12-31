@@ -30,6 +30,7 @@ pub(super) fn crop(grid: &Buffer, r: Rect) -> (u16, u16) {
 
 impl View {
     pub(super) fn draw(&mut self, b: &mut Buffer) {
+        self.animating_connector = false;
         let Some(meta) = &self.meta else { return };
         if b.area.width < 3 || b.area.height < 2 {
             return;
@@ -62,6 +63,7 @@ impl View {
                             .and_then(|s| s.changed)
                             .map(|t| t.elapsed().as_secs_f32() / 0.32)
                             .unwrap_or(1.);
+                        self.animating_connector |= progress < 1.;
                         connector(b, a, z, progress);
                     }
                 }
@@ -69,7 +71,7 @@ impl View {
         }
         let kitty = self.kitty_pane();
         for r in &self.regions {
-            let Some(pane) = meta.panes.iter().find(|p| p.id == r.id) else {
+            let Some(pane) = self.pane_index.get(&r.id).map(|&i| &meta.panes[i]) else {
                 continue;
             };
             let area = r.area;
@@ -134,8 +136,11 @@ impl View {
                 Style::new().fg(GOLD),
             );
         }
-        let status = if self.confirm.is_some() {
-            format!(" [c] Close on {}   [Esc] Cancel", meta.host)
+        let status = if self.offline {
+            for cell in &mut b.content {
+                cell.modifier.insert(Modifier::DIM);
+            }
+            format!(" Reconnecting…  {}+Shift+D detach", self.leader_name())
         } else if let Some(mode) = self.mode {
             format!(
                 " {} · arrows or hjkl · Esc to finish",
@@ -158,10 +163,13 @@ impl View {
                 .collect::<Vec<_>>()
                 .join("  ");
             format!(
-                " {tabs}   {}:{}  {}",
+                " {tabs}   {}:{}  {}{}",
                 meta.host,
                 meta.session,
-                if self.space { "Space" } else { "" }
+                if self.space { "Space  " } else { "" },
+                self.latency
+                    .map(|ms| format!("{ms} ms"))
+                    .unwrap_or_default()
             )
         };
         let (end, y) = b.set_stringn(
@@ -169,11 +177,11 @@ impl View {
             b.area.height - 1,
             status.replace(char::is_control, ""),
             b.area.width as usize,
-            Style::new().fg(GOLD).bg(SKY),
+            Style::new().fg(GOLD).bg(SKY).remove_modifier(Modifier::DIM),
         );
         if self.help_offset.is_some() {
             self.draw_help(b);
-        } else if self.confirm.is_none() && self.mode.is_none() && self.notice.is_none() {
+        } else if !self.offline && self.mode.is_none() && self.notice.is_none() {
             let leader = self.leader_name();
             let hint = "+? Help ";
             let x = b

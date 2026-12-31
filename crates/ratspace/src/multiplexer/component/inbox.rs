@@ -43,6 +43,9 @@ impl Inbox {
                     })
                     .for_each(drop);
             }
+            // Leave room for completion signals even during an output burst.
+            Update::Data(next) if next.port.kind == Kind::Signal && queue.len() < CAPACITY + 16 => {
+            }
             Update::Data(_) if queue.len() >= CAPACITY => return None,
             Update::Data(_) => {}
         }
@@ -110,11 +113,12 @@ mod tests {
             );
         }
         assert_eq!(inbox.push(sample(Port::stream("sample"), 100)), None);
+        assert_eq!(inbox.push(sample(Port::signal("done"), 1)), Some(false));
         for n in 1..=100 {
             assert_eq!(inbox.push(sample(Port::state("progress"), n)), Some(false));
         }
         let items = inbox.take();
-        assert_eq!(items.len(), CAPACITY + 1);
+        assert_eq!(items.len(), CAPACITY + 2);
         assert!(matches!(items.last(), Some(Update::Data(message)) if message.sequence == 100));
         assert_eq!(inbox.push(sample(Port::signal("reset"), 1)), Some(true));
         assert_eq!(inbox.push(sample(Port::signal("reset"), 2)), Some(false));

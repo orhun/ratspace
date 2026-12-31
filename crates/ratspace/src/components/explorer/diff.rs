@@ -1,6 +1,6 @@
 //! A live review of the working tree, sharing Explorer's Git scan, file list and renderer.
 use super::{Explorer, Project};
-use crate::components::{FILE, REFRESH};
+use crate::components::{FILE, automation};
 use ratspace_component::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +37,10 @@ impl Diff {
         let mut project = Project::new(cwd);
         project.changed_only = true;
         let mut diff = Self {
-            browser: Explorer::new(project),
+            browser: Explorer {
+                embedded: true,
+                ..Explorer::new(project)
+            },
             list: false,
             stamp: None,
             counts: (0, 0),
@@ -83,7 +86,7 @@ impl Diff {
 
     fn refresh(&mut self) -> bool {
         if let Ok(inputs) = workspace::inputs()
-            && let Some(cwd) = inputs.into_iter().find_map(|i| i.cwd)
+            && let Some(cwd) = inputs.into_iter().find_map(automation::project_directory)
             && cwd != self.browser.project.cwd
             && cwd.is_dir()
         {
@@ -124,6 +127,15 @@ impl Diff {
 }
 
 impl Component for Diff {
+    fn compact(&self) -> Option<String> {
+        let (added, removed) = self.counts;
+        Some(if self.browser.preview.is_some() {
+            format!("Diff +{added} −{removed}")
+        } else {
+            format!("Diff · {} files", self.browser.project.count())
+        })
+    }
+
     fn snapshot_config(&self) -> serde_json::Value {
         serde_json::json!({"list": self.list, "tree": self.browser.snapshot_config()})
     }
@@ -138,7 +150,7 @@ impl Component for Diff {
     }
 
     fn ports(&self) -> Ports {
-        Ports::new().input(FILE).input(REFRESH).output(FILE)
+        automation::project_inputs().input(FILE).output(FILE)
     }
 
     fn message(&mut self, msg: &PortMessage) -> bool {
@@ -155,7 +167,7 @@ impl Component for Diff {
                 return true;
             }
         }
-        matches!(REFRESH.read(msg), Ok(Some(()))) && self.refresh()
+        automation::project_update(msg) && self.refresh()
     }
 
     fn tick(&mut self) -> bool {
@@ -170,7 +182,7 @@ impl Component for Diff {
                     self.stamp = None;
                     return self.refresh();
                 }
-                KeyCode::Char('c') => {
+                KeyCode::Char('C') => {
                     if self.list {
                         self.browser.filter();
                     }
@@ -227,7 +239,7 @@ impl Component for Diff {
                 .fg(super::BLUE),
                 format!("+{plus} ").fg(super::GREEN),
                 format!("-{minus}").fg(super::RED),
-                "   [ ] files   c tree   d diff".fg(super::MUTED),
+                "   [ ] files   C tree   d diff".fg(super::MUTED),
             ])
             .render(row, buf);
         }
@@ -253,7 +265,7 @@ mod tests {
         std::fs::write(&path, "first").unwrap();
         let mut diff = Diff::new(dir.path());
         assert_eq!(diff.browser.preview.as_ref().unwrap().lines, ["+first"]);
-        assert!(diff.event(Event::Key(KeyCode::Char('c').into())));
+        assert!(diff.event(Event::Key(KeyCode::Char('C').into())));
         assert!(diff.list && diff.browser.preview.is_none());
         assert!(diff.event(Event::Key(KeyCode::Char('d').into())));
         assert!(!diff.list && diff.browser.preview.is_some());

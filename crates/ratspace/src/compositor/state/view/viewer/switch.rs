@@ -41,13 +41,14 @@ impl State {
         let focus = self.host_clipboard_focus();
         if let Some(focused) = focus {
             next.send(Request::Clipboard)?;
-            next.send(Request::Focus(focused))?;
+            next.send(Request::Focus(focused && !self.locked()))?;
         }
         if let Some(keyboard) = self.seat.get_keyboard() {
             next.send(Request::CapsLock(keyboard.modifier_state().caps_lock))?;
         }
         next.switching = true;
         let next = next.watch()?;
+        self.cancel_touches();
         self.viewer = Some(next);
         #[cfg(feature = "tty")]
         self.activate_tty_portals();
@@ -223,6 +224,9 @@ impl State {
     }
 
     pub(crate) fn close_output(&mut self) {
+        if self.locked() {
+            return;
+        }
         // A second close can still exit if the host is unresponsive.
         if self
             .viewer

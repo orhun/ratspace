@@ -5,6 +5,7 @@ mod cursor;
 mod picker;
 mod portal;
 mod protocol;
+mod screenshot;
 mod source;
 pub(crate) use portal::choose;
 pub(super) use protocol::register;
@@ -29,19 +30,21 @@ struct Grant {
 
 type Rect = Rectangle<i32, Physical>;
 
-struct PendingScreenshot {
-    id: u64,
-    source: Source,
-    reply: async_channel::Sender<ScreenshotReply>,
+enum PendingScreenshot {
+    Local(Source),
+    Portal {
+        id: u64,
+        source: Source,
+        reply: async_channel::Sender<ScreenshotReply>,
+    },
 }
 
 #[derive(Default)]
 pub(super) struct Capture {
-    #[cfg(feature = "tty")]
     cursors: cursor::Theme,
     managers: Vec<(i32, protocol::Manager)>,
     picker: Option<Box<Picker>>,
-    pending_screenshot: Option<PendingScreenshot>,
+    screenshot: Option<PendingScreenshot>,
     grant: Option<Grant>,
     streams: Vec<Stream>,
     release: Option<u32>,
@@ -64,11 +67,7 @@ struct Stream {
 
 impl Capture {
     pub(super) fn active(&self) -> bool {
-        !self.streams.is_empty()
-    }
-
-    pub(super) fn has_pending_screenshot(&self) -> bool {
-        self.pending_screenshot.is_some()
+        self.screenshot.is_some() || !self.streams.is_empty()
     }
 
     pub(super) fn cursor_moved(&mut self) -> bool {
@@ -83,7 +82,6 @@ impl Capture {
     }
 
     pub(super) fn stop(&mut self) {
-        #[cfg(feature = "tty")]
         self.cursors.clear();
         for s in self.streams.drain(..) {
             if s.session.is_alive() {
@@ -91,7 +89,7 @@ impl Capture {
             }
         }
         self.picker = None;
-        self.pending_screenshot = None;
+        self.screenshot = None;
         self.grant = None;
         self.release = None;
         self.release_button = false;
@@ -101,6 +99,9 @@ impl Capture {
 impl State {
     // Called after presentation, never while a new scene is being composed.
     pub(super) fn present_cast(&mut self, changed: bool) {
+        if let Some(screenshot) = self.cast.screenshot.take() {
+            self.capture_screenshot(screenshot);
+        }
         let mut streams = std::mem::take(&mut self.cast.streams);
         streams.retain_mut(|s| {
             if !s.session.is_alive() {
@@ -119,7 +120,7 @@ impl State {
                     s.session.stopped();
                     false
                 }
-                source::Bounds::Hidden => true,
+                source::Bounds::Hidden | source::Bounds::Clipped(_) => true,
                 source::Bounds::Visible(rect) => {
                     let size = (rect.size.w, rect.size.h);
                     if size != s.size {
@@ -139,8 +140,7 @@ impl State {
                 }
             }
         });
-        #[cfg(feature = "tty")]
-        if streams.is_empty() {
+        if streams.is_empty() && !self.touchscreen.cursor_active {
             self.cast.cursors.clear();
         }
         self.cast.streams = streams;

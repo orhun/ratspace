@@ -81,7 +81,7 @@ fn nested_git_project_reports_staged_unstaged_deleted_and_new_files() {
     fs::remove_file(root.join("removed")).unwrap();
     let mut app = Explorer::new(Project::new(&root.join("src")));
     assert_eq!(app.project.root, root);
-    app.event(press(KeyCode::Char('c')));
+    app.event(press(KeyCode::Char('C')));
     assert_eq!(app.tree.entries.len(), 3);
     fs::write(root.join("new"), "untracked\n").unwrap();
     assert!(app.tick());
@@ -201,4 +201,31 @@ fn sorting_by_time_preserves_selection_and_does_not_move_directories_below_files
     assert_eq!(app.tree.entries[1].path, Path::new("b"));
     assert_eq!(app.tree.cursor, 2);
     assert!(app.tree.entries[2].modified.is_some());
+}
+
+#[test]
+fn terminal_uses_the_selected_directory_or_a_files_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Explorer::new(Project::new(dir.path()));
+    assert_eq!(app.selected_directory(), dir.path());
+
+    let folder = dir.path().join("some files");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("file"), "text").unwrap();
+    app.rebuild();
+    assert_eq!(app.selected_directory(), folder);
+    app.open(0, false);
+    app.tree.cursor = 1;
+    assert_eq!(app.selected_directory(), folder);
+    app.open(1, false);
+    assert_eq!(app.selected_directory(), folder);
+
+    assert!(terminal_key(&KeyEvent::new(
+        KeyCode::Char('t'),
+        KeyModifiers::NONE
+    )));
+    assert!(!terminal_key(&KeyEvent::new(
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL
+    )));
 }

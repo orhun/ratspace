@@ -13,6 +13,7 @@ pub(crate) struct PaneHost {
     pub headless: bool,
     pub tty: bool,
     pub portal_active: bool,
+    pub components: crate::config::Components,
     pub display: OsString,
     pub x11_display: Option<String>,
     pub activation: Option<RefCell<XdgActivationState>>,
@@ -93,7 +94,7 @@ impl PaneHost {
         Some(token.to_string())
     }
 
-    fn set_workspace_env(&self, command: &mut Command) {
+    pub(crate) fn set_workspace_env(&self, command: &mut Command) {
         command
             .envs(&self.environment)
             .env_remove("WAYLAND_SOCKET")
@@ -127,21 +128,28 @@ impl PaneHost {
             Some(id) => self.set_pane_env(&mut command, id),
             None => self.set_workspace_env(&mut command),
         }
-        command.stdin(Stdio::null()).stdout(Stdio::null());
+        Self::launch_background(command);
+    }
+
+    pub(crate) fn launch_background(command: Command) {
         if let Err(error) = std::thread::Builder::new()
             .name("ratspace-exec".into())
-            .spawn(move || {
-                let status = command.status();
-                let program = command.get_program().to_string_lossy();
-                match status {
-                    Ok(status) if status.success() => {}
-                    Ok(status) => eprintln!("ratspace: {program} exited with {status}"),
-                    Err(error) => eprintln!("ratspace: run {program}: {error}"),
-                }
-            })
+            .spawn(move || Self::wait_background(command))
         {
             eprintln!("ratspace: launch command: {error}");
         }
+    }
+
+    pub(crate) fn wait_background(mut command: Command) -> bool {
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        let status = command.status();
+        let program = command.get_program().to_string_lossy();
+        match status {
+            Ok(status) if status.success() => return true,
+            Ok(status) => eprintln!("ratspace: {program} exited with {status}"),
+            Err(error) => eprintln!("ratspace: run {program}: {error}"),
+        }
+        false
     }
 
     pub fn output_channel<T>(&self, capacity: usize) -> (OutputSender<T>, Receiver<T>) {

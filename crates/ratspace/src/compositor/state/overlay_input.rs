@@ -8,7 +8,7 @@ use smithay::backend::input::{
 use super::State;
 
 impl State {
-    fn status_hit(&self, point: (f64, f64)) -> Option<(usize, f64, f64, f64, f64)> {
+    pub(super) fn status_hit(&self, point: (f64, f64)) -> Option<(usize, f64, f64, f64, f64)> {
         let (_, (width, height), _, opacity) = self.status_overlay()?;
         let scale = self.output.as_ref()?.current_scale().fractional_scale();
         let left = f64::from(self.output_size.0) - width as f64;
@@ -72,7 +72,7 @@ impl State {
         if let Some(instance) = &block.instance {
             event["instance"] = serde_json::json!(instance);
         }
-        if let Some(source) = &mut self.status_provider {
+        if let Some(super::bar::Source::I3(source)) = &mut self.status_provider {
             source.provider.click(&event);
         }
         true
@@ -82,12 +82,18 @@ impl State {
         &mut self,
         event: InputEvent<I>,
     ) -> Option<InputEvent<I>> {
+        if self.minimap_motion(&event) {
+            return None;
+        }
         match event {
             InputEvent::PointerButton { event } => {
                 let code = event.button_code();
                 if event.state() == ButtonState::Released
                     && self.overlay_pointer_buttons.remove(&code)
                 {
+                    if event.button() == Some(MouseButton::Left) {
+                        self.minimap_release();
+                    }
                     return None;
                 }
                 let point = self.pointer_location.unwrap_or((0.0, 0.0));
@@ -98,7 +104,14 @@ impl State {
                     self.overlay_pointer_buttons.insert(code);
                     return None;
                 }
-                if event.state() == ButtonState::Pressed && self.leader_pressed_at.is_some() {
+                if event.state() == ButtonState::Pressed && self.over_minimap(point) {
+                    if event.button() == Some(MouseButton::Left) {
+                        self.minimap_press(point);
+                    }
+                    self.overlay_pointer_buttons.insert(code);
+                    return None;
+                }
+                if event.state() == ButtonState::Pressed && self.legacy_bar_visible() {
                     let button = match event.button() {
                         Some(MouseButton::Left) => 1,
                         Some(MouseButton::Middle) => 2,
@@ -141,7 +154,10 @@ impl State {
             }
             InputEvent::PointerAxis { event } => {
                 let point = self.pointer_location.unwrap_or((0.0, 0.0));
-                if self.leader_pressed_at.is_some() && self.status_hit(point).is_some() {
+                if self.over_minimap(point) {
+                    return None;
+                }
+                if self.legacy_bar_visible() && self.status_hit(point).is_some() {
                     let amount = event
                         .amount_v120(Axis::Vertical)
                         .or_else(|| event.amount(Axis::Vertical))
@@ -170,6 +186,37 @@ impl State {
                 {
                     self.send_layer_button(code, event.state(), Event::time(&event) as u32);
                     return None;
+                }
+                if event.button() == Some(MouseButton::Left) {
+                    if event.state() == ButtonState::Released
+                        && let Some((handle, start)) = self.space.widget_press.take()
+                    {
+                        // Wait for the drag threshold before deciding who owns a click.
+                        if (point.0 - start.0).hypot(point.1 - start.1) <= 5.
+                            && self
+                                .panel_handle(point)
+                                .is_some_and(|h| h.endpoint == handle.endpoint)
+                        {
+                            let time = Event::time(&event) as u32;
+                            self.send_pointer_motion(point.into(), time);
+                            self.send_layer_button(code, ButtonState::Pressed, time);
+                            self.send_layer_button(code, ButtonState::Released, time);
+                        }
+                        return None;
+                    }
+                    if self.space.wire.is_some() {
+                        return Some(InputEvent::PointerButton { event });
+                    }
+                    if event.state() == ButtonState::Pressed
+                        && self.space.drag.is_none()
+                        && self.space.transition.is_none()
+                        && self.space.pointer_to_app.is_empty()
+                        && !self.terminal_grabbed()
+                        && let Some(handle) = self.panel_handle(point)
+                    {
+                        self.space.widget_press = Some((handle, point));
+                        return None;
+                    }
                 }
                 if event.state() == ButtonState::Pressed {
                     if let Some((_, _, keyboard)) = self.layer_at_pointer(point) {

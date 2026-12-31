@@ -80,10 +80,29 @@ impl State {
         if !self.space.visible {
             return Ok(());
         }
+        // Making room for the manager can put its source off-screen. A
+        // snapshot needs the center of a saveable pane inside the rectangle.
+        if let Some(source) = self
+            .multiplexer
+            .as_ref()
+            .and_then(|mux| mux.active_pane())
+            .filter(|pane| pane.component_name() == Some("snapshots"))
+            .and_then(|pane| pane.source())
+            && let Some(item) = self.space.item(&Target::Terminal(source))
+        {
+            let (cols, rows) = self.terminal_size();
+            let x = item.x + f64::from(item.width) / 2. - self.space.x.floor();
+            let y = item.y + f64::from(item.height) / 2. - self.space.y.floor();
+            if !(0.0..f64::from(cols)).contains(&x) || !(0.0..f64::from(rows)).contains(&y) {
+                self.reset_space_camera(true)?;
+                self.finish_space_animations()?;
+            }
+        }
         self.shell_key_repeat = None;
         self.pane_repeat = None;
         self.space.pending_zoom = 0.;
-        self.space.handle = None;
+        self.cancel_link();
+        self.clear_marquee();
         self.space.last_blank_click = None;
         self.notice = None;
         self.space.snapshots = Some(Selection::Select);

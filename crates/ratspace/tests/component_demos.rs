@@ -78,6 +78,9 @@ impl Book {
                 send(Event::Key(KeyEvent::new(key, KeyModifiers::empty())));
             }
             let mut timeout = 3000;
+            // A live recording keeps sending level updates. Capture the first
+            // complete transcript, without waiting for the meter to go idle.
+            let waiting_for_voice = name == "voice" && matches!(state, "recording" | "review");
             while let Ok(mut update) = rx.recv_timeout(Duration::from_millis(timeout)) {
                 if let Some(new) = update.image.take() {
                     if name == "notifications"
@@ -105,6 +108,22 @@ impl Book {
                         new.map(|im| json!([im.area.x, im.area.y, im.area.width, im.area.height]))
                 }
                 update.apply(&mut grid).unwrap();
+                if waiting_for_voice {
+                    let buf: &Buffer = grid.as_ref().unwrap();
+                    let text: String = buf.content.iter().map(|c| c.symbol()).collect();
+                    if state == "recording" && text.contains("Explain why") {
+                        break;
+                    }
+                    if state == "review" && text.contains("Review before sending") {
+                        break;
+                    }
+                    assert!(
+                        !text.contains("failed") && !text.contains("Cancelled"),
+                        "{text}"
+                    );
+                    timeout = 1000;
+                    continue;
+                }
                 timeout = match name {
                     "watcher" => 500,
                     "runner" => 100,
@@ -115,7 +134,16 @@ impl Book {
             assert_ne!(timeout, 3000, "missing update for {name}/{state}");
             let buf: &Buffer = grid.as_ref().unwrap();
             let text: String = buf.content.iter().map(|c| c.symbol()).collect();
+            if name == "voice" && matches!(state, "recording" | "review") {
+                assert!(text.contains("Explain why"), "{text}");
+            }
             assert!(!text.contains("invalid type"), "{name}/{state}: {text}");
+            if name == "remotes" && state == "spawned" {
+                assert!(
+                    text.contains("✓ bash") && text.contains("Opened terminal"),
+                    "{text}"
+                );
+            }
             if name == "remotes" && state == "linked" {
                 assert!(
                     text.contains("✓ server logs") && text.contains("Imported"),
@@ -124,6 +152,25 @@ impl Book {
             }
             if name == "notifications" {
                 assert_eq!(image.is_some(), state == "settings", "{state}: {text}");
+                if state == "quiet" {
+                    assert!(text.contains("m Unmute"), "{text}");
+                }
+                if state == "filter" {
+                    assert!(
+                        text.contains("From Discord") && text.contains("Needs attention"),
+                        "{text}"
+                    );
+                }
+                if state == "filtered" {
+                    assert!(
+                        text.contains("Approval") && text.contains("Runner"),
+                        "{text}"
+                    );
+                    assert!(
+                        !text.contains("Discord") && !text.contains("Watcher"),
+                        "{text}"
+                    );
+                }
             }
             if name == "window-capture" {
                 assert!(image.is_some(), "{text}")
@@ -159,7 +206,7 @@ impl Book {
                 .count();
             let text = workspace.normalize(row[x..x + n].iter().map(|c| c.symbol()).collect());
 
-            let text = if cell.bg == Color::Rgb(22, 31, 46) || cell.bg == Color::Reset {
+            let text = if cell.bg == Color::Rgb(17, 24, 39) || cell.bg == Color::Reset {
                 text.trim_end()
             } else {
                 &text
@@ -237,7 +284,11 @@ fn render_examples() {
             "notifications",
             17,
             &[
-                ("list", &[]),
+                ("quiet", &[Char('m')]),
+                ("filter", &[Char('m'), Char('f')]),
+                ("attention", &[Down]),
+                ("filtered", &[Enter]),
+                ("list", &[Esc]),
                 ("settings", &[Char('s')]),
                 ("muted", &[Right]),
                 ("review", &[Esc, Enter]),
@@ -259,7 +310,7 @@ fn render_examples() {
             16,
             &[
                 ("patch", &[]),
-                ("tree", &[Char('c')]),
+                ("tree", &[Char('C')]),
                 ("second", &[Down]),
                 ("next", &[Char('d')]),
             ],
@@ -290,12 +341,15 @@ fn render_examples() {
             &[
                 ("checks", &[]),
                 ("copy-checks", &[Char('d')]),
+                ("close-checks", &[Esc, Char('x')]),
                 ("delete-checks", &[Esc, Delete]),
                 ("docs", &[Esc, Down]),
                 ("copy-docs", &[Char('d')]),
+                ("close-docs", &[Esc, Char('x')]),
                 ("delete-docs", &[Esc, Delete]),
                 ("review", &[Esc, Down]),
                 ("copy-review", &[Char('d')]),
+                ("close-review", &[Esc, Char('x')]),
                 ("delete-review", &[Esc, Delete]),
             ],
         );
@@ -331,6 +385,17 @@ fn render_examples() {
             if width == 38 { 14 } else { 22 },
             &[
                 ("online", &[]),
+                ("tabs", &[Enter]),
+                ("panes", &[Enter]),
+                ("logs", &[Down]),
+                ("spawned", &[Char('N')]),
+            ],
+        );
+        record(
+            "remotes",
+            if width == 38 { 14 } else { 22 },
+            &[
+                ("online", &[]),
                 ("add", &[Char('n'), Char('l'), Char('a'), Char('b')]),
                 ("tabs", &[Esc, Enter]),
                 ("panes", &[Enter]),
@@ -349,6 +414,75 @@ fn render_examples() {
                     ],
                 ),
                 ("named", &[Enter]),
+            ],
+        );
+    }
+    for width in [72, 38] {
+        book.record(
+            &fixture::Workspace::new(),
+            "emoji",
+            width,
+            9,
+            &[
+                ("rat", &[]),
+                ("galaxy", &[Down]),
+                ("cheese", &[Down]),
+                ("thumb", &[Down]),
+                ("kaomoji", &[Right]),
+                ("flip", &[Down]),
+                ("restore", &[Down]),
+                ("unicode", &[Right]),
+                ("diamond", &[Down]),
+                ("star", &[Down]),
+                (
+                    "nerd",
+                    &std::iter::once(Right)
+                        .chain("oct zap".chars().map(Char))
+                        .collect::<Vec<_>>(),
+                ),
+                (
+                    "search",
+                    &std::iter::once(Right)
+                        .chain([Backspace; 7])
+                        .chain("yellow circle".chars().map(Char))
+                        .collect::<Vec<_>>(),
+                ),
+            ],
+        );
+    }
+    for width in [72, 38] {
+        let w = fixture::Workspace::new();
+        // Demo audio and transcript are local fixtures. Never access a real microphone.
+        use std::os::unix::fs::PermissionsExt;
+        let engine = w.root.path().join("whisper-cli");
+        fs::write(
+            &engine,
+            "#!/bin/sh\nprintf 'Explain why the session expires too early.'\n",
+        )
+        .unwrap();
+        fs::set_permissions(engine, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = w.root.path().join(".config/ratspace");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("ratspace.toml"),
+            r#"
+            [voice]
+            recorder = ["sh", "-c", "for x in 0 3 6 1 7 5 2 4; do head -c 12000 /dev/zero | tr '\\000' \\\\0${x}0; sleep 0.1; done; sleep 10"]
+            provider = ["whisper-cli"]
+        "#,
+        )
+        .unwrap();
+        book.record(
+            &w,
+            "voice",
+            width,
+            11,
+            &[
+                ("ready", &[]),
+                ("recording", &[Char(' ')]),
+                ("review", &[Char(' ')]),
+                ("edit", &[Char('e')]),
+                ("sent", &[Enter, Enter]),
             ],
         );
     }

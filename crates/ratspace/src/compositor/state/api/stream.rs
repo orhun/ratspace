@@ -8,16 +8,17 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
 use ratspace_protocol::{Subscription, flow::Window, model::Workspace};
 use rustc_hash::FxHashMap;
 use std::{
-    sync::mpsc::SyncSender,
+    sync::{Arc, mpsc::SyncSender},
     time::{Duration, Instant},
 };
 
 pub(super) struct Peer {
     id: u64,
     pub(super) tx: SyncSender<Sample>,
+    ports: std::rc::Rc<super::ports::PortWriter>,
     pub(super) clipboard: bool,
     caps: u32,
-    meta: Option<Workspace>,
+    meta: Option<Arc<Workspace>>,
     check: Instant,
     draw: Instant,
     window: Window,
@@ -38,9 +39,40 @@ enum Stamp {
     App(u64, Option<usize>),
 }
 
+impl super::WorkspaceApi {
+    // A short command can finish before the periodic subscription check.
+    pub(super) fn links_changed(
+        &mut self,
+        mux: &crate::multiplexer::Multiplexer,
+        sources: &[PaneId],
+    ) {
+        if self.peers.is_empty() && self.imports.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        for peer in &mut self.peers {
+            peer.check = now;
+        }
+        for &source in sources {
+            if let Some(remote) = mux.pane(source).and_then(|p| p.remote())
+                && let Some(link) = self.imports.get_mut(&remote.key)
+            {
+                link.check = now;
+            }
+        }
+    }
+}
+
 impl State {
     pub(in crate::compositor::state) fn has_stream_viewers(&self) -> bool {
         !self.api.peers.is_empty()
+    }
+
+    pub(in crate::compositor::state) fn peer_visible(&self, id: PaneId) -> bool {
+        self.api
+            .peers
+            .iter()
+            .any(|peer| peer.view.panes.contains(&id.number()))
     }
 
     pub(in crate::compositor::state) fn peer_focus(&self, id: PaneId) -> bool {
@@ -72,6 +104,7 @@ impl State {
             Message::Open(tx, caps) => self.api.peers.push(Peer {
                 id: cmd.id,
                 clipboard: false,
+                ports: std::rc::Rc::new(super::ports::PortWriter::new(tx.clone())),
                 tx,
                 caps,
                 meta: None,
@@ -118,10 +151,29 @@ impl State {
                     return;
                 };
                 match message {
+                    Message::Source(n, permission, reply) => {
+                        let caps = peer.caps;
+                        let _ = reply.try_send(self.authorize_read(caps, n, permission));
+                    }
+                    Message::History(n, request)
+                        if peer.caps & ratspace_protocol::TERMINAL != 0
+                            && peer.view.panes.contains(&n)
+                            && peer.meta.as_ref().is_some_and(|m| {
+                                m.panes
+                                    .iter()
+                                    .any(|p| p.id == n && !p.graphical && p.component.is_none())
+                            }) =>
+                    {
+                        if let Some(t) = PaneId::from_external(n)
+                            .and_then(|id| self.multiplexer.as_ref()?.pane(id))
+                            .filter(|p| p.remote().is_none())
+                            .and_then(|p| p.terminal())
+                        {
+                            let _ = peer.tx.try_send(Sample::History(n, t.history(request)));
+                        }
+                    }
                     Message::Component(n, request)
-                        if peer.caps & ratspace_protocol::COMPONENTS != 0
-                            && peer.caps & ratspace_protocol::INPUT != 0
-                            && peer.replies.len() < 16 =>
+                        if request.supported_by(peer.caps) && peer.replies.len() < 16 =>
                     {
                         peer.check = now;
                         if let Some(reply) = self.serve_component(n, request)
@@ -149,7 +201,7 @@ impl State {
                         {
                             self.api
                                 .ports
-                                .watch_remote(cmd.id, id, names, &peer.tx, mux);
+                                .watch_remote(cmd.id, id, names, &peer.ports, mux);
                         }
                     }
                     Message::Deliver(n, value) if peer.caps & ratspace_protocol::PORTS != 0 => {
@@ -196,6 +248,15 @@ impl State {
                             };
                             let _ = self.answer(&req);
                         }
+                    }
+                    Message::Action(0, action)
+                        if peer.caps & ratspace_protocol::INPUT != 0
+                            && peer.caps & ratspace_protocol::NUMBERED_TABS != 0
+                            && peer.meta.is_some()
+                            && action.starts_with("tab-") =>
+                    {
+                        peer.check = now;
+                        self.stream_action(0, &action);
                     }
                     // An empty viewer cannot subscribe to a pane. Recheck the live
                     // workspace so a second viewer cannot race the first shell.
@@ -280,6 +341,8 @@ impl State {
     pub(in crate::compositor) fn publish_streams(&mut self, now: Instant) -> Option<Instant> {
         if !self.api.imports.is_empty() {
             self.update_subscriptions();
+        } else {
+            self.api.suspend = Default::default();
         }
         if self.api.peers.is_empty() {
             return None;
@@ -292,14 +355,17 @@ impl State {
         let mut meta = None;
         for peer in &mut peers {
             if now >= peer.check {
-                let current = meta.get_or_insert_with(|| self.stream_metadata());
-                if peer.meta.as_ref() != Some(current)
-                    && peer.tx.try_send(Sample::Workspace(current.clone())).is_ok()
-                {
+                let current = meta.get_or_insert_with(|| Arc::new(self.stream_metadata()));
+                let published = if peer.meta.as_ref() == Some(current) {
+                    true
+                } else if peer.tx.try_send(Sample::Workspace(current.clone())).is_ok() {
                     peer.meta = Some(current.clone());
-                }
+                    true
+                } else {
+                    false
+                };
                 // Publish the resulting workspace before resolving the caller's local pane ID.
-                if !peer.replies.is_empty() && peer.meta.as_ref() == Some(current) {
+                if published {
                     while let Some(reply) = peer.replies.front() {
                         if peer.tx.try_send(Sample::Component(reply.clone())).is_err() {
                             break;
@@ -307,16 +373,21 @@ impl State {
                         peer.replies.pop_front();
                     }
                 }
-                if peer.notices.dirty && peer.meta.as_ref() == Some(current) {
+                if published && peer.notices.dirty {
                     peer.notices
                         .flush(&self.inbox, |n| peer.tx.try_send(Sample::Notice(n)).is_ok());
                 }
                 peer.check = now
-                    + Duration::from_millis(if peer.notices.dirty || !peer.replies.is_empty() {
-                        32
-                    } else {
-                        250
-                    });
+                    + Duration::from_millis(
+                        if !published || peer.notices.dirty || !peer.replies.is_empty() {
+                            32
+                        } else {
+                            250
+                        },
+                    );
+            }
+            if !peer.ports.flush() {
+                next = next.min(now + Duration::from_millis(16));
             }
             next = next.min(peer.check);
             if now >= peer.draw {
@@ -345,8 +416,8 @@ impl State {
         Some(next)
     }
 
-    // A PTY has one size. Prefer the focused viewer for each pane, breaking
-    // ties by connection order so mirrors cannot continually resize each other.
+    // A PTY or component has one grid. Prefer its focused viewer, then the
+    // viewer working in a sibling pane, then the newest connection.
     fn fit_remote_grids(&mut self, peers: &[Peer], now: Instant) {
         for peer in peers.iter().filter(|p| now >= p.draw) {
             for (&n, &(w, h)) in &peer.viewports {
@@ -367,7 +438,7 @@ impl State {
                     && peers
                         .iter()
                         .filter(|p| p.viewports.contains_key(&n))
-                        .max_by_key(|p| p.focus == Some(n))
+                        .max_by_key(|p| (p.focus == Some(n), p.focus.is_some()))
                         .is_some_and(|owner| owner.id != peer.id)
                 {
                     continue;
@@ -415,7 +486,7 @@ impl State {
             return;
         }
         let (cols, rows) = pane.size();
-        let (stamp, sample, cost) = if let Some(surface) = self.visible_app(id) {
+        if let Some(surface) = self.visible_app(id) {
             if now < peer.next_picture
                 || peer.caps & ratspace_protocol::GRAPHICS == 0
                 || self.api.capture.is_some()
@@ -444,49 +515,58 @@ impl State {
             peer.seen.insert(n, stamp);
             self.request_redraw();
             return;
+        }
+
+        let area = Rect::new(0, 0, cols, rows);
+        let cells = u32::from(cols) * u32::from(rows);
+        if area.is_empty() || cells > ratspace_component::protocol::MAX_CELLS {
+            return;
+        }
+        let terminal = pane.terminal();
+        let stamp = if let Some(t) = terminal {
+            Stamp::Grid(t.revision, t.scroll_offset(), cols, rows)
         } else {
-            let area = Rect::new(0, 0, cols, rows);
-            if area.is_empty()
-                || u32::from(cols) * u32::from(rows) > ratspace_component::protocol::MAX_CELLS
-            {
-                return;
-            }
-            let stamp = if let Some(t) = pane.terminal() {
-                Stamp::Grid(t.revision, t.scroll_offset(), cols, rows)
-            } else {
-                Stamp::Grid(pane.component_revision(), 0, cols, rows)
-            };
-            if peer.seen.get(&n) == Some(&stamp) {
-                return;
-            }
-            let grid = if let Some(t) = pane.terminal() {
-                let mut b = Buffer::empty(area);
-                crate::terminal::buffer::render_clipped(t, (0, 0), (cols, rows), &mut b);
-                let (row, col) = t.screen().cursor_position();
-                if t.scroll_offset() == 0
-                    && t.screen().mode(fux_vt::Mode::ShowCursor)
-                    && row < rows
-                    && col < cols
-                {
-                    b[(col, row)].modifier.toggle(Modifier::REVERSED);
-                }
-                b
-            } else if let Some(b) = pane.component_frame() {
-                b.clone()
-            } else {
-                return;
-            };
-            let image = pane.component_image().cloned();
-            let cost = std::mem::size_of_val(grid.content.as_slice())
-                + image.as_ref().map_or(0, |im| im.pixels.len());
-            (stamp, Sample::Cells(n, grid, image), cost)
+            Stamp::Grid(pane.component_revision(), 0, cols, rows)
         };
+        if peer.seen.get(&n) == Some(&stamp) {
+            return;
+        }
+
+        // Check the byte budget before allocating a grid, scanning terminal
+        // links or copying a component while other panes await acks.
+        let image = pane.component_image();
+        let cost = cells as usize * std::mem::size_of::<ratatui::buffer::Cell>()
+            + image.map_or(0, |im| im.pixels.len());
+        let component = pane.component_frame();
+        if terminal.is_none() && component.is_none() {
+            return;
+        }
         if !peer
             .window
             .reserve(n, cost.min(ratspace_protocol::MAX_FRAME))
         {
             return;
         }
+        let grid = if let Some(t) = terminal {
+            let mut b = Buffer::empty(area);
+            crate::terminal::buffer::render_clipped(t, (0, 0), (cols, rows), &mut b);
+            let (row, col) = t.screen().cursor_position();
+            if t.scroll_offset() == 0
+                && t.screen().mode(fux_vt::Mode::ShowCursor)
+                && row < rows
+                && col < cols
+            {
+                b[(col, row)].modifier.toggle(Modifier::REVERSED);
+            }
+            b
+        } else {
+            component.expect("component frame checked above").clone()
+        };
+        let links = terminal
+            .filter(|_| peer.caps & ratspace_protocol::TERMINAL != 0)
+            .map(|t| t.visible_links())
+            .unwrap_or_default();
+        let sample = Sample::Cells(n, grid, image.cloned(), links);
         if peer.tx.try_send(sample).is_ok() {
             peer.seen.insert(n, stamp);
         } else {

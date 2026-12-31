@@ -1,25 +1,24 @@
 // All actions affect only the example data in this page.
 import { pane } from './component-pane.js'
 
-const examples = document.querySelectorAll('.component-demo')
 const picker = document.querySelector('#component-picker')
-const jump = document.createElement('select')
-jump.setAttribute('aria-label', 'Jump to a component')
-jump.add(new Option('Jump to a component', ''))
-for (const example of examples) {
-  const title = document.getElementById(example.dataset.example)
-  jump.add(new Option(title.textContent, title.id))
-  example.setAttribute('role', 'group')
-  example.setAttribute('aria-label', title.textContent + ' example')
+if (picker) {
+  const jump = document.createElement('select')
+  jump.setAttribute('aria-label', 'Jump to a component')
+  jump.add(new Option('Jump to a component', ''))
+  for (const example of document.querySelectorAll('.component-demo')) {
+    const title = document.getElementById(example.dataset.example)
+    jump.add(new Option(title.textContent, title.id))
+  }
+  jump.onchange = () => {
+    if (!jump.value) return
+    const heading = document.getElementById(jump.value)
+    location.hash = heading.id
+    heading.querySelector('a').focus({ preventScroll: true })
+    jump.value = ''
+  }
+  picker.prepend(jump)
 }
-jump.onchange = () => {
-  if (!jump.value) return
-  const heading = document.getElementById(jump.value)
-  location.hash = heading.id
-  heading.querySelector('a').focus({ preventScroll: true })
-  jump.value = ''
-}
-picker.prepend(jump)
 
 function navigate(items, state) {
   const at = items.indexOf(state)
@@ -33,6 +32,14 @@ function clickable(line, action) {
   line.className = 'selectable'
   line.onclick = action
 }
+
+pane('voice', 'ready', state => ({
+  ready: [[' ', 'Start sample', 'recording']],
+  recording: [[' ', 'Stop', 'review'], ['Escape', 'Cancel', 'ready']],
+  review: [['e', 'Edit', 'edit'], ['Enter', 'Publish', 'sent']],
+  edit: [['Enter', 'Keep', 'review'], ['Escape', 'Cancel', 'review']],
+  sent: [['', 'Try again', 'ready']]
+})[state])
 
 pane('costs', 'pane', state => state === 'pane'
   ? [['Tab', 'Show workspace', 'workspace']]
@@ -52,7 +59,7 @@ pane('worktrees', 'fix', state => navigate(branches, state), (lines, state, draw
 const snapshots = ['checks', 'docs', 'review']
 pane('snapshots', 'checks', state => {
   if (!snapshots.includes(state)) return [['Escape', 'Cancel', state.split('-')[1]]]
-  return [...navigate(snapshots, state), ['d', 'Duplicate', 'copy-' + state], ['Delete', 'Remove', 'delete-' + state]]
+  return [...navigate(snapshots, state), ['d', 'Duplicate', 'copy-' + state], ['x', 'Close panes', 'close-' + state], ['Delete', 'Remove', 'delete-' + state]]
 }, (lines, state, draw) => {
   if (snapshots.includes(state)) snapshots.forEach((name, i) => clickable(lines[i], () => draw(name)))
 })
@@ -106,6 +113,27 @@ pane('sessions', 'list', state => {
   clickable(lines[first + sessions.length], () => draw('new'))
 })
 
+const iconSets = [
+  ['rat', 'galaxy', 'cheese', 'thumb'],
+  ['kaomoji', 'flip', 'restore'],
+  ['unicode', 'diamond', 'star'],
+  ['nerd']
+]
+pane('emoji-picker', 'rat', state => {
+  const set = state === 'search' ? 0 : iconSets.findIndex(items => items.includes(state))
+  const actions = [
+    ['ArrowLeft', 'Previous set', iconSets.at(set - 1)[0]],
+    ['ArrowRight', 'Next set', iconSets[(set + 1) % iconSets.length][0]]
+  ]
+  if (state === 'search') return [...actions, ['', 'Clear search', 'rat']]
+  if (iconSets[set].length > 1) actions.push(...navigate(iconSets[set], state))
+  if (set === 0) actions.push(['', 'Search yellow circle', 'search'])
+  return actions
+}, (lines, state, draw) => {
+  const set = iconSets.find(items => items.includes(state))
+  set?.forEach((name, i) => clickable(lines[i + 2], () => draw(name)))
+})
+
 const clips = ['test', 'url', 'code', 'build']
 pane('clipboard', 'test', state => {
   if (state === 'copied') return [['', 'Try again', 'test']]
@@ -120,7 +148,11 @@ pane('clipboard', 'test', state => {
 
 let decision
 pane('notifications', 'list', state => {
-  if (state === 'list') return [['Enter', 'Review request', 'review'], ['ArrowDown', 'Discord message', 'selected'], ['s', 'Settings', 'settings']]
+  if (state === 'quiet') return [['m', 'Unmute', 'list']]
+  if (state === 'list') return [['m', 'Mute', 'quiet'], ['Enter', 'Review request', 'review'], ['ArrowDown', 'Discord message', 'selected'], ['f', 'Filter', 'filter'], ['s', 'Settings', 'settings']]
+  if (state === 'filter') return [['ArrowDown', 'Needs attention', 'attention'], ['Escape', 'Cancel', 'list']]
+  if (state === 'attention') return [['Enter', 'Apply', 'filtered'], ['ArrowUp', 'All notifications', 'filter'], ['Escape', 'Cancel', 'list']]
+  if (state === 'filtered') return [['Escape', 'Clear filter', 'list'], ['Enter', 'Review request', 'review']]
   if (state === 'settings' || state === 'muted') return [
     ['ArrowRight', state === 'settings' ? 'Hide banners' : 'Show banners', state === 'settings' ? 'muted' : 'settings'],
     ['Enter', 'Save', 'list'], ['Escape', 'Cancel', 'list']
@@ -140,6 +172,16 @@ pane('notifications', 'list', state => {
   }
   return [['', state === 'accepted' ? decision + ' · Try again' : 'Try again', 'list']]
 }, (lines, state, draw) => {
+  if (state === 'filter' || state === 'attention') {
+    clickable(lines[1], () => draw('list'))
+    clickable(lines[2], () => draw('filtered'))
+    return
+  }
+  if (state === 'filtered') {
+    clickable(lines[0], () => draw('list'))
+    for (const i of [1, 2]) clickable(lines[i], () => draw('review'))
+    return
+  }
   if (state !== 'list' && state !== 'selected') return
   for (const i of [1, 2]) clickable(lines[i], () => draw('review'))
   for (const i of [5, 6]) clickable(lines[i], () => draw('desktop'))
@@ -149,7 +191,7 @@ pane('diff', 'patch', state => {
   if (state === 'tree' || state === 'second') return [
     ...navigate(['tree', 'second'], state), ['d', 'Show patch', state === 'tree' ? 'patch' : 'next']
   ]
-  return [['c', 'Files', state === 'patch' ? 'tree' : 'second'],
+  return [['C', 'Files', state === 'patch' ? 'tree' : 'second'],
     state === 'patch' ? [']', 'Next file', 'next'] : ['[', 'Previous file', 'patch']]
 }, (lines, state, draw) => {
   if (state === 'tree' || state === 'second') {
@@ -396,13 +438,14 @@ const remoteSteps = {
   add: [['Escape', 'Cancel', 'online']],
   tabs: [['Enter', 'Browse Tab 1', 'panes'], ['Escape', 'Collapse session', 'online']],
   panes: [['ArrowDown', 'Select server logs', 'logs'], ['ArrowUp', 'Select Tab 1', 'tabs']],
-  logs: [['Enter', 'Import server logs', 'linked'], ['ArrowUp', 'Previous pane', 'panes']],
+  logs: [['Enter', 'Import server logs', 'linked'], ['N', 'New pane', 'spawned'], ['ArrowUp', 'Previous pane', 'panes']],
+  spawned: [['', 'Restart example', 'online']],
   linked: [['e', 'Try Orbit in mint', 'edit'], ['', 'Restart example', 'online']],
   edit: [['Enter', 'Save name and color', 'named'], ['Escape', 'Cancel', 'linked']],
   named: [['', 'Restart example', 'online']]
 }
 pane('remotes', 'online', state => remoteSteps[state], (lines, state, draw) => {
-  // The picker centers its tree and adds a wordmark in taller panes.
+  // The picker centers its tree at each width.
   const row = label => lines.find(line => line.textContent.includes(label))
   if (state === 'online') {
     clickable(row('work'), () => draw('tabs'))

@@ -1,0 +1,40 @@
+Gruvbox Dark|#282828 #3c3836 #504945 #665c54 #bdae93 #d5c4a1 #ebdbb2 #fbf1c7 #fb4934 #fe8019 #fabd2f #b8bb26 #8ec07c #83a598 #d3869b #d65d0e
+Gruvbox Light|#fbf1c7 #ebdbb2 #d5c4a1 #bdae93 #665c54 #504945 #3c3836 #282828 #9d0006 #af3a03 #b57614 #79740e #427b58 #076678 #8f3f71 #d65d0e
+Catppuccin Mocha|#1e1e2e #181825 #313244 #45475a #585b70 #cdd6f4 #f5e0dc #b4befe #f38ba8 #fab387 #f9e2af #a6e3a1 #94e2d5 #89b4fa #cba6f7 #f2cdcd
+Catppuccin Latte|#eff1f5 #e6e9ef #ccd0da #bcc0cc #acb0be #4c4f69 #dc8a78 #7287fd #d20f39 #fe640b #df8e1d #40a02b #179299 #1e66f5 #8839ef #dd7878
+Tokyo Night|#1a1b26 #16161e #2f3549 #444b6a #787c99 #a9b1d6 #cbccd1 #d5d6db #c0caf5 #a9b1d6 #0db9d7 #9ece6a #b4f9f8 #2ac3de #bb9af7 #f7768e
+Dracula|#282a36 #21222c #44475a #6272a4 #9ea8c7 #f8f8f2 #f8f8f2 #ffffff #ff5555 #ffb86c #f1fa8c #50fa7b #8be9fd #bd93f9 #ff79c6 #993333
+Nord|#2e3440 #3b4252 #434c5e #4c566a #d8dee9 #e5e9f0 #eceff4 #8fbcbb #bf616a #d08770 #ebcb8b #a3be8c #88c0d0 #81a1c1 #b48ead #5e81ac
+One Dark|#282c34 #353b45 #3e4451 #545862 #565c64 #abb2bf #b6bdca #c8ccd4 #e06c75 #d19a66 #e5c07b #98c379 #56b6c2 #61afef #c678dd #be5046
+Monokai|#272822 #383830 #49483e #75715e #a59f85 #f8f8f2 #f5f4f1 #f9f8f5 #f92672 #fd971f #f4bf75 #a6e22e #a1efe4 #66d9ef #ae81ff #cc6633
+Rose Pine|#191724 #1f1d2e #26233a #6e6a86 #908caa #e0def4 #e0def4 #524f67 #eb6f92 #f6c177 #ebbcba #31748f #9ccfd8 #c4a7e7 #f6c177 #524f67
+Rose Pine Dawn|#faf4ed #fffaf3 #f2e9de #9893a5 #797593 #575279 #575279 #cecacd #b4637a #ea9d34 #d7827e #286983 #56949f #907aa9 #ea9d34 #cecacd
+Kanagawa|#1f1f28 #16161d #223249 #54546d #727169 #dcd7ba #c8c093 #717c7c #c34043 #ffa066 #c0a36e #76946a #6a9589 #7e9cd8 #957fb8 #d27e99
+Everforest|#2d353b #343f44 #3d484d #475258 #7a8478 #859289 #9da9a0 #d3c6aa #e67e80 #e69875 #dbbc7f #a7c080 #83c092 #7fbbb3 #d699b6 #514045
+Solarized Dark|#002b36 #073642 #586e75 #657b83 #839496 #93a1a1 #eee8d5 #fdf6e3 #dc322f #cb4b16 #b58900 #859900 #2aa198 #268bd2 #6c71c4 #d33682
+Solarized Light|#fdf6e3 #eee8d5 #93a1a1 #839496 #657b83 #586e75 #073642 #002b36 #dc322f #cb4b16 #b58900 #859900 #2aa198 #268bd2 #6c71c4 #d33682
+GitHub Dark|#0d1117 #151b23 #2f3742 #656c76 #9198a1 #d1d7e0 #f0f6fc #ffffff #ff7b72 #ffa657 #d29922 #3fb950 #39c5cf #58a6ff #be8fff #ffa198
+GitHub Light|#ffffff #f6f8fa #d1d9e0 #818b98 #59636e #454c54 #25292e #1f2328 #cf222e #953800 #9a6700 #116329 #1b7c83 #0969da #8250df #a40e26
+Ayu Mirage|#1f2430 #242936 #323844 #4a5059 #707a8c #cccac2 #d9d7ce #f3f4f5 #f28779 #ffad66 #ffd173 #d5ff80 #95e6cb #73d0ff #d4bfff #f27983
+Material Palenight|#292d3e #444267 #32374d #676e95 #8796b0 #959dcb #959dcb #ffffff #f07178 #f78c6c #ffcb6b #c3e88d #89ddff #82aaff #c792ea #ff5370
+Nightfox|#192330 #212e3f #29394f #575860 #71839b #cdcecf #aeafb0 #e4e4e5 #c94f6d #f4a261 #dbc074 #81b29a #63cdcf #719cd6 #9d79d6 #d67ad2
+Catppuccin Frappe|#303446 #292c3c #414559 #51576d #626880 #c6d0f5 #f2d5cf #babbf1 #e78284 #ef9f76 #e5c890 #a6d189 #81c8be #8caaee #ca9ee6 #eebebe
+Catppuccin Macchiato|#24273a #1e2030 #363a4f #494d64 #5b6078 #cad3f5 #f4dbd6 #b7bdf8 #ed8796 #f5a97f #eed49f #a6da95 #8bd5ca #8aadf4 #c6a0f6 #f0c6c6
+Gruvbox Material|#292828 #32302f #504945 #665c54 #bdae93 #ddc7a1 #ebdbb2 #fbf1c7 #ea6962 #e78a4e #d8a657 #a9b665 #89b482 #7daea3 #d3869b #bd6f3e
+Gruvbox Mat. Light|#fbf1c7 #f2e5bc #d5c4a1 #bdae93 #665c54 #654735 #3c3836 #282828 #c14a4a #c35e0a #b47109 #6c782e #4c7a5d #45707a #945e80 #e78a4e
+Tokyo Night Storm|#24283B #16161E #343A52 #444B6A #787C99 #A9B1D6 #CBCCD1 #D5D6DB #C0CAF5 #A9B1D6 #0DB9D7 #9ECE6A #B4F9F8 #2AC3DE #BB9AF7 #F7768E
+Tokyo Night Moon|#222436 #1e2030 #2d3f76 #3b4261 #636da6 #828bb8 #aeb4d1 #c8d3f5 #ff757f #ffc777 #ffdf77 #c3e88d #86e1fc #82aaff #fca7ea #c53b53
+One Light|#fafafa #f0f0f1 #e5e5e6 #a0a1a7 #696c77 #383a42 #202227 #090a0b #ca1243 #d75f00 #c18401 #50a14f #0184bc #4078f2 #a626a4 #986801
+Rosé Pine Moon|#232136 #2a273f #393552 #6e6a86 #908caa #e0def4 #e0def4 #56526e #eb6f92 #f6c177 #ea9a97 #3e8fb0 #9ccfd8 #c4a7e7 #f6c177 #56526e
+Kanagawa Dragon|#181616 #282727 #393836 #625e5a #737c73 #c5c9c5 #c8c093 #c5c9c5 #c4746e #b6927b #c4b28a #8a9a7b #8ea4a2 #8ba4b0 #a292a3 #b98d7b
+Everforest Light|#fdf6e3 #f4f0d9 #e6e2cc #939f91 #829181 #5c6a72 #475258 #2d353b #f85552 #f57d26 #dfa000 #8da101 #35a77c #3a94c5 #df69ba #829181
+GitHub Dimmed|#0d1117 #151b23 #2f3742 #656c76 #9198a1 #d1d7e0 #f0f6fc #cdd9e5 #f47067 #f69d50 #c69026 #57ab5a #39c5cf #539bf5 #b083f0 #ff938a
+Ayu Dark|#0b0e14 #131721 #202229 #3e4b59 #bfbdb6 #e6e1cf #ece8db #f2f0e7 #f07178 #ff8f40 #ffb454 #aad94c #95e6cb #59c2ff #d2a6ff #e6b450
+Ayu Light|#f8f9fa #edeff1 #d2d4d8 #a0a6ac #8A9199 #5c6166 #4e5257 #404447 #f07171 #fa8d3e #f2ae49 #6cbf49 #4cbf99 #399ee6 #a37acc #e6ba7e
+Flexoki Dark|#100F0F #1C1B1A #282726 #575653 #878580 #CECDC3 #E6E4D9 #FFFCF0 #D14D41 #DA702C #D0A215 #879A39 #3AA99F #4385BE #8B7EC8 #CE5D97
+Flexoki Light|#FFFCF0 #F2F0E5 #E6E4D9 #CECDC3 #9F9D96 #403E3C #282726 #100F0F #AF3029 #BC5215 #AD8301 #66800B #24837B #205EA6 #5E409D #A02F6F
+Oxocarbon Dark|#161616 #262626 #393939 #525252 #dde1e6 #f2f4f8 #ffffff #08bdba #ee5396 #ff7eb6 #ff6f00 #42be65 #3ddbd9 #33b1ff #be95ff #82cfff
+Oxocarbon Light|#f2f4f8 #dde1e6 #bec6cf #a1acba #68788d #525f70 #3d4652 #272d35 #ff7eb6 #ee5396 #ff6f00 #42be65 #673ab7 #0f62fe #be95ff #803800
+Darcula|#2b2b2b #323232 #323232 #606366 #a4a3a3 #a9b7c6 #ffc66d #ffffff #4eade5 #689757 #bbb529 #6a8759 #629755 #9876aa #cc7832 #808080
+Nord Light|#e5e9f0 #c2d0e7 #b8c5db #aebacf #60728c #2e3440 #3b4252 #29838d #99324b #ac4426 #9a7500 #4f894c #398eac #3b6ea8 #97365b #5272af
+Zenburn|#383838 #404040 #606060 #6f6f6f #808080 #dcdccc #c0c0c0 #ffffff #dca3a3 #dfaf8f #e0cf9f #5f7f5f #93e0e3 #7cb8bb #dc8cc3 #000000

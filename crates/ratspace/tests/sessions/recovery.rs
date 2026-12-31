@@ -1,8 +1,12 @@
 //! Exercise recovery in fresh hosts, including the loss of the runtime directory.
-use super::{Home, until};
+use super::{Home, client, until};
 use serde_json::{Value, json};
 use smithay::reexports::rustix::process::{Pid, Signal, kill_process};
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{
+    fs,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    path::PathBuf,
+};
 
 impl Home {
     fn checkpoint(&self) -> PathBuf {
@@ -453,6 +457,7 @@ fn failed_save_does_not_acknowledge_a_stop_or_lose_the_session() {
     fs::create_dir(&path).unwrap();
     home.fails(&["session", "save", "work"]);
     home.fails(&["session", "stop", "work"]);
+    home.fails(&["session", "restart", "work"]);
     assert_eq!(
         home.run(&["session", "inspect", "work"])["pid"],
         info["pid"]
@@ -623,4 +628,234 @@ fn program_resume_is_private_and_requires_confirmation() {
     assert!(!home.0.path().join("private-recipe").exists());
     home.send("pane-1", "y");
     until(|| home.0.path().join("private-recipe").exists());
+}
+
+#[test]
+fn restart_replaces_only_the_named_host_and_restores_its_layout() {
+    let home = Home::new();
+    let before = home.run(&["open", "work", "--size", "1280x720"]);
+    home.run(&["component", "run", "explorer", "--pane", "pane-1"]);
+    home.run(&["mode", "space", "--fit"]);
+    let other = home.run(&["open", "other"]);
+    let after = home.run(&["session", "restart", "work"]);
+    assert_eq!(after["name"], "work");
+    assert_ne!(before["pid"], after["pid"]);
+    assert_ne!(before["socket"], after["socket"]);
+    assert_eq!(after["attached"], false);
+    assert_eq!(after["width"], 1280);
+    assert_eq!(after["height"], 720);
+    assert_eq!(
+        home.run(&["session", "inspect", "work"])["pid"],
+        after["pid"]
+    );
+    assert_eq!(
+        home.run(&["session", "inspect", "other"])["pid"],
+        other["pid"]
+    );
+    let snapshot = home.run(&["-s", "work", "workspace", "snapshot"]);
+    assert_eq!(snapshot["mode"], "space");
+    assert_eq!(snapshot["panes"][1]["component"], "explorer");
+    assert_eq!(snapshot["panes"][1]["source_panes"], json!(["pane-1"]));
+}
+
+#[test]
+fn restart_rejects_missing_sessions_and_bad_config_before_stopping() {
+    let home = Home::new();
+    home.fails(&["session", "restart", "missing"]);
+    assert_eq!(home.run(&["session", "list"]), json!([]));
+    let before = home.run(&["open", "work"]);
+    home.config("[font");
+    home.fails(&["session", "restart", "work"]);
+    home.config("");
+    assert_eq!(
+        home.run(&["session", "inspect", "work"])["pid"],
+        before["pid"]
+    );
+}
+
+#[test]
+fn restart_survives_the_calling_pane_closing() {
+    let home = Home::new();
+    let before = home.run(&["open", "work"]);
+    home.send("pane-1", r#""$RATSPACE_BIN" session restart work"#);
+    until(|| {
+        home.run(&["session", "list"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "work" && s["pid"] != before["pid"])
+    });
+    home.send("pane-1", "echo restart-$((30 + 12))");
+    until(|| home.captured("pane-1").contains("restart-42"));
+}
+
+#[test]
+fn upgrade_lists_wayland_clients_and_gracefully_closes_only_windows() {
+    let home = Home::new();
+    let info = home.run(&["open", "work", "--size", "1280x720"]);
+    let shell = home.run(&["pane", "list"])[0]["pid"].clone();
+    let mut upgrade = None;
+    client::exercise(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        || {
+            let blocked = home
+                .command(&["session", "upgrade", "work"])
+                .output()
+                .unwrap();
+            let message = String::from_utf8_lossy(&blocked.stderr);
+            assert!(!blocked.status.success());
+            assert!(
+                message.contains(&format!("PID {}", std::process::id())),
+                "{message}"
+            );
+            assert!(message.contains("--close-apps"), "{message}");
+            assert_eq!(home.run(&["app", "list"]).as_array().unwrap().len(), 1);
+            home.config("[font");
+            home.fails(&["session", "upgrade", "work", "--close-apps"]);
+            home.config("");
+            upgrade = Some(
+                home.command(&["session", "upgrade", "work", "--close-apps"])
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+        },
+    );
+    let result = upgrade.unwrap().wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["terminals"],
+        1
+    );
+    assert_eq!(home.run(&["app", "list"]), json!([]));
+    assert_eq!(home.run(&["pane", "list"])[0]["pid"], shell);
+    home.send("pane-1", "echo live-$((6*7))");
+    until(|| home.captured("pane-1").contains("live-42"));
+}
+
+#[test]
+fn upgrade_requires_opt_in_to_disconnect_unknown_background_clients() {
+    let home = Home::new();
+    let info = home.run(&["open", "work"]);
+    let socket = UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap();
+    let client = wayland_client::Connection::from_socket(socket).unwrap();
+    client.roundtrip().unwrap();
+    home.fails(&["session", "upgrade", "work"]);
+    let upgraded = home.run(&["session", "upgrade", "work", "--close-apps"]);
+    assert_eq!(upgraded["terminals"], 1);
+    assert_eq!(
+        home.run(&["session", "inspect", "work"])["pid"],
+        info["pid"]
+    );
+}
+
+#[test]
+fn upgrade_keeps_children_grids_and_an_interactive_foreground_job() {
+    let home = Home::new();
+    let info = home.run(&["open", "work"]);
+    home.send(
+        "pane-1",
+        "export X=879; echo initial-$X; read next; echo received-$next-$X",
+    );
+    until(|| home.captured("pane-1").contains("initial-879"));
+    home.run(&["spawn"]);
+    home.run(&[
+        "component",
+        "run",
+        "explorer",
+        "--pane",
+        "pane-2",
+        "--popup",
+    ]);
+    home.run(&["mode", "space", "--fit"]);
+    let snapshot = || home.run(&["workspace", "snapshot"]);
+    let before = snapshot();
+    for _ in 0..2 {
+        let reply = home.run(&["session", "upgrade", "work"]);
+        assert_eq!(reply["terminals"], 2);
+        assert_eq!(home.run(&["session", "inspect", "work"]), info);
+        let after = snapshot();
+        assert_eq!(before["tabs"], after["tabs"]);
+        for i in 0..2 {
+            assert_eq!(before["panes"][i]["pid"], after["panes"][i]["pid"]);
+        }
+        assert_eq!(after["mode"], "space");
+        assert_eq!(after["panes"][2]["source_panes"], json!(["pane-2"]));
+        assert_eq!(after["panes"][2]["floating"], true);
+        assert!(home.captured("pane-1").contains("initial-879"));
+    }
+    home.send("pane-1", "hello");
+    until(|| home.captured("pane-1").contains("received-hello-879"));
+    home.send("pane-2", "echo ping-$((40+2))");
+    until(|| home.captured("pane-2").contains("ping-42"));
+    home.run(&["session", "save", "work"]);
+    assert!(
+        !fs::read_to_string(home.checkpoint())
+            .unwrap()
+            .contains("initial-879")
+    );
+}
+
+#[test]
+fn upgrade_bad_config_resumes_the_original_reader() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    let pid = home.run(&["pane", "list"])[0]["pid"].clone();
+    home.config("[font");
+    home.fails(&["session", "upgrade", "work"]);
+    home.config("bindings.multiplexer.leader = 'not-a-leader'");
+    home.fails(&["session", "upgrade", "work"]);
+    home.config("");
+    assert_eq!(pid, home.run(&["pane", "list"])[0]["pid"]);
+    home.send("pane-1", "echo still-$((30+12))");
+    until(|| home.captured("pane-1").contains("still-42"));
+}
+
+#[test]
+fn upgrade_from_inside_the_session_keeps_labeled_jobs_and_their_exit_codes() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    home.run(&[
+        "run",
+        "--label",
+        "job",
+        "--",
+        "sh",
+        "-c",
+        "read x; echo got-$x; exit 17",
+    ]);
+    home.send(
+        "pane-1",
+        r#""$RATSPACE_BIN" session upgrade work && echo inside-$((40+2)) && touch upgraded"#,
+    );
+    let flag = home.0.path().join("upgraded");
+    // Avoid polling a socket while exec is replacing the listener.
+    // The calling shell writes the marker after the upgrade responds.
+    until(|| flag.exists());
+    until(|| home.captured("pane-1").contains("inside-42"));
+    home.send("job", "rat");
+    let result = home
+        .command(&["wait", "job", "--timeout", "5"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(17));
+    assert!(home.captured("job").contains("got-rat"));
+}
+
+#[test]
+fn upgrade_empty_session_stays_on_the_splash_and_does_not_reuse_pane_ids() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    home.run(&["close", "pane-1"]);
+    until(|| home.run(&["workspace", "snapshot"])["mode"] == "splash");
+    until(|| {
+        home.command(&["session", "upgrade", "work"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    });
+    assert_eq!(home.run(&["workspace", "snapshot"])["mode"], "splash");
+    home.run(&["spawn"]);
+    assert_eq!(home.run(&["pane", "list"])[0]["id"], "pane-2");
 }

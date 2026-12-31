@@ -138,6 +138,26 @@ impl Multiplexer {
         }
     }
 
+    /// Release only this tab's view of a pane that is still in use elsewhere.
+    pub(crate) fn release_shared(&mut self, id: PaneId, tab: PaneId) -> bool {
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|t| t.id == tab && t.layout.contains(id))
+        else {
+            return false;
+        };
+        if !self
+            .tabs
+            .iter()
+            .any(|t| t.id != tab && t.layout.contains(id))
+        {
+            return false;
+        }
+        self.detach_pane(id, index);
+        true
+    }
+
     /// Retire the tab's references first. Only request close on its exclusive panes.
     pub(crate) fn release_active_tab(&mut self) -> (Vec<PaneId>, bool) {
         if self.active_tab_empty() && self.tabs.len() > 1 {
@@ -147,14 +167,9 @@ impl Multiplexer {
         }
         let mut changed = false;
         let mut exclusive = Vec::new();
+        let tab = self.active_tab_id();
         for id in self.active_tab_pane_ids() {
-            if self
-                .tabs
-                .iter()
-                .enumerate()
-                .any(|(i, t)| i != self.active_tab && t.layout.contains(id))
-            {
-                self.detach_pane(id, self.active_tab);
+            if self.release_shared(id, tab) {
                 changed = true;
             } else {
                 exclusive.push(id);

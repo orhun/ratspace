@@ -159,6 +159,18 @@ impl Review {
 }
 
 impl Component for Review {
+    fn compact(&self) -> Option<String> {
+        match &self.view {
+            None => self.git.compact(),
+            Some(view) if view.image.is_some() => {
+                Some(format!("Diff · {}", view.patch.split(" · ").next()?))
+            }
+            Some(view) if view.patch == "No changes" => Some("Diff · no changes".into()),
+            Some(view) if !view.patch.is_empty() => Some("Diff · changed".into()),
+            Some(_) => None,
+        }
+    }
+
     fn snapshot_config(&self) -> serde_json::Value {
         serde_json::json!({"git_only": self.git_only, "git": self.git.snapshot_config()})
     }
@@ -173,6 +185,7 @@ impl Component for Review {
             .ports()
             .input(SCREENSHOT)
             .input(TEXT_INPUT)
+            .input(super::prompt_builder::PROMPT)
             .input(LATEST)
             .output(DIFF)
             .output(SCREENSHOT)

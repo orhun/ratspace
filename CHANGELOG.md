@@ -1,5 +1,36 @@
 # Changelog
 
+### ratspace v0.6.0 🐀🌌
+
+Watch [Ratspace in Action](https://www.youtube.com/watch?v=2uRFdvZN07o) to see how to send a voice prompt and a screenshot to a remote coding agent, automate tasks with Spacebar and customize your desktop.
+
+- **[Spacebar](https://ratspace.io/docs/configuration.html#status-bar)**: The new default status bar shows running tasks, component summaries and system stats. Hold `Super` and click a pane on the live minimap to focus it, or press `Super+I` to jump to a running task.
+- **[Spacelock](https://ratspace.io/docs/configuration.html#screen-lock)**: Lock with `Super+Shift+L` or after five minutes of inactivity. The animated ASCII logo has eight transitions, 34 backgrounds and 17 lettering effects. Spacelock and Spacebar also run standalone.
+- **[Voice](https://ratspace.io/docs/components.html#voice)**: Dictate into a local or remote pane with `Super+V`. See words appear as you speak, edit the transcript in `$EDITOR` or publish it automatically. Whisper and Vosk run locally.
+- **[Clipboard](https://ratspace.io/docs/components.html#clipboard)**: Search clipboard history with `Super+Y`. [Screenshots](https://ratspace.io/docs/key-bindings.html#screenshots) now save and copy in one step. Open the [Emoji Picker](https://ratspace.io/docs/components.html#emoji-picker) with `Super+.` for emoji, kaomoji, Unicode and Nerd Font icons.
+- **[Interactive configuration](https://ratspace.io/docs/configuration.html)**: Run `ratspace config` to preview 40 new themes, pick colors and record shortcuts. `Ctrl+S` backs up your config, saves changes and reloads settings.
+- **[Session upgrades](https://ratspace.io/docs/sessions.html#upgrade-a-running-session)**: `ratspace session upgrade work` keeps shells and terminal jobs running, reopens built-in components and reconnects imported panes. Relaunch graphical apps afterward. Sessions running 0.5.0 need a one-time restart.
+- **[Remotes](https://ratspace.io/docs/remotes.html#pair-devices)**: Pair over SSH or press `y` in Remotes to copy a one-time invitation without adding it to Ratspace history or sharing it with remote sessions. Check latency in Remotes and retry a connection with `Super+Shift+R`. The [terminal viewer](https://ratspace.io/docs/remotes.html#from-an-ssh-terminal) reconnects automatically.
+- **[Remote file transfers](https://ratspace.io/docs/remotes.html#move-files-between-machines)**: Drag files between machines with Explorer or [transfer them from the CLI](https://ratspace.io/docs/api.html#transfer-files). [Paste a screenshot](https://ratspace.io/docs/remotes.html#paste-a-screenshot) into a remote terminal to upload it and insert its path.
+- **[Remote panes](https://ratspace.io/docs/remotes.html#import-into-your-current-desktop)**: `Super+Ctrl+N` opens a shell in the focused remote pane's directory. In [Explorer](https://ratspace.io/docs/components.html#explorer), press `t` to open a terminal in the selected folder locally or remotely.
+- **[Components](https://ratspace.io/docs/components.html#open-a-component)**: Open standalone or connected components as panes or popups. Drop a connection onto empty Space to open the picker. Collapse supported components to live summaries or capture them with [Window Capture](https://ratspace.io/docs/components.html#window-capture).
+- **[Runner](https://ratspace.io/docs/components.html#runner)**: Click live inputs to insert variables into multiline commands. Chain commands on success or trigger them from file changes, matching notifications or [Spacebar widgets](https://ratspace.io/docs/components.html#connect-spacebar).
+- **[Costs](https://ratspace.io/docs/components.html#costs)**: See session names and compact token counts. Forked Codex sessions exclude inherited usage and long-context pricing now applies per request.
+- **[Remote desktops](https://ratspace.io/docs/remotes.html#open-the-full-remote-desktop)**: When attached, you now open and close panes directly on the remote machine. Remote terminals and components resize with their panes. Detach to return to your previous session.
+- **[Space](https://ratspace.io/docs/key-bindings.html#space)**: Set a separate [wallpaper](https://ratspace.io/docs/configuration.html#wallpaper) for Space. Shift-drag to select panes and move them together. Panes snap into alignment. `Super+O` arranges workflows. Fit a connected group with `Super+Shift+F` or [connect panes](https://ratspace.io/docs/components.html#connect-panes) with `Super+Shift+C`.
+- **[Activity indicators](https://ratspace.io/docs/configuration.html#animations)**: A light circles working panes, terminal titles show recent output as a graph and tiny rats follow data along connections.
+- **[Desktop controls](https://ratspace.io/docs/key-bindings.html#system-and-sessions)**: Use hardware keys for audio and brightness. Open Wi-Fi, Bluetooth and volume tools in popups. `Super+Shift+S` locks and suspends the local machine.
+- **[X11 applications](https://ratspace.io/docs/#x11-applications)**: Run X11 apps alongside Wayland apps with `xwayland-satellite`. [Autostart](https://ratspace.io/docs/configuration.html#autostart) launches your programs once per session.
+- **[Notifications](https://ratspace.io/docs/notifications.html)**: Filter messages by source or type, mute alerts or [hear them read aloud](https://ratspace.io/docs/notifications.html#sound). Remote task completions and attention requests appear locally.
+- **[Touchscreen and input](https://ratspace.io/docs/configuration.html#input)**: Tap to focus, swipe to scroll and pinch to zoom in Space. Enable hover focus or flat mouse acceleration. Terminals now support dead keys.
+- **[Snapshots](https://ratspace.io/docs/snapshots.html#manage-snapshots)**: Close a group without deleting its workflow. Restoring it reconnects remote panes that are still running.
+- **[Component SDK](https://ratspace.io/docs/component-sdk.html#read-local-and-remote-inputs)**: Read files and Git diffs from the connected pane's machine, [stream approved commands](https://ratspace.io/docs/component-sdk.html#run-an-approved-command) and [publish Spacebar summaries](https://ratspace.io/docs/component-sdk.html#show-a-spacebar-summary).
+- **[Website](https://ratspace.io/)**: Switch between light and dark themes from the header. The docs remember your choice. [Try two components together](https://ratspace.io/docs/components.html#connection-demo) to see what they share.
+
+**[Default shortcuts](https://ratspace.io/docs/key-bindings.html)**: Detach changed from `Super+D` to `Super+Shift+D`. `Super+0` opens tab 10 and `Super+Ctrl+1` through `Super+Ctrl+0` open tabs 11 to 20. Use `Super+Home` to reset the pane font size and `Super+Ctrl+Home` to reset the Space view.
+
+**[Installation](https://ratspace.io/docs/#install-ratspace)**: The release binary requires PAM for screen locking. On headless servers, use `cargo install ratspace --no-default-features --features p2p` to skip PAM and TTY dependencies.
+
 ### ratspace v0.5.0 🐀🌌
 
 Watch [Ratspace First Look](https://www.youtube.com/watch?v=bAwZyfR4qH8) for a hands-on tour of graphical apps, connected components and remote sessions.

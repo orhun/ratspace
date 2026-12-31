@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 pub(super) struct Region {
     pub id: u64,
     pub area: Rect,
+    pub viewport: Option<(u16, u16)>,
 }
 
 #[derive(Default)]
@@ -54,18 +55,18 @@ impl View {
         let Some(tab) = meta.tabs.get(self.tab) else {
             return;
         };
-        let panes = meta.panes.iter().filter(|p| tab.panes.contains(&p.id));
-        let w = panes
-            .clone()
-            .map(|p| p.area.x.max(0) as u32 + u32::from(p.area.width))
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let h = panes
-            .map(|p| p.area.y.max(0) as u32 + u32::from(p.area.height))
-            .max()
-            .unwrap_or(1)
-            .max(1);
+        let mut tiled = tab
+            .panes
+            .iter()
+            .filter_map(|id| self.pane_index.get(id).map(|&i| &meta.panes[i]));
+        let mut w = 1;
+        let mut h = 1;
+        if !self.space {
+            for pane in tiled.clone() {
+                w = w.max(pane.area.x.max(0) as u32 + u32::from(pane.area.width));
+                h = h.max(pane.area.y.max(0) as u32 + u32::from(pane.area.height));
+            }
+        }
         let camera = &mut self.camera;
         if self.space {
             let stride = meta
@@ -98,14 +99,21 @@ impl View {
                 camera.fit(bounds, &tab.panes);
             }
         }
-        for pane in &meta.panes {
+        let mut all = meta.panes.iter();
+        let visible: &mut dyn Iterator<Item = _> = if self.space { &mut all } else { &mut tiled };
+        for pane in visible {
             let r = pane.area;
+            let mut extent = None;
             let area = if self.space {
                 let [x, y, width, height] = camera.positions[&pane.id];
                 let x = (x * camera.zoom + camera.x).round();
                 let y = (y * camera.zoom + camera.y).round();
-                let right = (x + (width * camera.zoom - 1.).max(8.)).min(bounds.width as f64);
-                let bottom = (y + (height * camera.zoom - 1.).max(3.)).min(bounds.height as f64);
+                let width = (width * camera.zoom - 1.).max(8.);
+                let height = (height * camera.zoom - 1.).max(3.);
+                // Clipping at the screen edge while panning must not reflow the PTY.
+                extent = Some((width as u16, height as u16));
+                let right = (x + width).min(bounds.width as f64);
+                let bottom = (y + height).min(bounds.height as f64);
                 Rect::new(
                     x as u16,
                     y as u16,
@@ -113,9 +121,6 @@ impl View {
                     (bottom - y.max(0.)) as u16,
                 )
             } else {
-                if !tab.panes.contains(&pane.id) {
-                    continue;
-                }
                 let scale = |x: i32, size: u16, max: u32| {
                     (u64::from(x.max(0) as u32) * u64::from(size) / u64::from(max)) as u16
                 };
@@ -129,7 +134,13 @@ impl View {
                 )
             };
             if area.width >= 3 && area.height >= 3 {
-                self.regions.push(Region { id: pane.id, area });
+                let (w, h) = extent.unwrap_or((area.width, area.height));
+                let viewport = (!pane.graphical).then_some((w - 2, h - 2));
+                self.regions.push(Region {
+                    id: pane.id,
+                    area,
+                    viewport,
+                });
             }
         }
         self.regions.sort_by_key(|r| r.id == self.active);

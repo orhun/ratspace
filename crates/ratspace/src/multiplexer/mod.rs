@@ -4,6 +4,7 @@
 
 mod app_windows;
 mod component;
+pub(crate) mod delivery;
 mod host;
 mod layout;
 mod movement;
@@ -24,13 +25,17 @@ use crate::terminal::status::State as ProgramState;
 pub(crate) use host::{OutputSender, PaneHost};
 pub(crate) use layout::SplitAxis;
 pub(crate) use movement::PaneMove;
-pub(crate) use pane::{Destination, Pane};
+pub(crate) use pane::{Destination, LiveShell, Pane};
 
 /// Actions available to multiplexer key bindings.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) enum MultiplexerAction {
     ToggleComponent,
+    Dictate,
+    Screenshot,
+    ScreenshotRegion,
+    ScreenshotPane,
     /// Run a program without creating a terminal.
     Exec,
     Copy,
@@ -39,12 +44,17 @@ pub(crate) enum MultiplexerAction {
     ShowBar,
     /// Disconnect from a named desktop.
     Detach,
+    LockScreen,
+    /// Retry the remote session that owns the focused pane.
+    ReconnectRemote,
     /// Switch between the multiplexer and the space overview.
     ToggleSpace,
     TogglePin,
     EditScrollback,
     ToggleViMode,
     Snapshots,
+    ConnectPane,
+    OrganizeSpace,
     /// Reset the space camera to the current pane.
     ResetView,
     /// Toggle the full space view.
@@ -76,6 +86,17 @@ pub(crate) enum MultiplexerAction {
     Tab7,
     Tab8,
     Tab9,
+    Tab10,
+    Tab11,
+    Tab12,
+    Tab13,
+    Tab14,
+    Tab15,
+    Tab16,
+    Tab17,
+    Tab18,
+    Tab19,
+    Tab20,
     MovePaneToTab1,
     MovePaneToTab2,
     MovePaneToTab3,
@@ -85,12 +106,17 @@ pub(crate) enum MultiplexerAction {
     MovePaneToTab7,
     MovePaneToTab8,
     MovePaneToTab9,
+    MovePaneToTab10,
     /// Start a terminal in the current tab, splitting if occupied.
     SpawnTerminal,
     /// Split the active pane, inheriting its working directory.
     NewPane,
     /// Split the active pane with a shell in the home directory.
     NewPaneHome,
+    /// Open a shell in the imported pane's session and working directory.
+    NewRemotePane,
+    /// Open a shell in the imported pane's session at the remote home directory.
+    NewRemotePaneHome,
     /// Split the active pane side by side (new pane on the right), inheriting its directory.
     SplitRight,
     /// Split the active pane stacked (new pane below), inheriting its directory.
@@ -107,6 +133,8 @@ pub(crate) enum MultiplexerAction {
     FocusNextPane,
     /// Visit the next pane waiting for input or reporting a result.
     NextAttention,
+    /// Cycle through panes with work in progress.
+    NextActivity,
     /// Return to the pane where attention navigation started.
     ReturnFromAttention,
     /// Focus the previous pane and its app, when available.
@@ -146,6 +174,13 @@ pub(crate) enum MultiplexerAction {
 }
 
 impl MultiplexerAction {
+    pub(crate) fn is_screenshot(self) -> bool {
+        matches!(
+            self,
+            Self::Screenshot | Self::ScreenshotRegion | Self::ScreenshotPane
+        )
+    }
+
     pub(crate) fn tab_number(self) -> Option<usize> {
         Some(match self {
             Self::Tab1 => 1,
@@ -157,6 +192,17 @@ impl MultiplexerAction {
             Self::Tab7 => 7,
             Self::Tab8 => 8,
             Self::Tab9 => 9,
+            Self::Tab10 => 10,
+            Self::Tab11 => 11,
+            Self::Tab12 => 12,
+            Self::Tab13 => 13,
+            Self::Tab14 => 14,
+            Self::Tab15 => 15,
+            Self::Tab16 => 16,
+            Self::Tab17 => 17,
+            Self::Tab18 => 18,
+            Self::Tab19 => 19,
+            Self::Tab20 => 20,
             _ => return None,
         })
     }
@@ -172,6 +218,7 @@ impl MultiplexerAction {
             Self::MovePaneToTab7 => 7,
             Self::MovePaneToTab8 => 8,
             Self::MovePaneToTab9 => 9,
+            Self::MovePaneToTab10 => 10,
             _ => return None,
         })
     }
@@ -338,12 +385,29 @@ impl Multiplexer {
         self.panes.into_values()
     }
 
+    pub(crate) fn entries_mut(&mut self) -> impl Iterator<Item = (PaneId, &mut Pane)> {
+        self.panes.iter_mut().map(|(&id, pane)| (id, pane))
+    }
+
     pub(crate) fn panes_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
         self.panes.values_mut()
     }
 
     pub(crate) fn pane_ids(&self) -> impl Iterator<Item = PaneId> + '_ {
         self.panes.keys().copied()
+    }
+
+    pub(crate) fn empty(next_id: PaneId) -> Self {
+        Self {
+            panes: BTreeMap::new(),
+            next_id,
+            tabs: vec![Tab::empty(PaneId::first(), 1)],
+            active_tab: 0,
+        }
+    }
+
+    pub(crate) fn preserve_next_id(&mut self, next: PaneId) {
+        self.next_id = self.next_id.max(next);
     }
 
     pub(crate) fn next_pane_id(&self) -> PaneId {
@@ -368,24 +432,32 @@ impl Multiplexer {
 
     /// Returns every pane identifier with its terminal-cell rectangle.
     pub(crate) fn arrange(&self, area: Rect) -> Vec<(PaneId, Rect)> {
-        self.active_tab().arrange(area)
+        self.active_tab()
+            .arrange_visible(area, |id| self.pane(id).is_some_and(|p| p.collapsed))
     }
 
     pub(crate) fn tab_arrangements(
         &self,
         area: Rect,
     ) -> impl Iterator<Item = (usize, Vec<(PaneId, Rect)>)> + '_ {
-        self.tabs
-            .iter()
-            .enumerate()
-            .map(move |(i, tab)| (i, tab.arrange(area)))
+        self.tabs.iter().enumerate().map(move |(i, tab)| {
+            (
+                i,
+                tab.arrange_visible(area, |id| self.pane(id).is_some_and(|p| p.collapsed)),
+            )
+        })
     }
 
     /// Show each shared pane once, in its first tab in Space.
     pub(crate) fn space_tabs(&self, area: Rect) -> Vec<(usize, Vec<(PaneId, Rect)>)> {
         let mut seen = FxHashSet::default();
-        self.tab_arrangements(area)
-            .map(|(index, mut cells)| {
+        // Collapse is a presentation choice. Keep the unfolded size for Space
+        // so toggling views never loses the dimensions needed to expand.
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let mut cells = tab.arrange(area);
                 cells.retain(|(id, _)| seen.insert(*id));
                 (index, cells)
             })
@@ -473,6 +545,10 @@ impl Multiplexer {
         self.tabs.iter().any(|t| t.id == id)
     }
 
+    pub(crate) fn tab_id_for_pane(&self, pane: PaneId) -> Option<PaneId> {
+        Some(self.tabs[self.tab_for_pane(pane)?].id)
+    }
+
     pub(crate) fn active_tab_id(&self) -> PaneId {
         self.active_tab().id
     }
@@ -527,8 +603,50 @@ impl Multiplexer {
         true
     }
 
+    pub(crate) fn tab_has_floating(&self, index: usize) -> bool {
+        self.tabs
+            .get(index)
+            .is_some_and(|tab| !tab.floating.is_empty())
+    }
+
     pub(crate) fn pane_is_floating(&self, pane: PaneId) -> bool {
         self.active_tab().floating.contains(&pane)
+    }
+
+    pub(crate) fn popup_size(&self, id: PaneId) -> Option<(u16, u16)> {
+        let tab = self.active_tab();
+        tab.floating_sizes
+            .get(&id)
+            .copied()
+            .filter(|_| tab.floating.contains(&id))
+    }
+
+    /// Keep the picker's split position even when launching without a connection.
+    pub(crate) fn set_component_popup(
+        &mut self,
+        id: PaneId,
+        size: Option<(u16, u16)>,
+        anchor: Option<PaneId>,
+    ) {
+        let Some(i) = self.tab_for_pane(id) else {
+            return;
+        };
+        let tab = &mut self.tabs[i];
+        tab.floating_positions.remove(&id);
+        if let Some(size) = size {
+            tab.floating.insert(id);
+            tab.floating_sizes.insert(id, size);
+        } else if tab.floating.remove(&id) {
+            tab.floating_sizes.remove(&id);
+            // The picker was never inserted in the resized tile layout.
+            if let Some(layout) = &mut tab.resized_layout
+                && !layout.contains(id)
+            {
+                if !anchor.is_some_and(|parent| layout.split(parent, id, SplitAxis::LeftRight)) {
+                    tab.resized_layout = None;
+                }
+            }
+        }
     }
 
     pub(crate) fn move_floating_pane(&mut self, pane: PaneId, x: u16, y: u16) -> bool {
@@ -759,8 +877,13 @@ impl Multiplexer {
 
     /// Add a focused pane floating over the active tab at `size` cells, centered, as a dialog
     /// is: the tiled layout (a manually resized one too) stays as it is.
-    pub(crate) fn open_floating(&mut self, pane: Pane, size: (u16, u16)) -> Option<PaneId> {
-        self.open_dialog_pane(None, pane, size)
+    pub(crate) fn open_floating(
+        &mut self,
+        pane: Pane,
+        size: (u16, u16),
+        axis: SplitAxis,
+    ) -> Option<PaneId> {
+        self.open_dialog_pane(None, pane, size, axis)
     }
 
     /// Open a floating dialog pane centered in its parent's tab (or the active tab).
@@ -769,6 +892,7 @@ impl Multiplexer {
         parent: Option<PaneId>,
         pane: Pane,
         size: (u16, u16),
+        axis: SplitAxis,
     ) -> Option<PaneId> {
         let id = self.next_pane_id();
         let tab_index = parent
@@ -781,7 +905,7 @@ impl Multiplexer {
             .unwrap_or(tab.active_pane);
         if tab.layout.is_empty() {
             tab.layout = PaneLayout::new(id);
-        } else if !tab.layout.split(anchor, id, SplitAxis::LeftRight) {
+        } else if !tab.layout.split(anchor, id, axis) {
             return None;
         }
         tab.floating.insert(id);
@@ -979,19 +1103,36 @@ impl Tab {
     }
 
     fn arrange(&self, area: Rect) -> Vec<(PaneId, Rect)> {
+        self.arrange_visible(area, |_| false)
+    }
+
+    fn arrange_visible(
+        &self,
+        area: Rect,
+        collapsed: impl Fn(PaneId) -> bool,
+    ) -> Vec<(PaneId, Rect)> {
         let ids = self.layout.pane_ids();
-        let tiled: Vec<_> = ids
-            .iter()
-            .copied()
-            .filter(|id| !self.floating.contains(id))
-            .collect();
+        // Keep the split tree and ratios intact. Reserve just one row for summaries.
+        let mut folded = Vec::new();
+        let mut tiled = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            if collapsed(id) {
+                folded.push(id);
+            } else if !self.floating.contains(&id) {
+                tiled.push(id);
+            }
+        }
+        let strip = area.bottom().saturating_sub(1);
+        let area = Rect {
+            height: area.height.saturating_sub(u16::from(!folded.is_empty())),
+            ..area
+        };
+        let excluded = |id| self.floating.contains(&id) || folded.contains(&id);
         let mut panes = if let Some(layout) = &self.resized_layout {
-            layout.arrange_excluding(area, |id| self.floating.contains(&id))
+            layout.arrange_excluding(area, excluded)
         } else {
             match self.mode {
-                LayoutMode::Bsp => self
-                    .layout
-                    .arrange_excluding(area, |id| self.floating.contains(&id)),
+                LayoutMode::Bsp => self.layout.arrange_excluding(area, excluded),
                 LayoutMode::Grid => arrange_grid(&tiled, area),
                 LayoutMode::MasterStack => arrange_master_stack(&tiled, area),
                 LayoutMode::Scrolling => {
@@ -1001,7 +1142,7 @@ impl Tab {
                         .iter()
                         .rev()
                         .skip_while(|&&id| id != self.active_pane)
-                        .find(|id| !self.floating.contains(id))
+                        .find(|id| !excluded(**id))
                         .copied()
                         .unwrap_or(self.active_pane);
                     arrange_scrolling(&tiled, area, active, self.scrolling_width)
@@ -1011,7 +1152,7 @@ impl Tab {
 
         let mut floating: Vec<_> = ids
             .into_iter()
-            .filter(|id| self.floating.contains(id))
+            .filter(|id| self.floating.contains(id) && !folded.contains(id))
             .collect();
         floating.sort_by_key(|id| *id == self.active_pane);
         for (index, id) in floating.into_iter().enumerate() {
@@ -1054,6 +1195,11 @@ impl Tab {
                     .saturating_add(area.height.saturating_sub(float_height)),
             );
             panes.push((id, Rect::new(x, y, float_width, float_height)));
+        }
+        let n = folded.len();
+        for (i, id) in folded.into_iter().enumerate() {
+            let col = |i: usize| area.x + (i * usize::from(area.width) / n) as u16;
+            panes.push((id, Rect::new(col(i), strip, col(i + 1) - col(i), 1)));
         }
         panes
     }
@@ -1197,6 +1343,34 @@ mod floating_tests {
     use super::*;
 
     #[test]
+    fn folding_frees_tiles_without_changing_the_split_tree() {
+        let mut tab = Tab::new(PaneId(0), 1);
+        assert!(tab.split(PaneId(0), PaneId(1), SplitAxis::LeftRight));
+        assert!(tab.split(PaneId(1), PaneId(2), SplitAxis::TopBottom));
+        let area = Rect::new(0, 1, 81, 20);
+        let initial = tab.arrange(area);
+        for mode in [
+            LayoutMode::Bsp,
+            LayoutMode::Grid,
+            LayoutMode::MasterStack,
+            LayoutMode::Scrolling,
+        ] {
+            tab.mode = mode;
+            let rects = tab.arrange_visible(area, |id| id != PaneId(0));
+            assert_eq!(rects[0].1.height, 19);
+            assert_eq!(
+                rects[1..],
+                [
+                    (PaneId(1), Rect::new(0, 20, 40, 1)),
+                    (PaneId(2), Rect::new(40, 20, 41, 1))
+                ]
+            );
+        }
+        tab.mode = LayoutMode::Bsp;
+        assert_eq!(tab.arrange(area), initial);
+    }
+
+    #[test]
     fn a_floating_pane_opens_over_the_tiles_without_moving_them() {
         let area = Rect::new(0, 0, 120, 40);
         let mut tab = Tab::new(PaneId(0), 1);
@@ -1209,7 +1383,11 @@ mod floating_tests {
         };
         let tiles = mux.arrange(area);
         let id = mux
-            .open_floating(Pane::window(PaneId(0), false), (96, 32))
+            .open_floating(
+                Pane::window(PaneId(0), false),
+                (96, 32),
+                SplitAxis::LeftRight,
+            )
             .unwrap();
         assert_eq!(id, PaneId(2));
         assert_eq!(mux.active_pane_id(), id);
@@ -1228,7 +1406,11 @@ mod floating_tests {
             active_tab: 0,
         };
         let id = mux
-            .open_floating(Pane::window(PaneId(0), false), (60, 20))
+            .open_floating(
+                Pane::window(PaneId(0), false),
+                (60, 20),
+                SplitAxis::LeftRight,
+            )
             .unwrap();
         assert_eq!(
             mux.arrange(Rect::new(0, 0, 120, 40)),

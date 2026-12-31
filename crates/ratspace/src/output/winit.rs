@@ -36,6 +36,7 @@ impl WinitOutput {
     ) -> Result<Self> {
         let (mut backend, winit_events) = winit::init::<GlesRenderer>()
             .map_err(|error| anyhow!("initialize nested Winit output: {error:?}"))?;
+        backend.window().set_title("Ratspace");
         let _ = backend.renderer().bind_wl_display(state.display_handle());
         state.update_shm_formats(backend.renderer().shm_formats());
         let size = backend.window_size();
@@ -110,7 +111,7 @@ impl WinitOutput {
                     CursorImageStatus::Surface(surface) if surface.is_alive() => None,
                     _ => Some(CursorIcon::Default),
                 };
-                let visible = icon.is_some();
+                let visible = icon.is_some() && !state.touch_cursor_visible();
                 if cursor_visible.replace(visible) != visible {
                     backend.window().set_cursor_visible(visible);
                 }
@@ -157,7 +158,19 @@ impl WinitOutput {
                 *resize_pending = true;
                 backend.window().request_redraw();
             }
-            WinitEvent::Input(event) => state.process_input_event(event),
+            WinitEvent::Input(event) => {
+                #[cfg(feature = "lock")]
+                if state.intercept_locked_input(&event) {
+                    return;
+                }
+                if let Some(touch) = crate::session::wire::Touch::capture(&event, || {
+                    Some(backend.window_size().into())
+                }) {
+                    state.touch_input(touch, false);
+                } else {
+                    state.process_input_event(event);
+                }
+            }
             WinitEvent::Redraw => {
                 // A scale change can emit several intermediate sizes. Match the
                 // physical size Smithay binds for this frame, once per resize.
@@ -198,7 +211,13 @@ impl WinitOutput {
         let age = backend.buffer_age().unwrap_or(0);
         let damage = {
             let (renderer, mut framebuffer) = backend.bind().context("bind Winit framebuffer")?;
-            let elements = super::scene::elements(state, renderer, output)?;
+            let mut elements = super::scene::elements(state, renderer, output)?;
+            if state.touch_cursor_visible()
+                && let Some(cursor) = state
+                    .touch_cursor_element(renderer, output.current_scale().fractional_scale())?
+            {
+                elements.insert(0, super::scene::OutputElement::Terminal(cursor));
+            }
             let rendered = damage_tracker
                 .render_output(
                     renderer,
@@ -214,6 +233,8 @@ impl WinitOutput {
             backend
                 .submit(Some(&damage))
                 .context("submit Winit frame")?;
+            #[cfg(feature = "lock")]
+            state.lock_frame_presented();
         }
 
         state.send_frame_callbacks(output);

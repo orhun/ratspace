@@ -62,8 +62,11 @@ impl Screenshot {
                 if std::thread::Builder::new()
                     .name("ratspace-screenshot".into())
                     .spawn(move || {
-                        let _ = save_tx
-                            .send_blocking(crate::api::server::save_png(&image, "screenshot-"));
+                        let _ = save_tx.send_blocking(crate::api::server::save_png(
+                            &image,
+                            "screenshot-",
+                            None,
+                        ));
                     })
                     .is_err()
                 {

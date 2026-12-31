@@ -1,7 +1,6 @@
 //! Keyboard routing and focus transitions between pane shells and app surfaces.
 
 use anyhow::Result;
-use ratatui::layout::Rect;
 use smithay::{
     backend::input::{KeyState, Keycode},
     input::keyboard::FilterResult,
@@ -19,6 +18,32 @@ use crate::{
 use super::{PaneMode, State, panes::Split};
 
 impl State {
+    pub(super) fn splash_action(&mut self, key: crossterm::event::KeyCode) {
+        use crossterm::event::KeyCode;
+        match key {
+            KeyCode::Enter if self.idle() => {
+                if !self.remote_shortcut(MultiplexerAction::SpawnTerminal, None)
+                    && let Err(error) = self.spawn_tab(None, None)
+                {
+                    self.stop_with_error(error);
+                }
+            }
+            KeyCode::Enter => self.dismiss_splash(),
+            KeyCode::Char('c') => {
+                if let Err(error) = self.open_splash_config() {
+                    eprintln!("ratspace: open configuration: {error:#}");
+                }
+            }
+            KeyCode::Char('o') => {
+                if let Err(error) = self.open_splash_picker() {
+                    eprintln!("ratspace: open session picker: {error:#}");
+                }
+            }
+            KeyCode::Char('q') => self.quit_session(),
+            _ => {}
+        }
+    }
+
     pub(super) fn focused_pane_id(&self) -> Option<PaneId> {
         if self.app_focus.is_some() || self.layer_focus.is_some() {
             return None;
@@ -29,6 +54,34 @@ impl State {
             return None;
         }
         mux.pane(id)?.is_open().then_some(id)
+    }
+
+    pub(super) fn fold_component(&mut self, id: PaneId, fold: bool) -> Result<()> {
+        if self.focused_pane_id() != Some(id) {
+            return Ok(());
+        }
+        if !self
+            .multiplexer
+            .as_ref()
+            .and_then(|m| m.pane(id))
+            .is_some_and(|p| p.data_scope().is_some() && p.collapsed != fold)
+        {
+            return Ok(());
+        }
+        self.exit_fullscreen()?;
+        let Some(pane) = self.multiplexer.as_mut().and_then(|m| m.pane_mut(id)) else {
+            return Ok(());
+        };
+        pane.collapsed = fold;
+        if fold {
+            self.space.collapsed.insert(id);
+        } else {
+            self.space.collapsed.remove(&id);
+        }
+        self.pane_animations.clear();
+        self.resize_terminal()?;
+        self.request_redraw();
+        Ok(())
     }
 
     /// Deliver both initial and repeated keys through the same focus checks.
@@ -66,11 +119,63 @@ impl State {
             self.queue_terminal_redraw();
             return Ok(None);
         }
+        if pane.collapsed {
+            if event.modifiers.is_empty() && event.code == crossterm::event::KeyCode::Char('e') {
+                self.fold_component(id, false)?;
+            }
+            return Ok(None);
+        }
+        if event.modifiers.is_empty()
+            && event.code == crossterm::event::KeyCode::Char('c')
+            && pane.data_scope().is_some()
+            && !matches!(
+                pane.component_name(),
+                Some(
+                    "watcher"
+                        | "runner"
+                        | "prompt-builder"
+                        | "remotes"
+                        | "sessions"
+                        | "snapshots"
+                        | "picker"
+                        | "clipboard"
+                        | "emoji"
+                        | "voice"
+                )
+            )
+        {
+            self.fold_component(id, true)?;
+            return Ok(None);
+        }
+        if pane.remote().is_some()
+            && pane.component_name() == Some("explorer")
+            && crate::components::explorer::terminal_key(&event)
+        {
+            if let Err(error) = self.open_imported_explorer_shell(id) {
+                self.notify(
+                    Kind::Warning,
+                    "Remote terminal unavailable",
+                    error.to_string(),
+                    Some(id),
+                );
+            }
+            return Ok(None);
+        }
+        if let Some(r) = pane.remote_mut()
+            && r.hold_review_key(event)
+        {
+            return Ok(None);
+        }
         if let Some(terminal) = pane.terminal_mut() {
             if let Some(action) = terminal.vi_key(event) {
                 use crate::terminal::vi::Action;
                 let repeat = matches!(action, Action::Repeat);
                 match action {
+                    Action::Exit => {
+                        if let Some(r) = pane.remote_mut() {
+                            r.end_review();
+                        }
+                    }
                     Action::Copy => self.copy_selection(),
                     Action::Open(uri) => self.host.open_web_link(id, &uri),
                     _ => {}
@@ -131,18 +236,18 @@ impl State {
         let Some(mux) = &self.multiplexer else {
             return Ok(());
         };
-        let (cols, rows) = self.terminal_size();
+        let area = self.work_area();
         let skip = |id| {
             self.closing_panes.contains(&id) || mux.pane(id).is_none_or(|pane| !pane.is_open())
         };
-        match mux.pane_in_direction(Rect::new(0, 0, cols, rows), axis, delta, skip) {
+        match mux.pane_in_direction(area, axis, delta, skip) {
             Some(id) => self.focus_layout_pane(id),
             None => Ok(()),
         }
     }
 
     /// Focus a pane of the active tab and the app it shows, outside Space.
-    fn focus_layout_pane(&mut self, id: PaneId) -> Result<()> {
+    pub(super) fn focus_layout_pane(&mut self, id: PaneId) -> Result<()> {
         let Some(mux) = &self.multiplexer else {
             return Ok(());
         };
@@ -211,6 +316,7 @@ impl State {
         if matches!(&event, InputEvent::Keyboard { event } if event.state() == KeyState::Pressed) {
             self.sync_host_caps_lock();
         }
+        self.track_mouse(&event);
         let _ = self.process_input_event_inner(event, false);
         // Pointer events can return early from the dispatcher without a redraw.
         let _ = self.display_handle.flush_clients();
@@ -226,6 +332,20 @@ impl State {
     ) -> Option<u8> {
         use smithay::{backend::input::InputEvent, reexports::input::DeviceCapability};
 
+        use crate::session::wire::Touch;
+        #[cfg(feature = "lock")]
+        if self.intercept_locked_input(&event) {
+            return None;
+        }
+        if let Some(touch) = Touch::capture(&event, || None) {
+            self.touch_input(touch, true);
+            return None;
+        }
+        if let InputEvent::DeviceAdded { device } = &event
+            && device.has_capability(DeviceCapability::Touch)
+        {
+            self.touch_input(Touch::Available, true);
+        }
         match event {
             InputEvent::DeviceAdded { mut device }
                 if device.has_capability(DeviceCapability::Keyboard) =>
@@ -237,17 +357,39 @@ impl State {
                 return None;
             }
             InputEvent::DeviceRemoved { device } => {
+                if device.has_capability(DeviceCapability::Touch) {
+                    self.touch_input(Touch::Cancel, true);
+                }
                 self.keyboards.retain(|keyboard| *keyboard != device);
                 return None;
             }
             _ => {}
         }
+        self.track_mouse(&event);
         let vt_switch = self.process_input_event_inner(event, true);
         let _ = self.display_handle.flush_clients();
         vt_switch
     }
 
-    fn process_input_event_inner<I: smithay::backend::input::InputBackend>(
+    // Check physical input before dispatch. Touch taps synthesize pointer
+    // motion in the inner dispatcher and must keep the touch cursor.
+    fn track_mouse<I: smithay::backend::input::InputBackend>(
+        &mut self,
+        event: &smithay::backend::input::InputEvent<I>,
+    ) {
+        use smithay::backend::input::InputEvent;
+        if self.touchscreen.cursor_active
+            && matches!(
+                event,
+                InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
+            )
+        {
+            self.touchscreen.cursor_active = false;
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn process_input_event_inner<I: smithay::backend::input::InputBackend>(
         &mut self,
         event: smithay::backend::input::InputEvent<I>,
         allow_vt_switch: bool,
@@ -268,13 +410,32 @@ impl State {
             self.forward_pointer(event);
             return None;
         }
-        if self.idle() && !matches!(&event, InputEvent::Keyboard { .. }) {
-            return None;
-        }
-        if !self.idle()
-            && matches!(&event, InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed)
-        {
-            self.dismiss_splash();
+        if self.splash.is_some() {
+            if let InputEvent::PointerButton { event: button } = &event
+                && button.state() == ButtonState::Pressed
+            {
+                if button.button_code() == 0x110
+                    && let Some(key) = self
+                        .pointer_location
+                        .and_then(|point| self.splash_key_at(point))
+                {
+                    self.splash_action(key);
+                    return None;
+                }
+                if !self.idle() {
+                    self.dismiss_splash();
+                }
+            }
+            if self.idle()
+                && !matches!(
+                    &event,
+                    InputEvent::Keyboard { .. }
+                        | InputEvent::PointerMotion { .. }
+                        | InputEvent::PointerMotionAbsolute { .. }
+                )
+            {
+                return None;
+            }
         }
 
         if matches!(&event, InputEvent::PointerButton { event }
@@ -311,7 +472,7 @@ impl State {
     ) -> Option<u8> {
         use crossterm::event::KeyCode;
 
-        if self.viewer.is_some() {
+        if self.viewer.is_some() || self.locked() {
             return self.forward_key(key_code, key_state, time, allow_vt_switch);
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -378,7 +539,7 @@ impl State {
                 }
                 // Re-resolve the held key when Shift or a lock changes mid-repeat.
                 let symbol = sym.modified_sym();
-                let key_event = |symbol| {
+                let event_for = |symbol| {
                     let key = compositor_input::crossterm_key(symbol)?;
                     let mut event = crossterm::event::KeyEvent::new(key, held);
                     event.state.set(
@@ -393,7 +554,7 @@ impl State {
                     let event = keyboard.with_pressed_keysyms(|keys| {
                         keys.into_iter()
                             .find(|key| key.raw_code() == repeat.key_code)
-                            .and_then(|key| key_event(key.modified_sym()))
+                            .and_then(|key| event_for(key.modified_sym()))
                     });
                     if let Some(event) = event {
                         repeat.event = event;
@@ -427,7 +588,11 @@ impl State {
                         FilterResult::Intercept(())
                     };
                 }
-                if (symbol == smithay::input::keyboard::Keysym::Escape && state.cancel_link())
+                if (held.is_empty() && state.wire_key(symbol))
+                    || (symbol == smithay::input::keyboard::Keysym::Escape
+                        && (state.cancel_dictation()
+                            || state.cancel_link()
+                            || state.clear_marquee()))
                     || (held.is_empty()
                         && symbol == smithay::input::keyboard::Keysym::Delete
                         && state.delete_link())
@@ -448,16 +613,23 @@ impl State {
                     vt_switch = Some(vt);
                     return FilterResult::Intercept(());
                 }
-                // Detach must also work on the empty-session splash and in modal tools.
+                // Keep desktop shortcuts available on the splash and in modal tools.
                 if state.attachment.is_some()
                     && let Some(key) = sym
                         .raw_latin_sym_or_raw_current_sym()
                         .and_then(compositor_input::crossterm_key)
-                    && state.bindings.multiplexer.keys.iter().any(|b| {
-                        b.action == MultiplexerAction::Detach && b.key == key && b.modifiers == held
+                    && let Some(binding) = state.bindings.multiplexer.keys.iter().find(|b| {
+                        b.key == key
+                            && b.modifiers == held
+                            && (matches!(
+                                b.action,
+                                MultiplexerAction::Detach | MultiplexerAction::ReconnectRemote
+                            ) || ((state.splash.is_some() || state.pane_mode.is_some())
+                                && b.action.is_screenshot()))
                     })
                 {
-                    binding_action = Some(MultiplexerAction::Detach);
+                    state.shell_key_repeat = None;
+                    binding_action = Some(binding.action);
                     return FilterResult::Intercept(());
                 }
                 if state.space.snapshots.is_some() {
@@ -483,7 +655,8 @@ impl State {
                         .raw_latin_sym_or_raw_current_sym()
                         .and_then(compositor_input::crossterm_key);
                     splash_key = key.filter(|key| {
-                        held.is_empty() && matches!(key, KeyCode::Enter | KeyCode::Char('o' | 'q'))
+                        held.is_empty()
+                            && matches!(key, KeyCode::Enter | KeyCode::Char('c' | 'o' | 'q'))
                     });
                     if state.idle()
                         && state.bindings.multiplexer.keys.iter().any(|b| {
@@ -514,7 +687,7 @@ impl State {
                     state.forwarded_keys.insert(key_code);
                     return FilterResult::Forward;
                 }
-                let key_event = key_event(symbol);
+                let key_event = event_for(symbol);
                 let action = key_event.as_ref().and_then(|event| {
                     let binding_sym = sym.raw_latin_sym_or_raw_current_sym()?;
                     let binding_key = compositor_input::crossterm_key(binding_sym)?;
@@ -548,8 +721,8 @@ impl State {
                         .filter(|action| match action {
                             MultiplexerAction::ToggleViMode => state
                                 .focused_pane_id()
-                                .and_then(|id| state.multiplexer.as_ref()?.pane(id)?.terminal())
-                                .is_some(),
+                                .and_then(|id| state.multiplexer.as_ref()?.pane(id))
+                                .is_some_and(|p| p.can_review()),
                             MultiplexerAction::Copy | MultiplexerAction::Paste => {
                                 state.focused_pane_id().is_some()
                             }
@@ -557,6 +730,12 @@ impl State {
                         })
                 });
 
+                if state.keyboard_link_active() && action != Some(MultiplexerAction::ConnectPane) {
+                    if action.is_none() {
+                        return FilterResult::Intercept(());
+                    }
+                    state.cancel_link();
+                }
                 if (state.pane_mode.is_some()
                     || (state.layer_focus.is_none()
                         && state.space.visible
@@ -581,10 +760,19 @@ impl State {
                 }
                 if let Some(action) = action {
                     state.shell_key_repeat = None;
+                    state.compose.reset();
                     binding_action = Some(action);
                     return FilterResult::Intercept(());
                 }
-                if let Some(event) = key_event {
+                let Some(resolved) = state.compose.resolve(symbol) else {
+                    state.shell_key_repeat = None;
+                    return FilterResult::Intercept(());
+                };
+                if let Some(event) = if resolved == symbol {
+                    key_event
+                } else {
+                    event_for(resolved)
+                } {
                     match state.send_pane_key(event) {
                         Ok(Some(pane)) if state.keyboard_repeat_rate > 0 => {
                             state.shell_key_repeat = Some(super::ShellKeyRepeat {
@@ -620,27 +808,35 @@ impl State {
             return vt_switch;
         }
         if self.splash.is_some() && binding_action.is_none() {
-            match splash_key {
-                Some(KeyCode::Enter) if self.idle() => {
-                    if !self.remote_shortcut(MultiplexerAction::SpawnTerminal)
-                        && let Err(error) = self.spawn_tab(None, None)
-                    {
-                        self.stop_with_error(error);
-                    }
-                }
-                Some(KeyCode::Enter) => self.dismiss_splash(),
-                Some(KeyCode::Char('o')) => {
-                    if let Err(error) = self.open_splash_picker() {
-                        eprintln!("ratspace: open session picker: {error:#}");
-                    }
-                }
-                Some(KeyCode::Char('q')) => self.quit_session(),
-                _ => {}
+            if let Some(key) = splash_key {
+                self.splash_action(key);
             }
             return vt_switch;
         }
+        if binding_action == Some(MultiplexerAction::Dictate) {
+            if let Err(e) = self.toggle_dictation() {
+                self.notify(Kind::Warning, "Voice", e.to_string(), None);
+            }
+            return None;
+        }
+        if binding_action == Some(MultiplexerAction::ReconnectRemote) {
+            self.reconnect_focused_remote();
+            return None;
+        }
         if let Some(action) = binding_action
-            && self.remote_shortcut(action)
+            && action.is_screenshot()
+        {
+            self.screenshot(action);
+            return None;
+        }
+        if let Some(action @ (MultiplexerAction::ToggleViMode | MultiplexerAction::EditScrollback)) =
+            binding_action
+            && self.remote_review(action == MultiplexerAction::EditScrollback)
+        {
+            return None;
+        }
+        if let Some(action) = binding_action
+            && self.remote_shortcut(action, component.as_deref())
         {
             return None;
         }
@@ -693,6 +889,7 @@ impl State {
                 Some(
                     MultiplexerAction::NewPane
                         | MultiplexerAction::ToggleComponent
+                        | MultiplexerAction::ExecPopup
                         | MultiplexerAction::NewTab
                         | MultiplexerAction::CycleLayout
                         | MultiplexerAction::ToggleFloatingPane
@@ -754,6 +951,7 @@ impl State {
                     self.stop_with_error(error.context("move space camera"));
                 }
             }
+            Some(MultiplexerAction::ConnectPane) => self.start_keyboard_link(),
             Some(MultiplexerAction::Snapshots) => {
                 if self.space.visible
                     && let Err(e) = self.open_snapshots()
@@ -767,7 +965,7 @@ impl State {
                     && let Some(pane) = self.multiplexer.as_mut().and_then(|mux| mux.pane_mut(id))
                     && pane.terminal().is_some()
                 {
-                    if let Err(error) = pane.edit_scrollback(&self.host, id) {
+                    if let Err(error) = pane.edit_scrollback(&self.host, id, None) {
                         eprintln!("ratspace: edit scrollback: {error:#}");
                         self.notify(
                             Kind::Warning,
@@ -797,6 +995,11 @@ impl State {
                     }
                 }
             }
+            Some(MultiplexerAction::OrganizeSpace) => {
+                if let Err(error) = self.organize_space() {
+                    self.stop_with_error(error.context("organize space"));
+                }
+            }
             Some(MultiplexerAction::ResetView) => {
                 if self.space.visible
                     && let Err(error) = self.reset_space_camera(false)
@@ -805,18 +1008,14 @@ impl State {
                 }
             }
             Some(MultiplexerAction::TogglePaneFullscreen) => {
-                let result = if self.fullscreen.is_some() {
-                    self.exit_fullscreen()
-                } else {
-                    self.enter_fullscreen()
-                };
-                if let Err(error) = result {
+                if let Err(error) = self.set_pane_fullscreen(self.fullscreen.is_none()) {
                     self.stop_with_error(error.context("toggle pane fullscreen"));
                 }
             }
             Some(MultiplexerAction::ToggleFullscreen) => {
                 if self.space.visible
-                    && let Err(error) = self.toggle_space_fullscreen()
+                    && let Some(mux) = self.multiplexer.as_ref().filter(|m| !m.active_tab_empty())
+                    && let Err(error) = self.fit_space_selection(mux.active_pane_id(), true)
                 {
                     self.stop_with_error(error.context("toggle space fullscreen"));
                 }
@@ -841,10 +1040,24 @@ impl State {
             }
             Some(MultiplexerAction::ToggleComponent) => {
                 if let Some(name) = component
-                    && let Err(error) = self.toggle_component(&name)
+                    && let Err(error) = self.toggle_component(&name, popup)
                 {
                     eprintln!("ratspace: {error:#}");
                     self.notify(Kind::Warning, "Component unavailable", name, None);
+                }
+            }
+            Some(
+                action @ (MultiplexerAction::NewRemotePane | MultiplexerAction::NewRemotePaneHome),
+            ) => {
+                if let Err(error) =
+                    self.split_imported_pane(action == MultiplexerAction::NewRemotePaneHome)
+                {
+                    self.notify(
+                        Kind::Warning,
+                        "Remote terminal unavailable",
+                        error.to_string(),
+                        None,
+                    );
                 }
             }
             Some(MultiplexerAction::NewPane) => {
@@ -916,8 +1129,11 @@ impl State {
                     self.stop_with_error(error.context("toggle app and terminal focus"));
                 }
             }
-            Some(MultiplexerAction::NextAttention) => self.navigate_attention(false),
-            Some(MultiplexerAction::ReturnFromAttention) => self.navigate_attention(true),
+            Some(
+                action @ (MultiplexerAction::NextAttention
+                | MultiplexerAction::NextActivity
+                | MultiplexerAction::ReturnFromAttention),
+            ) => self.navigate_attention(action),
             Some(MultiplexerAction::FocusNextPane) => {
                 if let Err(error) = self.cycle_pane_focus(1) {
                     self.stop_with_error(error.context("focus terminal pane"));
@@ -1009,6 +1225,7 @@ impl State {
                 Some(
                     MultiplexerAction::NewPane
                         | MultiplexerAction::ToggleComponent
+                        | MultiplexerAction::ExecPopup
                         | MultiplexerAction::NewTab
                         | MultiplexerAction::NextTab
                         | MultiplexerAction::PreviousTab
@@ -1073,6 +1290,8 @@ impl State {
 
     /// Moves keyboard focus between a Wayland app and the shell.
     pub(super) fn set_app_focus(&mut self, surface: Option<WlSurface>) {
+        self.pending_hover = None;
+        self.compose.reset();
         self.shell_key_repeat = None;
         let keyboard = self.seat.get_keyboard().expect("keyboard was created");
         let layer = self.exclusive_layer();

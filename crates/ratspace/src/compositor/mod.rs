@@ -1,11 +1,12 @@
 pub(crate) use renderer::toast::NotificationPreview;
+pub(crate) use renderer::validate_settings;
 mod animation;
 mod input;
 mod palette;
 mod pane_style;
 mod renderer;
 pub(crate) mod state;
-mod status;
+use spacebar::i3bar as status;
 mod transfers;
 
 use std::time::{Duration, Instant};
@@ -83,10 +84,21 @@ impl Compositor {
         state.set_output_size(width, height, scale)?;
         #[cfg(feature = "tty")]
         state.activate_tty_portals();
-        while !state.stopped {
+        #[cfg(feature = "lock")]
+        state.install_lock_timer(&event_loop)?;
+        // A session ending behind the lock must not return to a logged-in VT.
+        while !state.stopped || state.locked() {
+            #[cfg(feature = "lock")]
+            let timeout = state.tick_lock().or_else(|| state.tick_system_keys());
+            #[cfg(not(feature = "lock"))]
+            let timeout = state.tick_system_keys();
+            if state.stopped && !state.locked() {
+                break;
+            }
             event_loop
-                .dispatch(None, &mut state)
+                .dispatch(timeout, &mut state)
                 .context("dispatch session viewer")?;
+            state.sync_host_selection(false);
         }
         state.failure.take().map_or(Ok(()), Err)
     }
@@ -98,6 +110,7 @@ impl Compositor {
             size,
             create,
             splash,
+            restart_from,
         } = host;
         let automatic = splash && name.is_none();
         let fresh = create || name.is_none();
@@ -129,7 +142,19 @@ impl Compositor {
         let lease = compositor.state.lease.as_ref().context("missing session")?;
         State::listen_for_viewer(&compositor.event_loop, &lease.info)?;
         lease.publish()?;
-        headless::ready(&lease.info, json)?;
+        // Restarting from the old session can close the CLI's reply socket.
+        if let Err(error) = headless::ready(&lease.info, json)
+            && (restart_from.is_none() || error.kind() != std::io::ErrorKind::BrokenPipe)
+        {
+            return Err(error).context("report headless workspace");
+        }
+        // The Wayland display and API are ready. Viewers can come and go
+        // without relaunching the session's programs.
+        for args in &config.autostart.commands {
+            let mut command = std::process::Command::new(&args[0]);
+            command.args(&args[1..]);
+            compositor.state.host.run_background(None, command);
+        }
         compositor.state.automatic_session = automatic;
         compositor.run_loop()
     }

@@ -2,6 +2,8 @@
 use super::*;
 use profiles::{Accent, Profile};
 
+const PALETTE_WIDTH: u16 = Accent::ALL.len() as u16 * 3;
+
 pub(super) struct Editor {
     host: String,
     draft: Profile,
@@ -65,7 +67,12 @@ impl Editor {
         if m.kind == MouseEventKind::Down(MouseButton::Left)
             && self.swatches.contains((m.column, m.row).into())
         {
-            self.draft.color = Accent::ALL[usize::from(m.column - self.swatches.x) / 3];
+            let x = m.column - self.swatches.x;
+            if self.swatches.width < PALETTE_WIDTH {
+                self.cycle(if x < self.swatches.width / 2 { -1 } else { 1 });
+            } else {
+                self.draft.color = Accent::ALL[usize::from(x) / 3];
+            }
             return true;
         }
         false
@@ -95,23 +102,32 @@ impl Editor {
             .render(name, buf);
         self.swatches = Rect::default();
         if let Some(row) = rows.next() {
-            let mut line = Line::default();
-            self.swatches = Rect::new(row.x, row.y, row.width.min(Accent::ALL.len() as u16 * 3), 1);
-            for c in Accent::ALL {
-                let symbol = if c == self.draft.color {
-                    "[●]"
-                } else {
-                    " ● "
-                };
-                line.push_span(symbol.fg(c.fg()));
+            let planet = self.draft.color.planet();
+            if row.width < PALETTE_WIDTH + 9 {
+                self.swatches = Rect::new(row.x, row.y, row.width.min(15), 1);
+                Line::from(format!("‹ [{}] {:7} ›", planet.symbol, planet.name))
+                    .fg(color)
+                    .render(self.swatches, buf);
+            } else {
+                let mut line = Line::default();
+                self.swatches = Rect::new(row.x, row.y, PALETTE_WIDTH, 1);
+                for c in Accent::ALL {
+                    let symbol = c.planet().symbol;
+                    let label = if c == self.draft.color {
+                        format!("[{symbol}]")
+                    } else {
+                        format!(" {symbol} ")
+                    };
+                    line.push_span(label.fg(c.fg()));
+                }
+                line.push_span(format!("  {}", planet.name).fg(color));
+                line.render(row, buf);
             }
-            line.push_span(format!("  {:?}", self.draft.color).fg(color));
-            line.render(row, buf);
         }
         if table.height >= 3 && buf.area.height >= 6 {
             let preview = table.rows().next_back().unwrap();
             Line::from(vec![
-                " ⠿ ".fg(theme.ui.muted),
+                format!(" {} ", self.draft.color.planet().symbol).fg(color),
                 self.draft.label(&self.host).fg(color),
                 " · terminal".fg(theme.ui.text),
             ])
@@ -121,7 +137,7 @@ impl Editor {
             let mut hints = Line::default();
             for (key, action) in [
                 ("↵", "Save"),
-                ("←→", "Color"),
+                ("←→", "Planet"),
                 ("Esc", "Cancel"),
                 ("Del", "Reset"),
             ] {

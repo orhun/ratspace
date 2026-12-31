@@ -52,11 +52,12 @@ pub(super) fn append_row(
 }
 
 impl Terminal {
-    /// Export logical lines from the primary buffer, even while a TUI owns the screen.
-    pub(crate) fn write_scrollback(&self, mut out: impl std::io::Write) -> std::io::Result<()> {
+    /// Export the active buffer, including history when available.
+    pub(crate) fn write_scrollback(&self, mut out: impl std::io::Write) -> std::io::Result<usize> {
         let mut line = String::new();
         let mut blanks = 0;
-        for row in self.screen().main_rows() {
+        let mut lines = 0;
+        for row in self.screen().rows() {
             append_row(&mut line, row, row.len(), |_, _| true);
             if row.continues() {
                 continue;
@@ -65,6 +66,7 @@ impl Terminal {
             if trimmed.is_empty() {
                 blanks += 1;
             } else {
+                lines += blanks + 1;
                 for _ in 0..blanks {
                     writeln!(out)?;
                 }
@@ -74,9 +76,11 @@ impl Terminal {
             line.clear();
         }
         if !line.is_empty() {
+            lines += 1;
             writeln!(out, "{}", line.trim_end_matches(' '))?;
         }
-        out.flush()
+        out.flush()?;
+        Ok(lines)
     }
 
     pub(crate) fn selected_text(&self) -> Option<String> {
@@ -124,13 +128,22 @@ mod tests {
         term.process_output("first\r\n\r\n界abcdef\r\n\x1b[8mhide\x1b[28m!\r\n".as_bytes())
             .unwrap();
         term.scroll(1);
-        term.process_output(b"\x1b[?1049hTUI").unwrap();
         let mut output = Vec::new();
-        term.write_scrollback(&mut output).unwrap();
+        assert_eq!(term.write_scrollback(&mut output).unwrap(), 4);
         assert_eq!(
             String::from_utf8(output).unwrap(),
             "first\n\n界abcdef\n    !\n"
         );
+    }
+
+    #[test]
+    fn scrollback_in_a_fullscreen_program_uses_the_active_screen() {
+        let mut term = Terminal::new(32, 5).unwrap();
+        term.process_output(b"codex resume --all\r\n\x1b[?1049h\x1b[HCurrent task\r\n\r\nResult")
+            .unwrap();
+        let mut output = Vec::new();
+        assert_eq!(term.write_scrollback(&mut output).unwrap(), 3);
+        assert_eq!(output, b"Current task\n\nResult\n");
     }
 
     #[test]

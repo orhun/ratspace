@@ -7,7 +7,7 @@ use serde_json::json;
 pub(super) const MUTED: Color = Color::Rgb(151, 168, 189);
 pub(super) const GREEN: Color = Color::Rgb(154, 204, 164);
 pub(super) const BLUE: Color = Color::Rgb(147, 193, 240);
-pub(crate) const PANEL: Color = Color::Rgb(22, 31, 46);
+pub(crate) const PANEL: Color = Color::Rgb(17, 24, 39);
 pub(super) const SELECTED: Color = Color::Rgb(41, 58, 79);
 pub(super) const TEXT: Color = Color::Rgb(213, 223, 236);
 
@@ -23,6 +23,7 @@ pub(super) struct Pane {
     #[serde(default)]
     pub title: String,
     pub id: String,
+    pub component: Option<String>,
     pub pid: Option<u32>,
     pub approval: Option<super::notifications::Approval>,
     pub statuses: Vec<Report>,
@@ -67,6 +68,7 @@ impl Snapshot {
 
 #[derive(PartialEq)]
 pub(super) struct Row {
+    pub time: Option<String>,
     pub review: Option<super::notifications::Kind>,
     pub key: String,
     pub target: String,
@@ -80,7 +82,7 @@ type Rows = anyhow::Result<Vec<Row>>;
 
 enum Source {
     Costs(super::costs::Tracker),
-    Notifications,
+    Notifications(super::notifications::Filter),
     Processes,
     Ports,
     Project {
@@ -105,11 +107,51 @@ struct Monitor {
     review: Option<super::notifications::Review>,
     settings: Option<super::notifications::Settings>,
     settings_x: Option<u16>,
+    mute_button: Rect,
+    muted: bool,
     preview_events: Option<ratspace_component::EventSender<()>>,
 }
 
+/// Reuse agent log offsets between samples. No hidden panes or subprocesses.
+pub(crate) fn pinned_monitors() -> impl FnMut(&str) -> Option<String> {
+    let mut costs = super::costs::Tracker::default();
+    move |name| {
+        if !matches!(name, "costs" | "ports" | "processes") {
+            return None;
+        }
+        let scope = Scope::Workspace;
+        let snapshot: Snapshot = serde_json::from_value(scope.snapshot().ok()?).ok()?;
+        // Running instances publish their own scoped summaries.
+        if snapshot
+            .panes
+            .iter()
+            .any(|p| p.component.as_deref() == Some(name))
+        {
+            return None;
+        }
+        match name {
+            "costs" => {
+                costs.rows(&snapshot, scope).ok()?;
+                Some(costs.compact())
+            }
+            "ports" => Some(format!(
+                "Ports {}",
+                super::ports::rows(&snapshot, scope).ok()?.len()
+            )),
+            "processes" => Some(format!(
+                "Processes {}",
+                super::processes::rows(&snapshot, scope).ok()?.len()
+            )),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn notifications() -> anyhow::Result<()> {
-    start("No notifications yet", Source::Notifications)
+    start(
+        "No notifications yet",
+        Source::Notifications(Default::default()),
+    )
 }
 
 pub(super) fn system(ports: bool) -> anyhow::Result<()> {
@@ -155,15 +197,17 @@ fn start(empty: &'static str, source: Source) -> anyhow::Result<()> {
         review: None,
         settings: None,
         settings_x: None,
+        mute_button: Rect::default(),
+        muted: false,
         preview_events: None,
     };
     if matches!(
         monitor.source,
-        Source::Project { .. } | Source::Notifications
+        Source::Project { .. } | Source::Notifications(_)
     ) {
         ratspace_component::run_with_events(
             |events| {
-                if matches!(monitor.source, Source::Notifications) {
+                if matches!(monitor.source, Source::Notifications(_)) {
                     monitor.preview_events = Some(events);
                 } else {
                     monitor.watch = Some(super::worktrees::Changes::new(events));
@@ -186,7 +230,7 @@ impl Monitor {
             let mut dirs = vec![];
             if self.scope == Scope::Pane {
                 for input in workspace::inputs()? {
-                    if let Some(path) = input.cwd
+                    if let Some(path) = super::automation::project_directory(input)
                         && !dirs.contains(&path)
                     {
                         dirs.push(path)
@@ -220,9 +264,21 @@ impl Monitor {
             return Ok((context, rows));
         }
         let snapshot: Snapshot = serde_json::from_value(self.scope.snapshot()?)?;
-        self.detached = self.scope == Scope::Workspace && workspace::inputs()?.is_empty();
+        let inputs =
+            if self.scope == Scope::Workspace || matches!(self.source, Source::Notifications(_)) {
+                workspace::inputs()?
+            } else {
+                Vec::new()
+            };
+        self.detached = self.scope == Scope::Workspace && inputs.is_empty();
         let mut context = match self.scope {
             Scope::Workspace => "Workspace".to_owned(),
+            Scope::Pane
+                if snapshot.panes.is_empty()
+                    && inputs.iter().any(|i| i.id.starts_with("spacebar:")) =>
+            {
+                "Spacebar".into()
+            }
             Scope::Pane if snapshot.panes.len() > 1 => format!("{} panes", snapshot.panes.len()),
             Scope::Pane => {
                 let Some(pane) = snapshot.panes.first() else {
@@ -232,7 +288,20 @@ impl Monitor {
             }
         };
         let rows = match &mut self.source {
-            Source::Notifications => super::notifications::rows(&snapshot, self.scope)?,
+            Source::Notifications(filter) => {
+                self.empty = if let Some(label) = filter.label() {
+                    context = format!("{label} · {context}");
+                    "No matches. Press Esc to clear the filter."
+                } else {
+                    "No notifications yet"
+                };
+                let inbox: super::notifications::Inbox = serde_json::from_value(workspace::call(
+                    "notification.list",
+                    &json!({"include_sound":true}),
+                )?)?;
+                self.muted = inbox.muted;
+                super::notifications::rows(&snapshot, inbox.notices, self.scope, filter, &inputs)?
+            }
             Source::Processes => {
                 self.empty = "No live processes";
                 context = format!("Processes · {context}   p ports");
@@ -255,6 +324,7 @@ impl Monitor {
     }
 
     fn refresh(&mut self) -> bool {
+        let muted = self.muted;
         let detached = self.detached;
         let empty = self.empty;
         let (context, rows, error) = match self.read() {
@@ -264,7 +334,8 @@ impl Monitor {
         if let Source::Costs(tracker) = &self.source {
             self.empty = tracker.empty;
         }
-        if self.detached == detached
+        if self.muted == muted
+            && self.detached == detached
             && self.empty == empty
             && self.rows == rows
             && self.context == context
@@ -272,11 +343,8 @@ impl Monitor {
         {
             return false;
         }
-        if matches!(self.source, Source::Costs(_)) && error.is_none() && self.rows != rows {
-            super::costs::notify_changes(&self.rows, &rows);
-        }
         // Follow incoming desktop messages at the top. Keep a scrolled selection stable.
-        self.selected = if matches!(self.source, Source::Notifications)
+        self.selected = if matches!(self.source, Source::Notifications(_))
             && self.selected == 0
             && self.review.is_none()
         {
@@ -319,6 +387,15 @@ impl Monitor {
         self.refresh();
     }
 
+    fn toggle_mute(&mut self) {
+        match super::notifications::Settings::toggle_mute() {
+            Ok(()) => {
+                self.refresh();
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
     fn settings(&mut self) {
         let Some(events) = self.preview_events.clone() else {
             return;
@@ -355,6 +432,39 @@ impl Monitor {
 }
 
 impl Component for Monitor {
+    fn compact(&self) -> Option<String> {
+        if self.error.is_some() {
+            return None;
+        }
+        let count = self.rows.len();
+        Some(match &self.source {
+            Source::Costs(tracker) => tracker.compact(),
+            Source::Notifications(_) => format!("◉ {count}"),
+            Source::Processes => format!("Processes {count}"),
+            Source::Ports => format!("Ports {count}"),
+            Source::Project { .. } => format!("Worktrees {count}"),
+        })
+    }
+
+    fn ports(&self) -> Ports {
+        match self.source {
+            Source::Notifications(_) => Ports::new()
+                .input(PROGRAM_COMPLETED)
+                .input(PROGRAM_ATTENTION)
+                .input(super::automation::CHANGED)
+                .output(super::automation::NOTIFICATION),
+            Source::Costs(_) => Ports::new().input(PROGRAM_USAGE),
+            Source::Project { .. } => super::automation::project_inputs(),
+            Source::Processes | Source::Ports => Ports::new()
+                .input(super::automation::EXIT)
+                .input(super::REFRESH),
+        }
+    }
+
+    fn message(&mut self, _: &PortMessage) -> bool {
+        self.refresh()
+    }
+
     fn snapshot_config(&self) -> serde_json::Value {
         match self.source {
             Source::Processes | Source::Ports => {
@@ -399,6 +509,16 @@ impl Component for Monitor {
             }
             return true;
         }
+        if let Source::Notifications(filter) = &mut self.source
+            && let Some(changed) = filter.event(&event)
+        {
+            if changed {
+                self.selected = 0;
+                self.offset = 0;
+                self.refresh();
+            }
+            return true;
+        }
         let last = self.rows.len().saturating_sub(1);
         match event {
             Event::Key(key) if key.kind != crossterm::event::KeyEventKind::Release => {
@@ -414,7 +534,13 @@ impl Component for Monitor {
                         self.offset = 0;
                         self.refresh();
                     }
-                    KeyCode::Char('s') if matches!(self.source, Source::Notifications) => {
+                    KeyCode::Char('m')
+                        if matches!(self.source, Source::Notifications(_))
+                            && key.kind == crossterm::event::KeyEventKind::Press =>
+                    {
+                        self.toggle_mute()
+                    }
+                    KeyCode::Char('s') if matches!(self.source, Source::Notifications(_)) => {
                         self.settings()
                     }
                     KeyCode::Tab => self.toggle(),
@@ -453,7 +579,9 @@ impl Component for Monitor {
                 MouseEventKind::ScrollUp => self.selected = self.selected.saturating_sub(1),
                 MouseEventKind::ScrollDown => self.selected = (self.selected + 1).min(last),
                 MouseEventKind::Down(MouseButton::Left) if mouse.row == 0 => {
-                    if self.settings_x.is_some_and(|x| mouse.column >= x) {
+                    if self.mute_button.contains((mouse.column, mouse.row).into()) {
+                        self.toggle_mute();
+                    } else if self.settings_x.is_some_and(|x| mouse.column >= x) {
                         self.settings();
                     } else {
                         self.toggle();
@@ -493,6 +621,11 @@ impl Component for Monitor {
             review.render(buf);
             return;
         }
+        if let Source::Notifications(filter) = &mut self.source
+            && filter.render_picker(buf)
+        {
+            return;
+        }
         let mut lines = area.rows();
         let header = lines.next().unwrap();
         let toggle = if self.detached {
@@ -502,19 +635,41 @@ impl Component for Monitor {
         } else {
             " Tab ⇄ "
         };
-        let settings_width = if matches!(self.source, Source::Notifications) && area.width >= 12 {
-            if area.width >= 30 { 12 } else { 3 }
-        } else {
-            0
+        let notifications = matches!(self.source, Source::Notifications(_));
+        let (sound_width, filter_width, settings_width) = match (notifications, area.width) {
+            (true, 51..) => (10, 10, 12),
+            (true, 32..) => (9, 10, 3),
+            (true, 25..) => (9, 3, 3),
+            (true, 10..) => (4, 3, 3),
+            _ => (0, 0, 0),
         };
-        let [title, hint, settings] = Layout::horizontal([
+        let [title, hint, sound, filter, settings] = Layout::horizontal([
             Constraint::Fill(1),
-            Constraint::Length(if area.width > 20 { 8 } else { 0 }),
+            Constraint::Length(
+                if !toggle.is_empty() && area.width > 20 && (!notifications || area.width >= 42) {
+                    8
+                } else {
+                    0
+                },
+            ),
+            Constraint::Length(sound_width),
+            Constraint::Length(filter_width),
             Constraint::Length(settings_width),
         ])
         .areas(header);
         self.settings_x = (settings_width > 0).then_some(settings.x);
-        if settings_width > 0 {
+        if let Source::Notifications(state) = &mut self.source {
+            self.mute_button = sound;
+            let action = match (self.muted, sound.width) {
+                (true, 4) => " m× ",
+                (false, 4) => " m♪ ",
+                (true, _) => " m Unmute ",
+                (false, _) => " m Mute ",
+            };
+            Line::from(action)
+                .fg(if self.muted { GREEN } else { BLUE })
+                .render(sound, buf);
+            state.button(filter, buf);
             Line::from(if settings_width == 3 {
                 " s "
             } else {
@@ -585,12 +740,18 @@ impl Component for Monitor {
             } else {
                 PANEL
             };
+            if notifications {
+                super::notifications::draw_row(buf, top, lines.next(), row, index == self.selected);
+                continue;
+            }
+            let label = Line::from(format!(" {}", row.label)).bold();
+            // Short names can leave more than half of the row for the result.
+            let room = usize::from(top.width);
+            let budget = (room / 2).max(room.saturating_sub(label.width() + 1));
             let value = Line::from(format!("{} ", row.value)).fg(row.color);
-            let width = top
-                .width
-                .saturating_sub(value.width().min(top.width as usize / 2) as u16);
+            let width = top.width - value.width().min(budget) as u16;
             buf.set_style(top, Style::default().bg(bg));
-            Line::from(format!(" {}", row.label)).bold().render(
+            label.render(
                 Rect {
                     width: width.saturating_sub(1),
                     ..top

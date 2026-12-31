@@ -1,9 +1,11 @@
 //! Own the network lifecycle off the compositor thread. Each received delta
 //! waits for its consumer. Input never queues across a reconnect.
+mod saved;
 pub(crate) mod selection;
 use crate::api::server::Dispatch;
 use anyhow::{Context, Result, bail, ensure};
 use ratspace_client::{Change, Client, Sender, Target, model::Workspace};
+pub(crate) use saved::SavedImport;
 use smithay::reexports::calloop::channel;
 use std::{
     net::Shutdown,
@@ -24,8 +26,16 @@ fn is_paired(key: &str) -> Result<bool> {
     }
 }
 
-pub(crate) fn connect(key: &str) -> Result<Client> {
-    dial(key, is_paired(key)?)
+pub(crate) fn terminal(key: &str, leader: &str) -> Result<()> {
+    let paired = is_paired(key)?;
+    let target = key.to_owned();
+    ratspace_tui::run_reconnecting(leader, move || {
+        let client = dial(&target, paired)?;
+        if !target.starts_with("local:") {
+            client.monitor()?;
+        }
+        Ok(client)
+    })
 }
 
 fn dial(key: &str, _paired: bool) -> Result<Client> {
@@ -36,6 +46,8 @@ fn dial(key: &str, _paired: bool) -> Result<Client> {
             .and_then(Client::connect)
             .with_context(|| format!("P2P connection to {key} failed"));
     }
+    #[cfg(not(feature = "p2p"))]
+    ensure!(!_paired, "P2P support is disabled");
     if target.host == "local" {
         let name = target.session.parse().map_err(anyhow::Error::msg)?;
         let socket = ratspace_client::local(
@@ -68,6 +80,13 @@ fn dial(key: &str, _paired: bool) -> Result<Client> {
     })
 }
 
+/// Pin an explicit retry to the offline connection observed before dialing.
+pub(crate) struct Retry {
+    pub key: String,
+    pub epoch: u64,
+    pub paired: bool,
+}
+
 pub(crate) struct Opened {
     pub key: String,
     pub meta: Workspace,
@@ -80,7 +99,7 @@ impl Opened {
         Self::with_transport(key, is_paired(key)?)
     }
 
-    fn with_transport(key: &str, paired: bool) -> Result<Self> {
+    pub(crate) fn with_transport(key: &str, paired: bool) -> Result<Self> {
         let mut client = dial(key, paired)?;
         client
             .socket()
@@ -89,6 +108,9 @@ impl Opened {
             bail!("missing remote workspace")
         };
         client.socket().set_read_timeout(None)?;
+        if !key.starts_with("local:") {
+            client.monitor()?;
+        }
         ensure!(
             !meta.generation.is_empty(),
             "missing remote session identity"
@@ -117,25 +139,50 @@ pub(crate) struct Tile {
 
 pub(crate) struct Launch {
     pub token: u64,
-    pub name: String,
+    pub kind: LaunchKind,
     pub request: serde_json::Value,
+    pub reply: Option<mpsc::SyncSender<crate::api::Response>>,
+    pub deadline: std::time::Instant,
+}
+
+pub(crate) enum LaunchKind {
+    Shell,
+    Component(ComponentLaunch),
+}
+
+pub(crate) struct ComponentLaunch {
+    pub name: String,
     pub source: crate::multiplexer::PaneId,
     pub picker: Option<crate::multiplexer::PaneId>,
-    pub reply: mpsc::SyncSender<crate::api::Response>,
-    pub deadline: std::time::Instant,
+    pub popup: Option<bool>,
+}
+
+impl Launch {
+    pub fn next_token() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+pub(crate) enum Follow {
+    Focus,
+    Place(f64, f64),
 }
 
 pub(crate) struct Connection {
     pub capabilities: u32,
     pub launches: Vec<Launch>,
+    pub reads: crate::api::server::source::PendingReads,
     socket: Arc<Mutex<Option<UnixStream>>>,
     pub sender: Option<Sender>,
+    pub refreshing: bool,
     pub generation: String,
     pub visible: Vec<u64>,
     pub focus: Option<u64>,
     pub clipboard: bool,
     pub desktop: bool,
-    pub follow_new: bool,
+    pub follow_new: Option<Follow>,
     pub layouts: rustc_hash::FxHashMap<String, LayoutStamp>,
     pub paired: bool,
     pub forwards: std::collections::BTreeMap<u16, super::forward::Forward>,
@@ -180,37 +227,132 @@ pub(crate) enum Message {
 }
 
 impl Connection {
+    /// Legacy hosts require a subscribed pane for a new tab. Subscribe before
+    /// sending the action, even when the viewer currently shows an empty tab.
+    pub fn desktop_action(
+        &mut self,
+        pane: Option<u64>,
+        number: usize,
+        command: &str,
+    ) -> Result<()> {
+        use ratspace_protocol::{Kind, NUMBERED_TABS};
+        let tx = self.sender.as_ref().context("Waiting for reconnection")?;
+        if pane.is_none() && self.capabilities & NUMBERED_TABS != 0 {
+            let prefix = match command {
+                "picker" => "tab-picker",
+                "clipboard" => "tab-clipboard",
+                _ => "tab",
+            };
+            tx.send(Kind::Action, 0, &format!("{prefix}-{number}"))?;
+        } else {
+            ensure!(
+                pane.is_some() || !matches!(command, "picker" | "clipboard"),
+                "Open a terminal first on this version of the server"
+            );
+            let id = pane
+                .or_else(|| self.latest.panes.first().map(|p| p.id))
+                .unwrap_or(0);
+            if id != 0 && !self.visible.contains(&id) {
+                let mut ids = self.visible.clone();
+                ensure!(ids.len() < 128, "Too many visible panes");
+                ids.push(id);
+                tx.subscribe(ids.clone(), 1600, 960)?;
+                self.visible = ids;
+            }
+            tx.send(
+                Kind::Action,
+                id,
+                if pane.is_none() { "tab" } else { command },
+            )?;
+        }
+        if command != "layout" {
+            self.follow_new = Some(Follow::Focus);
+        }
+        Ok(())
+    }
+
     pub fn reconnect(&self) -> Result<()> {
         ensure!(self.sender.is_none(), "already connected");
-        self.stop
-            .try_send(true)
-            .map_err(|_| anyhow::anyhow!("reconnect pending or session replaced"))
+        self.wake_reader()
+    }
+
+    fn wake_reader(&self) -> Result<()> {
+        match self.stop.try_send(true) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => bail!("Retry the session in Remotes"),
+        }
+    }
+
+    /// A transport can look connected long after the network disappeared.
+    /// Wake the existing reader, keeping its transport and session identity pinned.
+    pub fn refresh(&mut self) -> Result<()> {
+        self.wake_reader()?;
+        if self.sender.is_some() {
+            self.refreshing = true;
+            self.interrupt();
+        }
+        Ok(())
     }
 
     pub fn start(opened: Opened, tx: channel::Sender<Dispatch>) -> Result<Self> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let epoch = NEXT.fetch_add(1, Ordering::Relaxed);
         let Opened {
             key,
             meta,
-            mut client,
+            client,
             paired,
         } = opened;
+        Self::reader(key, meta, paired, Some(client), tx)
+    }
+
+    pub fn resume(
+        key: String,
+        generation: String,
+        paired: bool,
+        tx: channel::Sender<Dispatch>,
+    ) -> Result<Self> {
+        let target: Target = key.parse()?;
+        let meta = Workspace {
+            host: target.host,
+            session: target.session,
+            generation,
+            tabs: vec![],
+            panes: vec![],
+        };
+        Self::reader(key, meta, paired, None, tx)
+    }
+
+    fn reader(
+        key: String,
+        meta: Workspace,
+        paired: bool,
+        mut client: Option<Client>,
+        tx: channel::Sender<Dispatch>,
+    ) -> Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let epoch = NEXT.fetch_add(1, Ordering::Relaxed);
         let (stop, rx) = mpsc::sync_channel(1);
-        let socket = Arc::new(Mutex::new(Some(client.socket().try_clone()?)));
+        let socket = Arc::new(Mutex::new(
+            client
+                .as_ref()
+                .map(|c| c.socket().try_clone())
+                .transpose()?,
+        ));
         let generation = meta.generation.clone();
+        let reads = crate::api::server::source::PendingReads::default();
         let connection = Self {
-            capabilities: client.capabilities,
+            capabilities: client.as_ref().map_or(0, |c| c.capabilities),
             launches: Vec::new(),
+            reads: reads.clone(),
             socket: socket.clone(),
-            sender: Some(client.sender.clone()),
+            sender: client.as_ref().map(|c| c.sender.clone()),
+            refreshing: false,
             generation: meta.generation.clone(),
             visible: vec![],
             focus: None,
             clipboard: false,
             desktop: false,
-            follow_new: false,
+            follow_new: None,
             layouts: Default::default(),
             paired,
             forwards: Default::default(),
@@ -237,43 +379,67 @@ impl Connection {
                         && wait.recv_timeout(Duration::from_secs(10)).is_ok()
                 };
                 loop {
-                    while let Ok(change) = client.receive() {
-                        if !send(Message::Update(change)) {
+                    let mut delay = Duration::ZERO;
+                    if let Some(mut active) = client.take() {
+                        while let Ok(change) = active.receive() {
+                            let change = match change {
+                                // The client has already updated the latency sample.
+                                // An idle desktop doesn't need a compositor wakeup.
+                                Change::Other(packet)
+                                    if packet.kind == ratspace_protocol::Kind::Ping =>
+                                {
+                                    continue;
+                                }
+                                Change::Other(packet)
+                                    if packet.kind == ratspace_protocol::Kind::SourceReply =>
+                                {
+                                    reads.deliver(packet);
+                                    continue;
+                                }
+                                other => other,
+                            };
+                            if !send(Message::Update(change)) {
+                                return;
+                            }
+                        }
+                        drop(active);
+                        if !send(Message::Offline) {
                             return;
                         }
+                        delay = Duration::from_secs(1);
                     }
-                    drop(client);
-                    if !send(Message::Offline) {
-                        return;
-                    }
-                    let mut delay = 1;
                     loop {
-                        if !matches!(
-                            rx.recv_timeout(Duration::from_secs(delay)),
-                            Ok(true) | Err(mpsc::RecvTimeoutError::Timeout)
-                        ) {
-                            return;
+                        match rx.recv_timeout(delay) {
+                            Ok(true) => delay = Duration::ZERO,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            _ => return,
                         }
-                        delay = (delay * 2).min(30);
+                        delay = (delay * 2).clamp(Duration::from_secs(1), Duration::from_secs(30));
                         let Ok(next) = Opened::with_transport(&key, paired) else {
                             continue;
                         };
+                        // A retry requested during a successful dial is already satisfied.
+                        match rx.try_recv() {
+                            Ok(true) | Err(mpsc::TryRecvError::Empty) => {}
+                            _ => return,
+                        }
                         if next.meta.generation != generation {
                             send(Message::Replaced);
                             return;
                         }
-                        client = next.client;
-                        let Ok(handle) = client.socket().try_clone() else {
+                        let next_client = next.client;
+                        let Ok(handle) = next_client.socket().try_clone() else {
                             return;
                         };
                         *socket.lock().unwrap() = Some(handle);
                         if !send(Message::Resumed(
-                            client.sender.clone(),
+                            next_client.sender.clone(),
                             next.meta,
-                            client.capabilities,
+                            next_client.capabilities,
                         )) {
                             return;
                         }
+                        client = Some(next_client);
                         break;
                     }
                 }

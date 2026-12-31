@@ -15,6 +15,35 @@ pub(super) struct ResizeAnchor {
     font: f32,
 }
 
+use crate::multiplexer::PaneId;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+pub(super) struct TemporaryView {
+    subject: (PaneId, bool),
+    center: (f64, f64),
+    font: f32,
+}
+
+// Both upstream inputs and downstream consumers belong to the same workflow.
+// Construct adjacency only on demand, never while rendering.
+fn connected(root: PaneId, edges: impl Iterator<Item = (PaneId, PaneId)>) -> FxHashSet<PaneId> {
+    let mut neighbors = FxHashMap::<_, Vec<_>>::default();
+    for (a, b) in edges {
+        neighbors.entry(a).or_default().push(b);
+        neighbors.entry(b).or_default().push(a);
+    }
+    let mut seen = FxHashSet::default();
+    let mut stack = vec![root];
+    while let Some(pane) = stack.pop() {
+        if seen.insert(pane)
+            && let Some(next) = neighbors.get(&pane)
+        {
+            stack.extend_from_slice(next);
+        }
+    }
+    seen
+}
+
 impl Space {
     pub(in crate::compositor::state) fn resize_viewport(
         &mut self,
@@ -116,11 +145,14 @@ impl State {
         if self.space.transition.is_some() {
             return Ok(());
         }
-        self.space.before_fullscreen = None;
+        self.space.temporary_view = None;
         let Some(mux) = self.multiplexer.as_ref() else {
             return Ok(());
         };
-        let Some(bounds) = self.space_bounds(Some(mux.active_tab_index())) else {
+        let Some(bounds) = self
+            .space_bounds(Some(mux.active_tab_index()))
+            .or_else(|| self.space_bounds(None))
+        else {
             return Ok(());
         };
         let pane = self
@@ -159,38 +191,82 @@ impl State {
         Ok(())
     }
 
-    pub(in crate::compositor::state) fn toggle_space_fullscreen(&mut self) -> Result<()> {
+    pub(in crate::compositor::state) fn fit_space_selection(
+        &mut self,
+        pane: PaneId,
+        workflow: bool,
+    ) -> Result<()> {
         if self.space.transition.is_some() {
             return Ok(());
         }
-        self.space.pending_zoom = 0.0;
-        if let Some((center, font)) = self.space.before_fullscreen.take() {
-            self.animate_space_camera(
-                (center.0, center.1, center.0, center.1),
+        self.space.pending_zoom = 0.;
+        self.space.wheel_zoom_remainder = 0.;
+        let subject = (pane, workflow);
+        if self
+            .space
+            .temporary_view
+            .as_ref()
+            .is_some_and(|v| v.subject == subject)
+        {
+            let TemporaryView {
+                center: (x, y),
                 font,
-                self.animations.camera,
-            );
+                ..
+            } = self.space.temporary_view.take().unwrap();
+            self.animate_space_camera((x, y, x, y), font, self.animations.camera);
             return Ok(());
         }
-        let Some(bounds) = self.space_bounds(None) else {
+        let Some(mux) = self.multiplexer.as_ref() else {
+            return Ok(());
+        };
+        let group = workflow.then(|| connected(pane, mux.panes().flat_map(|(id, p)| p.links(id))));
+        let Some(bounds) = self
+            .space
+            .items
+            .iter()
+            .filter_map(|item| {
+                let Target::Terminal(id) = item.target else {
+                    return None;
+                };
+                (id == pane || group.as_ref().is_some_and(|g| g.contains(&id))).then_some((
+                    item.x,
+                    item.y,
+                    item.x + f64::from(item.width),
+                    item.y
+                        + f64::from(if self.space.collapsed.contains(&id) {
+                            1
+                        } else {
+                            item.height
+                        }),
+                ))
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        else {
             return Ok(());
         };
         let (cols, rows) = self.terminal_size();
         let center = (
-            self.space.x + f64::from(cols) / 2.0,
-            self.space.y + f64::from(rows) / 2.0,
+            self.space.x + f64::from(cols) / 2.,
+            self.space.y + f64::from(rows) / 2.,
         );
-        let current_font = self
+        let current = self
             .terminal_renderer
             .as_ref()
-            .context("renderer unavailable")?
+            .context("missing renderer")?
             .font_size();
-        let font = self.fit_space_bounds(bounds, self.space.mux_font_size)?;
+        let font = self.fit_space_bounds(bounds, self.space.mux_font_size.max(current) * 1.25)?;
         self.terminal_renderer
             .as_mut()
             .unwrap()
-            .set_space_font_size(current_font)?;
-        self.space.before_fullscreen = Some((center, current_font));
+            .set_space_font_size(current)?;
+        self.space
+            .temporary_view
+            .get_or_insert(TemporaryView {
+                subject,
+                center,
+                font: current,
+            })
+            .subject = subject;
         self.animate_space_camera(bounds, font, self.animations.camera);
         Ok(())
     }
@@ -240,13 +316,18 @@ impl State {
                     item.x,
                     item.y,
                     item.x + f64::from(item.width),
-                    item.y + f64::from(item.height),
+                    item.y
+                        + f64::from(if self.space.collapsed.contains(&id) {
+                            1
+                        } else {
+                            item.height
+                        }),
                 ))
             })
             .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
     }
 
-    fn animate_space_camera(
+    pub(super) fn animate_space_camera(
         &mut self,
         bounds: (f64, f64, f64, f64),
         font: f32,
@@ -348,7 +429,7 @@ impl State {
             .as_mut()
             .unwrap()
             .set_space_font_size(current)?;
-        self.space.before_fullscreen = None;
+        self.space.temporary_view = None;
         self.space.pending_zoom = 0.;
         self.animate_space_camera(bounds, size, self.animations.camera);
         Ok(())
@@ -359,6 +440,14 @@ impl State {
 mod tests {
     use super::*;
     use crate::{Config, compositor::pane_style::PaneStyle};
+
+    #[test]
+    fn fit_follows_both_directions_without_crossing_workflows() {
+        let [a, b, c, d, e] = [1, 2, 3, 4, 5].map(|i| PaneId::from_external(i).unwrap());
+        let group = connected(b, [(a, b), (a, c), (c, b), (d, e)].into_iter());
+        assert_eq!(group.len(), 3);
+        assert!(group.contains(&a) && group.contains(&c));
+    }
 
     #[test]
     fn resize_keeps_the_view_in_frame_and_restores_the_original_zoom() {

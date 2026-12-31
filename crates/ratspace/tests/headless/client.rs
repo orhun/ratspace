@@ -13,7 +13,7 @@ use wayland_client::{
     protocol::{
         wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager,
         wl_data_offer, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_surface, wl_touch,
     },
 };
 use wayland_protocols::xdg::foreign::zv2::client::{
@@ -27,6 +27,7 @@ use wayland_protocols::xdg::shell::client::{
 struct Client {
     selection: Option<wl_data_offer::WlDataOffer>,
     pasted: Vec<UnixStream>,
+    paste_mime: Option<&'static str>,
     exported: Option<String>,
     mode: Option<(i32, i32, i32)>,
     scale: Option<i32>,
@@ -38,6 +39,7 @@ struct Client {
     closed: bool,
     keyboard: Option<(wl_surface::WlSurface, u32)>,
     keys: Vec<u32>,
+    touches: Vec<wl_touch::Event>,
     popup: Option<(i32, i32, i32, i32)>,
     keymap: Option<String>,
 }
@@ -63,13 +65,27 @@ pub(super) fn output_scale(socket: UnixStream) -> i32 {
 }
 
 /// Firefox restores the maximized state before committing its first surface.
+#[allow(dead_code)] // Only headless sessions have no panel.
 pub(super) fn check_initial_size(socket: UnixStream, expected: (i32, i32)) {
+    check_window_sizes(socket, expected, expected);
+}
+
+pub(super) fn check_window_sizes(
+    socket: UnixStream,
+    maximized_size: (i32, i32),
+    fullscreen_size: (i32, i32),
+) {
     let connection = Connection::from_socket(socket).unwrap();
     let (registry, mut queue) = registry_queue_init::<Client>(&connection).unwrap();
     let q = queue.handle();
     let compositor: wl_compositor::WlCompositor = registry.bind(&q, 1..=1, ()).unwrap();
     let wm: xdg_wm_base::XdgWmBase = registry.bind(&q, 1..=1, ()).unwrap();
     for fullscreen in [false, true] {
+        let expected = if fullscreen {
+            fullscreen_size
+        } else {
+            maximized_size
+        };
         let surface = compositor.create_surface(&q, ());
         let xdg = wm.get_xdg_surface(&surface, &q, ());
         let window = xdg.get_toplevel(&q, ());
@@ -161,12 +177,17 @@ pub(super) fn exercise(socket: UnixStream, inspect: impl FnOnce()) {
     exercise_with_buffer(socket, (64, 64), |_| inspect());
 }
 
+#[allow(dead_code)]
+pub(super) fn exercise_touch(socket: UnixStream, inspect: impl FnOnce()) -> Vec<wl_touch::Event> {
+    exercise_client(socket, (1280, 720), None, |_| inspect()).touches
+}
+
 pub(super) fn exercise_with_buffer(
     socket: UnixStream,
     (width, height): (i32, i32),
     inspect: impl FnOnce(&mut dyn FnMut() -> (i32, i32)),
 ) -> Vec<u32> {
-    exercise_client(socket, (width, height), false, |roundtrip| {
+    exercise_client(socket, (width, height), None, |roundtrip| {
         inspect(&mut || roundtrip(false).window_size)
     })
     .keys
@@ -177,7 +198,7 @@ pub(super) fn exercise_paste(
     socket: UnixStream,
     inspect: impl FnOnce(&mut dyn FnMut() -> usize),
 ) -> Vec<UnixStream> {
-    let client = exercise_client(socket, (64, 64), true, |roundtrip| {
+    let client = exercise_client(socket, (64, 64), Some("image/png"), |roundtrip| {
         inspect(&mut || roundtrip(false).pastes)
     });
     // Both the transfer and the user's next paste must release Ctrl and V.
@@ -186,11 +207,22 @@ pub(super) fn exercise_paste(
 }
 
 #[allow(dead_code)]
+pub(super) fn exercise_text_paste(
+    socket: UnixStream,
+    inspect: impl FnOnce(&mut dyn FnMut() -> usize),
+) -> Vec<UnixStream> {
+    exercise_client(socket, (64, 64), Some("text/plain"), |roundtrip| {
+        inspect(&mut || roundtrip(false).pastes)
+    })
+    .pasted
+}
+
+#[allow(dead_code)]
 pub(super) fn exercise_frames(
     socket: UnixStream,
     inspect: impl FnOnce(&mut dyn FnMut(bool) -> u32),
 ) {
-    exercise_client(socket, (64, 64), false, |roundtrip| {
+    exercise_client(socket, (64, 64), None, |roundtrip| {
         inspect(&mut |request| roundtrip(request).frames)
     });
 }
@@ -204,7 +236,7 @@ struct Progress {
 fn exercise_client(
     socket: UnixStream,
     (width, height): (i32, i32),
-    clipboard: bool,
+    paste_mime: Option<&'static str>,
     inspect: impl FnOnce(&mut dyn FnMut(bool) -> Progress),
 ) -> Client {
     let connection = Connection::from_socket(socket).unwrap();
@@ -216,7 +248,7 @@ fn exercise_client(
     let shm: wl_shm::WlShm = registry.bind(&handle, bind.clone(), ()).unwrap();
     let seat: wl_seat::WlSeat = registry.bind(&handle, bind.clone(), ()).unwrap();
     let _keyboard = seat.get_keyboard(&handle, ());
-    if clipboard {
+    if paste_mime.is_some() {
         let manager: wl_data_device_manager::WlDataDeviceManager =
             registry.bind(&handle, 1..=3, ()).unwrap();
         manager.get_data_device(&seat, &handle, ());
@@ -228,7 +260,10 @@ fn exercise_client(
     window.set_title("Virtual window".into());
     window.set_app_id("org.ratspace.Test".into());
     surface.commit();
-    let mut client = Client::default();
+    let mut client = Client {
+        paste_mime,
+        ..Default::default()
+    };
     queue.roundtrip(&mut client).unwrap();
     assert!(client.configured);
     assert_eq!(client.mode, Some((1280, 720, 60000)));
@@ -504,7 +539,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
                     && let Some(offer) = &state.selection
                 {
                     let (reader, writer) = UnixStream::pair().unwrap();
-                    offer.receive("image/png".into(), writer.as_fd());
+                    offer.receive(state.paste_mime.unwrap().into(), writer.as_fd());
                     state.pasted.push(reader);
                 }
                 state.keys.push(key)
@@ -542,7 +577,37 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for Client {
     }
 }
 
-delegate_noop!(Client: ignore wl_seat::WlSeat);
+impl Dispatch<wl_seat::WlSeat, ()> for Client {
+    fn event(
+        _: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        q: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: wayland_client::WEnum::Value(caps),
+        } = event
+            && caps.contains(wl_seat::Capability::Touch)
+        {
+            seat.get_touch(q, ());
+        }
+    }
+}
+
+impl Dispatch<wl_touch::WlTouch, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.touches.push(event);
+    }
+}
 delegate_noop!(Client: ignore xdg_positioner::XdgPositioner);
 
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {

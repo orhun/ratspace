@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Read, Write};
 
 pub mod flow;
 pub mod model;
+pub mod terminal;
 
 pub const VERSION: u16 = 1;
 pub const CELLS: u32 = 1;
@@ -13,8 +14,38 @@ pub const GRAPHICS: u32 = 2;
 pub const INPUT: u32 = 4;
 pub const PORTS: u32 = 8;
 pub const COMPONENTS: u32 = 16;
-pub const CAPABILITIES: u32 = CELLS | GRAPHICS | INPUT | PORTS | COMPONENTS;
+/// An attached viewer can open a numbered tab without an active pane.
+pub const NUMBERED_TABS: u32 = 32;
+/// Web link targets and on-demand terminal history for native viewers.
+pub const TERMINAL: u32 = 64;
+/// Open a remote shell and reply with the exact ID after publishing its workspace.
+pub const SPAWN: u32 = 128;
+/// Bounded source-pane file and Git reads, subject to host policy.
+pub const SOURCE_READS: u32 = 256;
+/// Extended directory reads, streaming operations and per-request credits.
+pub const SOURCE_STREAMS: u32 = 512;
+/// Negotiated exclusively on short-lived, authenticated file sockets.
+pub const FILE_STREAM: u32 = 2048;
+pub const LATENCY: u32 = 1024;
+/// The host understands the home-directory option on a shell spawn.
+pub const SPAWN_HOME: u32 = 4096;
+/// Open a shell at the host Explorer's current selection.
+pub const SPAWN_EXPLORER: u32 = 8192;
+pub const CAPABILITIES: u32 = CELLS
+    | GRAPHICS
+    | INPUT
+    | PORTS
+    | COMPONENTS
+    | NUMBERED_TABS
+    | TERMINAL
+    | SPAWN
+    | SPAWN_HOME
+    | SPAWN_EXPLORER
+    | SOURCE_READS
+    | SOURCE_STREAMS
+    | LATENCY;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024 + 4;
+pub const MAX_SOURCE: usize = 512 * 1024;
 pub const MAX_CONTROL: usize = 1024 * 1024;
 const MAGIC: &[u8; 4] = b"RSPC";
 
@@ -54,6 +85,12 @@ pub enum Kind {
     Action = 10,
     Stats = 11,
     Component = 12,
+    Terminal = 13,
+    Source = 14,
+    SourceReply = 15,
+    SourceCredit = 16,
+    Ping = 17,
+    File = 18,
 }
 
 impl Kind {
@@ -72,15 +109,25 @@ impl Kind {
             10 => Action,
             11 => Stats,
             12 => Component,
+            13 => Terminal,
+            14 => Source,
+            15 => SourceReply,
+            16 => SourceCredit,
+            17 => Ping,
+            18 => File,
             _ => return Err(ErrorKind::InvalidData.into()),
         })
     }
 
-    fn limit(self) -> usize {
+    /// Maximum uncompressed payload accepted by the wire codec.
+    pub fn limit(self) -> usize {
         match self {
-            Self::Grid => MAX_FRAME,
-            Self::Ack | Self::Close => 0,
-            Self::Subscribe | Self::Component => 4096,
+            Self::Grid | Self::Terminal => MAX_FRAME,
+            Self::Ping | Self::Ack | Self::Close => 0,
+            Self::Subscribe | Self::Component | Self::Source => 4096,
+            Self::File => 128 * 1024,
+            Self::SourceCredit => 1,
+            Self::SourceReply => MAX_SOURCE + 1,
             _ => MAX_CONTROL,
         }
     }
@@ -127,7 +174,7 @@ impl Packet {
         }
         let compressed;
         let mut data = &self.bytes;
-        if size >= 512 {
+        if size >= 512 && worth_compressing(self.kind, data) {
             compressed = lz4_flex::block::compress(data);
             if compressed.len() < size {
                 data = &compressed;
@@ -142,6 +189,22 @@ impl Packet {
         out.write_all(data)?;
         out.flush()
     }
+}
+
+// Bulk reads often carry PNGs or archives. Sample three windows before
+// allocating a second full block. Keep compressing mixed and small frames.
+fn worth_compressing(kind: Kind, data: &[u8]) -> bool {
+    if !matches!(kind, Kind::SourceReply | Kind::File) || data.len() < 128 * 1024 {
+        return true;
+    }
+    const N: usize = 1024;
+    let mut scratch = [0; lz4_flex::block::get_maximum_output_size(N)];
+    [0, data.len() / 2, data.len() - N]
+        .into_iter()
+        .any(|offset| {
+            lz4_flex::block::compress_into(&data[offset..offset + N], &mut scratch)
+                .is_ok_and(|size| size < N)
+        })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -181,6 +244,22 @@ mod tests {
             assert_eq!(p.bytes, vec![42; n]);
         }
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn source_reply_has_room_for_the_result_code() {
+        let mut buf = vec![];
+        Packet::new(Kind::SourceReply, 11, vec![1; MAX_SOURCE + 1])
+            .write(&mut buf)
+            .unwrap();
+        let reply = Packet::read(&mut &buf[..]).unwrap();
+        assert_eq!(reply.pane, 11);
+        assert_eq!(reply.bytes.len(), MAX_SOURCE + 1);
+        assert!(
+            Packet::new(Kind::SourceReply, 11, vec![1; MAX_SOURCE + 2])
+                .write(&mut buf)
+                .is_err()
+        );
     }
 
     #[test]

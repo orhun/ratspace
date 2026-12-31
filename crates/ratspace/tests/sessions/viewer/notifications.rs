@@ -76,7 +76,7 @@ fn notify(proxy: &Proxy<'_>, replaces: u32, body: &str, timeout: i32) -> u32 {
         .unwrap()
 }
 
-fn list(info: &Value) -> Value {
+pub(super) fn list(info: &Value) -> Value {
     let socket = UnixStream::connect(info["socket"].as_str().unwrap()).unwrap();
     ratspace_component::workspace::request(socket, "notification.list", &json!({}))
         .unwrap()
@@ -275,7 +275,9 @@ fn desktop_notifications_survive_closed_component_and_deliver_actions() {
     assert!(viewer.receive().0["Frame"].is_object());
     viewer.send(json!("Ready"));
     let banner = notify(&proxy, 0, "Overlay", -1);
-    viewer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.44,0.16]}}}));
+    // Hit the message body below the top panel and the banner heading.
+    let y = (f64::from(spacebar::Settings::default().theme.height) + 47.) / 480.;
+    viewer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.44,y]}}}));
     for pressed in [true, false] {
         viewer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":273,"pressed":pressed}}}}));
     }
@@ -380,6 +382,58 @@ fn existing_daemon_is_never_replaced() {
 }
 
 #[test]
+fn spoken_notifications_follow_display_focus_and_skip_replacements() {
+    let home = Home::new();
+    let Some((_bus, conn)) = bus(&home) else {
+        return;
+    };
+    home.config(
+        r#"
+        notifications.sound = "voice"
+        voice.reader = ["sh", "-c", 'cat >> "$HOME/spoken"']
+    "#,
+    );
+    let info = home.run(&["open", "work"]);
+    let viewer = attach_tty(&info);
+    let proxy = Proxy::new(&conn, NAME, PATH, NAME).unwrap();
+    until(|| {
+        proxy
+            .call::<_, _, Vec<String>>("GetCapabilities", &())
+            .is_ok()
+    });
+    let component = home.run(&["component", "run", "notifications"]);
+    let pane = component["id"].as_str().unwrap();
+    let toggle = |label: &str| {
+        home.run(&["send", "-b", pane, "--key", "m"]);
+        until(|| {
+            home.run(&["component", "inspect", pane])["text"]
+                .as_str()
+                .unwrap()
+                .contains(label)
+        });
+    };
+    toggle("m Unmute");
+    notify(&proxy, 0, "Visible but silent", 0);
+    assert_eq!(list(&info)[0]["body"], "Visible but silent");
+    toggle("m Mute");
+    let id = notify(&proxy, 0, "One", 0);
+    let spoken = || std::fs::read_to_string(home.0.path().join("spoken")).unwrap_or_default();
+    until(|| spoken() == "New message. One");
+    std::thread::sleep(Duration::from_millis(850));
+    assert_eq!(notify(&proxy, id, "Revision", 0), id);
+    viewer.send(json!({"Focus":false}));
+    viewer.send(json!("Ready"));
+    assert!(viewer.receive().0["Frame"].is_object());
+    notify(&proxy, 0, "Private", 0);
+    viewer.send(json!({"Focus":true}));
+    viewer.send(json!("Ready"));
+    assert!(viewer.receive().0["Frame"].is_object());
+    notify(&proxy, 0, "Two", 0);
+    until(|| spoken().ends_with("Two"));
+    assert_eq!(spoken(), "New message. OneNew message. Two");
+}
+
+#[test]
 fn settings_apply_live_and_survive_a_reload() {
     let home = Home::new();
     home.config("# keep this\n[bar]\ncommand = []\n[notifications]\nmargin = 16 # pixels\n");
@@ -399,7 +453,19 @@ fn settings_apply_live_and_survive_a_reload() {
             .to_owned()
     };
     let key = |k| home.run(&["send", "-b", component, "--key", k]);
-    until(|| text().contains("Settings"));
+    // Narrow panes abbreviate "s Settings" to just the shortcut.
+    until(|| {
+        text().lines().next().is_some_and(|header| {
+            header.contains("f Filter") && header.split_whitespace().any(|key| key == "s")
+        })
+    });
+    key("m");
+    until(|| text().contains("m Unmute"));
+    assert_eq!(settings()["muted"], true);
+    assert_eq!(settings()["enabled"], true);
+    key("m");
+    until(|| text().contains("m Mute"));
+    assert_eq!(settings()["muted"], false);
     key("s");
     until(|| text().contains("16 px"));
     assert!(text().contains("Preview"));
@@ -435,6 +501,31 @@ fn settings_apply_live_and_survive_a_reload() {
     assert_eq!(settings()["enabled"], false);
     assert_eq!(settings()["font_size"], 27);
     assert_eq!(list(&info)[0]["summary"], "Config reloaded");
+    assert_eq!(settings()["sound"], "space");
+    key("s");
+    until(|| text().contains("Notification settings"));
+    for _ in 0..7 {
+        key("Down");
+    }
+    key("Right");
+    until(|| text().contains("voice"));
+    key("Right");
+    key("e");
+    until(|| text().contains("set path"));
+    for k in ["~", "/", "a", "Space", "b", ".", "w", "a", "v"] {
+        key(k);
+    }
+    key("Enter");
+    key("Enter");
+    until(|| settings()["sound"] == "file");
+    key("m");
+    until(|| settings()["muted"] == true);
+    home.run(&["reload"]);
+    assert_eq!(settings()["muted"], true);
+    key("m");
+    until(|| settings()["muted"] == false);
+    assert_eq!(settings()["sound"], "file");
+    assert_eq!(settings()["sound_file"], "~/a b.wav");
 }
 
 #[test]
@@ -511,6 +602,61 @@ fn offscreen_terminal_alerts_reach_only_the_connected_pane() {
             .count(),
         1
     );
+}
+
+#[test]
+fn remote_program_status_notifies_on_completion_and_attention_without_replaying_idle() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    let desk = home.run(&["open", "desk"]);
+    home.run(&[
+        "-s",
+        "desk",
+        "workspace",
+        "import",
+        "local:work",
+        "--pane",
+        "pane-1",
+    ]);
+    let send = |events: &str| {
+        home.run(&[
+            "-s",
+            "work",
+            "send",
+            "-b",
+            "pane-1",
+            "--submit",
+            &format!("printf '{events}'"),
+        ]);
+    };
+    // Switching to an idle /btw thread must not mirror a completion.
+    send(r"\033]7501;app=codex:state=working\007\033]7501;app=codex:state=idle\007");
+    until(|| {
+        home.run(&["-s", "desk", "pane", "inspect", "pane-2"])["statuses"][0]["state"] == "idle"
+    });
+    assert!(list(&desk).as_array().unwrap().is_empty());
+    send(
+        r"\033[999;1HGPT-6 high · ~/project · Fix search\033]7501;app=codex:state=working\007\033]7501;app=codex:state=done\007",
+    );
+    until(|| list(&desk)[0]["summary"] == "Task finished");
+    let completed = &list(&desk)[0];
+    assert_eq!(completed["app"], "Codex · local:work");
+    assert_eq!(completed["body"], "Fix search");
+    assert_eq!(completed["kind"], "success");
+    send(r"\007");
+    send(
+        r"\033]7501;app=codex:state=blocked:kind=permission\007\033]7501;app=codex:state=blocked:kind=permission\007",
+    );
+    until(|| list(&desk)[0]["summary"] == "Needs attention");
+    send(r"\033]7501;app=codex:state=done\007\033]9;Review ready\007");
+    until(|| list(&desk)[0]["summary"] == "Review ready");
+    let inbox = list(&desk);
+    let entries = inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["pane"] == "pane-2");
+    assert_eq!(entries.count(), 3);
 }
 
 #[test]
@@ -595,4 +741,208 @@ fn remote_graphical_actions_target_the_live_origin_and_respect_selective_imports
             home.run(&["-s", "work", "close", "pane-1"]);
         },
     );
+}
+
+#[test]
+fn connected_runner_alerts_once_per_result_only_while_linked() {
+    let home = Home::new();
+    let info = home.run(&["open", "work"]);
+    let runner = home.run(&["component", "run", "runner", "--pane", "pane-1"]);
+    let id = runner["id"].as_str().unwrap();
+    let key = |k| home.run(&["send", "-b", id, "--key", k]);
+    let script = home.0.path().join("job");
+    let run = |cmd, expected| {
+        std::fs::write(&script, cmd).unwrap();
+        key("Enter");
+        until(|| home.run(&["component", "ports", id])["state"]["latest"] == expected);
+    };
+    let results = || {
+        list(&info)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["pane"] == id && n["app"] == "Runner")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for c in ["s", "h", "Space", "j", "o", "b"] {
+        key(c);
+    }
+    run("echo unlinked", "unlinked\n");
+    let a = home.run(&["component", "run", "notifications", "--pane", id]);
+    let b = home.run(&["component", "run", "notifications", "--pane", "pane-1"]);
+    home.run(&["component", "connect", id, b["id"].as_str().unwrap()]);
+    assert!(results().is_empty(), "old results must not replay");
+    run("echo passed", "passed\n");
+    let notices = results();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["kind"], "success");
+    assert!(
+        notices[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("sh job · Exit 0")
+    );
+    until(|| {
+        home.run(&["component", "inspect", a["id"].as_str().unwrap()])["text"]
+            .as_str()
+            .unwrap()
+            .contains("Task finished")
+    });
+    home.run(&["component", "disconnect", id, a["id"].as_str().unwrap()]);
+    run("echo failed; exit 7", "failed\n");
+    let notices = results();
+    assert_eq!(notices.len(), 2);
+    assert_eq!(notices[0]["kind"], "alert");
+    assert!(notices[0]["body"].as_str().unwrap().contains("Exit 7"));
+    std::fs::write(&script, "echo pending; sleep 30").unwrap();
+    key("Enter");
+    until(|| home.run(&["pane", "inspect", id])["statuses"][0]["state"] == "working");
+    key("Escape");
+    until(|| home.run(&["pane", "inspect", id])["statuses"][0]["state"] == "idle");
+    assert_eq!(results().len(), 2);
+    home.run(&["component", "disconnect", id, b["id"].as_str().unwrap()]);
+    run("echo disconnected", "disconnected\n");
+    assert_eq!(results().len(), 2);
+}
+
+#[test]
+fn connected_watcher_alerts_on_repeated_saves_of_the_same_file() {
+    let home = Home::new();
+    let info = home.run(&["open", "work"]);
+    let watcher = home.run(&["component", "run", "watcher", "--pane", "pane-1"]);
+    let id = watcher["id"].as_str().unwrap();
+    home.run(&["component", "run", "notifications", "--pane", id]);
+    for c in ["*", ".", "r", "s", "Enter"] {
+        home.run(&["send", "-b", id, "--key", c]);
+    }
+    until(|| {
+        home.run(&["component", "inspect", id])["text"]
+            .as_str()
+            .unwrap()
+            .contains("Watching")
+    });
+    for n in 1..=2 {
+        std::fs::write(home.0.path().join("example.rs"), n.to_string()).unwrap();
+        until(|| {
+            list(&info)
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| {
+                    item["pane"] == id && item["app"] == "Watcher" && item["body"] == "example.rs"
+                })
+                .count()
+                == n
+        });
+    }
+    assert_eq!(
+        list(&info)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["app"] == "Watcher")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn imported_runner_uses_one_inbox_even_when_both_desktops_listen() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    let desk = home.run(&["open", "desk"]);
+    let local = |args: &[&str]| home.run(&[&["-s", "desk"][..], args].concat());
+    let remote = |args: &[&str]| home.run(&[&["-s", "work"][..], args].concat());
+    remote(&["component", "run", "runner", "--pane", "pane-1"]);
+    local(&["workspace", "import", "local:work", "--pane", "pane-2"]);
+    local(&["component", "run", "notifications", "--pane", "pane-2"]);
+    let key = |k| remote(&["send", "-b", "pane-2", "--key", k]);
+    let results = || {
+        list(&desk)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["app"] == "Runner · local:work" && n["pane"] == "pane-2")
+            .count()
+    };
+    for k in ["t", "r", "u", "e", "Enter"] {
+        key(k);
+    }
+    until(|| results() == 1);
+    remote(&["component", "run", "notifications", "--pane", "pane-2"]);
+    until(|| {
+        remote(&["component", "ports", "pane-3"])["inputs"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    });
+    key("Enter");
+    until(|| results() >= 2);
+    key("Enter");
+    until(|| results() >= 3);
+    assert_eq!(results(), 3);
+}
+
+#[test]
+fn notifications_trigger_only_opted_in_runners_on_new_messages() {
+    let home = Home::new();
+    let Some((_bus, conn)) = bus(&home) else {
+        return;
+    };
+    home.config("font.size = 14.0");
+    let info = home.run(&["open", "work", "--size", "1280x720"]);
+    let _viewer = attach_tty(&info);
+    let proxy = Proxy::new(&conn, NAME, PATH, NAME).unwrap();
+    until(|| {
+        proxy
+            .call::<_, _, Vec<String>>("GetCapabilities", &())
+            .is_ok()
+    });
+    notify(&proxy, 0, "Before opening", 0);
+    let inbox = home.run(&["component", "run", "notifications"]);
+    let source = inbox["id"].as_str().unwrap();
+    let runner = home.run(&["component", "run", "runner", "--pane", source]);
+    let target = runner["id"].as_str().unwrap();
+    // A second inbox reports this Runner's own results back to the workspace.
+    // These are visible, but must never trigger the command recursively.
+    home.run(&["component", "run", "notifications", "--pane", target]);
+    let key = |k| home.run(&["send", "-b", target, "--key", k]);
+    let text = |id| {
+        home.run(&["component", "inspect", id])["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let log = home.0.path().join("played");
+    std::fs::write(home.0.path().join("job"), "echo play >> played; echo done").unwrap();
+    for k in ["s", "h", "Space", "j", "o", "b"] {
+        key(k);
+    }
+    notify(&proxy, 0, "Manual only", 0);
+    until(|| text(source).contains("Manual only"));
+    key("ctrl+a");
+    until(|| text(target).contains("Auto-run"));
+    assert!(!log.exists());
+    let filter = |k| home.run(&["send", "-b", source, "--key", k]);
+    for k in ["f", "Down", "Enter"] {
+        filter(k);
+    }
+    until(|| text(source).contains("Needs attention"));
+    home.run(&["pin", "pane-1", "--all"]);
+    until(|| list(&info)[0]["summary"] == "Pinned to all tabs");
+    filter("Escape");
+    until(|| text(source).contains("Pinned to all tabs"));
+    let first = notify(&proxy, 0, "Play once", 0);
+    until(|| text(target).contains("Exit 0"));
+    until(|| list(&info)[0]["app"] == "Runner");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "play\n");
+    assert_eq!(notify(&proxy, first, "Updated", 0), first);
+    until(|| text(source).contains("Updated"));
+    notify(&proxy, 0, "Play twice", 0);
+    until(|| std::fs::read_to_string(&log).unwrap() == "play\nplay\n");
+    key("Escape");
+    until(|| !text(target).contains("Auto-run"));
+    notify(&proxy, 0, "Stopped", 0);
+    until(|| text(source).contains("Stopped"));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "play\nplay\n");
 }

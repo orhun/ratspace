@@ -118,18 +118,18 @@ impl State {
 
     pub(crate) fn notification_overlays(&self) -> impl Iterator<Item = Overlay<'_>> {
         let now = Instant::now();
-        let settings = self.inbox.settings;
+        let settings = &self.inbox.settings;
         let margin = i32::from(settings.margin);
         let top = settings.position.top();
         let right = settings.position.right();
         let renderer = self.terminal_renderer.as_ref();
-        let bar = renderer.map_or(0, |r| r.tab_cell_height() as i32);
+        let bar = self.panel_height();
         let (width, height) = self.output_size;
         let screen = Bounds::new(
             (
                 margin,
                 margin
-                    + if matches!(self.bar_position, BarPosition::Top) {
+                    + if matches!(self.bar.position, BarPosition::Top) {
                         bar
                     } else {
                         0

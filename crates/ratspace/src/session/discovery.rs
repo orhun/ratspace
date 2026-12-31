@@ -1,5 +1,9 @@
 //! Local aliases are cheap to list. Contact a machine only when selected.
+#[cfg(feature = "p2p")]
+mod pair;
 use anyhow::{Context, Result};
+#[cfg(feature = "p2p")]
+pub(crate) use pair::pair_ssh;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, process::Output};
 

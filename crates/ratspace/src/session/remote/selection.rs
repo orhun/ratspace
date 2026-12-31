@@ -49,7 +49,7 @@ impl Pick {
     }
 }
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Selection {
     pub all: bool,
     pub tabs: FxHashSet<String>,
@@ -86,6 +86,18 @@ impl Selection {
                 self.removed.remove(n);
             }
         }
+    }
+
+    pub fn selected_ids(&self, meta: &Workspace) -> FxHashSet<u64> {
+        meta.tabs
+            .iter()
+            .flat_map(|tab| {
+                tab.panes
+                    .iter()
+                    .copied()
+                    .filter(|&id| self.includes(tab, id))
+            })
+            .collect()
     }
 
     pub fn whole_tab(&self, tab: &Tab) -> bool {

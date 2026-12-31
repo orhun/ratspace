@@ -2,6 +2,8 @@
 
 Control a running desktop from any local shell. Use `ratspace -s work …` to target the [session](sessions.md) named `work`. Add `--json` for scripts.
 
+[Panes](#find-a-pane) · [Components](#native-components) · [Program status](#program-status) · [Remotes](#remote-workspaces) · [JSON-RPC reference](protocol.md)
+
 ## Find a pane
 
 ```sh
@@ -17,7 +19,7 @@ An asterisk marks the focused row. Use the IDs from these tables in the commands
 | Switch tabs | `ratspace tab focus 2` |
 | Reveal a terminal | `ratspace pane focus pane-1` |
 | Focus an app | `ratspace app focus app-1` |
-| Save a PNG | `ratspace screenshot app-1` or `ratspace screenshot pane-1` |
+| Save a PNG and copy it to the clipboard | `ratspace screenshot app-1` or `ratspace screenshot pane-1` |
 | Fit the tab in Space | `ratspace mode space --fit` |
 | Return to tiles | `ratspace mode multiplexer` |
 | Inspect the current pane | `ratspace pane inspect` |
@@ -47,9 +49,7 @@ Use [`--resume`](sessions.md#resume-a-command) to offer a restart after reboot.
 
 ## Group windows by tab
 
-### Move a window with the keyboard
-
-Press <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> through <kbd>9</kbd> to move and follow a pane. Its apps move with it.
+See [tab shortcuts](key-bindings.md#tabs) and [automatic window rules](configuration.md#group-apps-automatically).
 
 ### Group panes from a script
 
@@ -63,26 +63,13 @@ ratspace move server --tab 2
 
 ### Sticky panes
 
-<kbd>Super</kbd>+<kbd>P</kbd> pins a pane to all tabs, including new ones. Press again to keep it here. Closing the pane closes it everywhere.
+Share a pane across selected tabs or all tabs. Unpin it to keep it on one tab. Closing a pinned pane closes it everywhere.
 
 ```sh
 ratspace pin pane-1 --tabs 1,3
 ratspace pin pane-1 --all
 ratspace unpin pane-1
 ```
-
-### Group apps automatically
-
-Find the exact `app_id` with `ratspace app list --json`. Add rules to [ratspace.toml](configuration.md) and run `ratspace reload`.
-
-```toml
-[window_groups]
-firefox = 2
-discord = [1, 3]
-spotify = "*"
-```
-
-`"*"` means all tabs. Rules apply to the first window from each shell. An explicit `--tab` wins.
 
 ## Snapshots
 
@@ -93,12 +80,13 @@ ratspace snapshot save review --panes pane-1,pane-2
 ratspace snapshot list
 ratspace snapshot duplicate review second
 ratspace snapshot restore second
+ratspace snapshot close second
 ratspace snapshot delete second
 ```
 
 ## Native components
 
-Run `ratspace component list` to see the [built-in components](components.md). In a Git project with modified files, try connecting Explorer to Diff. Replace the example pane IDs with the ones each command prints.
+Run `ratspace component list` to see [built-in](components.md) and [registered components](component-sdk.md#run-a-component-on-the-source-machine). In a Git project with modified files, try connecting Explorer to Diff. Replace the example pane IDs with the ones each command prints.
 
 ```sh
 ratspace component run explorer --pane pane-1
@@ -108,7 +96,21 @@ ratspace component connect pane-2 pane-3
 
 Select a modified file in Explorer to see its patch in Diff. Replace `connect` with `disconnect` to unlink them.
 
-To [paste output](components.md#paste-into-a-terminal-or-app), use the same order. For example, `ratspace component connect pane-2 pane-1` sends Explorer's selection to the original terminal when you press <kbd>Ctrl</kbd>+<kbd>Y</kbd>.
+Custom components can [read files and run approved commands](component-sdk.md#read-local-and-remote-inputs) on a linked pane, including a remote one.
+
+Use `ratspace component run costs --popup` to float Costs over the focused pane.
+
+To paste output, use the same order. For example, `ratspace component connect pane-2 pane-1` sends Explorer's selection to the original terminal when you press <kbd>Ctrl</kbd>+<kbd>Y</kbd>.
+
+### Connect a Spacebar item
+
+Use `spacebar:` followed by the [module name](configuration.md#choose-a-layout). This example connects the battery to [Runner](components.md#connect-spacebar) in `pane-2`, reads its value and disconnects it.
+
+```sh
+ratspace component connect spacebar:battery pane-2
+ratspace --json component inputs pane-2
+ratspace component disconnect spacebar:battery pane-2
+```
 
 ### Test on save
 
@@ -171,7 +173,7 @@ ratspace ask "Run the UI tests?" && npm test
 
 To answer from another pane, find the request number with `ratspace pane inspect pane-1`. Run `ratspace answer pane-1 1 approve` or replace `approve` with `deny`.
 
-## Session costs
+### Session costs
 
 [Costs](components.md#costs) reads local Codex and Claude Code logs. Other tools can report **cumulative totals** from their pane.
 
@@ -186,24 +188,52 @@ Reports replace previous totals for that session and pane. The CLI lists explici
 
 `ratspace events` prints the workspace followed by one JSON update per line. Use `ratspace timeline` for recent changes.
 
-## Socket protocol
-
-Run `ratspace api list` or see the [JSON-RPC reference](protocol.md).
-
 ## Remote workspaces
 
 [Connect over SSH or P2P](remotes.md). Use `-s` to choose the local session that receives the remote tabs.
+
+### Find a session
 
 ```sh
 ratspace remotes
 ratspace remotes server
 ratspace -s personal workspace browse server:work
+```
+
+### Import panes
+
+Choose one command to open a shell, import a pane, bring in a tab or import everything. Use `local:work` instead of `server:work` for another session on this machine.
+
+```sh
+ratspace -s personal workspace spawn server:work --pane pane-2
 ratspace -s personal workspace import server:work --pane pane-2
 ratspace -s personal workspace import server:work --tab 1
 ratspace -s personal workspace import server:work
+```
+
+Use `workspace spawn` to open a shell in the selected remote pane's directory. It prints the new local pane ID.
+
+### Manage connections
+
+```sh
 ratspace -s personal workspace imports
-ratspace -s personal workspace reconnect server:work
+ratspace -s personal retry server:work
 ratspace -s personal workspace disconnect server:work
 ```
 
-Reconnect retries an offline workspace immediately. Disconnect removes the imported panes and keeps the original session running.
+Run `ratspace retry` when only one workspace is offline. After a server restart, Ratspace imports the selected panes again. Disconnect removes local copies and leaves remote programs running.
+
+### Transfer files
+
+Use the **local** ID of an imported pane from `ratspace workspace imports`. Both commands print the saved path.
+
+```sh
+ratspace workspace send ./screenshot.png --pane pane-3 --paste
+ratspace workspace receive reports/build.log --pane pane-3
+```
+
+Omit `--paste` to copy without inserting anything. Downloads use paths relative to the remote pane's working directory and require [file access](remotes.md#move-files-between-machines) on the source host.
+
+## Socket protocol
+
+Run `ratspace api list` or see the [JSON-RPC reference](protocol.md).

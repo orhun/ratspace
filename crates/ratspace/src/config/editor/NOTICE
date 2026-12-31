@@ -1,0 +1,63 @@
+Base16 palettes from https://github.com/tinted-theming/schemes
+
+Gruvbox Dark - Dawid Kurek (dawikur@gmail.com), morhetz (https://github.com/morhetz/gruvbox)
+Gruvbox Light - Dawid Kurek (dawikur@gmail.com), morhetz (https://github.com/morhetz/gruvbox)
+Catppuccin Mocha - https://github.com/catppuccin/catppuccin
+Catppuccin Latte - https://github.com/catppuccin/catppuccin
+Tokyo Night - Michaël Ball
+Dracula - clach04 (https://github.com/clach04)
+Nord - arcticicestudio
+One Dark - Lalit Magant (http://github.com/tilal6991)
+Monokai - Wimer Hazenberg (http://www.monokai.nl)
+Rose Pine - Emilia Dunfelt <edun@dunfelt.se>
+Rose Pine Dawn - Emilia Dunfelt <edun@dunfelt.se>
+Kanagawa - Tommaso Laurenzi (https://github.com/rebelot)
+Everforest - Sainnhe Park (https://github.com/sainnhe)
+Solarized Dark - Ethan Schoonover (modified by aramisgithub)
+Solarized Light - Ethan Schoonover (modified by aramisgithub)
+GitHub Dark - Tinted Theming (https://github.com/tinted-theming)
+GitHub Light - Tinted Theming (https://github.com/tinted-theming)
+Ayu Mirage - Tinted Theming (https://github.com/tinted-theming), Ayu Theme (https://github.com/ayu-theme)
+Material Palenight - Nate Peterson
+Nightfox - EdenEast (https://github.com/EdenEast)
+Catppuccin Frappe - https://github.com/catppuccin/catppuccin
+Catppuccin Macchiato - https://github.com/catppuccin/catppuccin
+Gruvbox Material - Mayush Kumar (https://github.com/MayushKumar), sainnhe (https://github.com/sainnhe/gruvbox-material-vscode)
+Gruvbox Mat. Light - Mayush Kumar (https://github.com/MayushKumar), sainnhe (https://github.com/sainnhe/gruvbox-material-vscode)
+Tokyo Night Storm - Michaël Ball
+Tokyo Night Moon - Ólafur Bjarki Bogason
+One Light - Daniel Pfeifer (http://github.com/purpleKarrot)
+Rosé Pine Moon - Emilia Dunfelt <edun@dunfelt.se>
+Kanagawa Dragon - Stefan Weigl-Bosker (https://github.com/sweiglbosker), Tommaso Laurenzi (https://github.com/rebelot/kanagawa.nvim)
+Everforest Light - Márcio Sobel (https://github.com/marciosobel)
+GitHub Dimmed - Tinted Theming (https://github.com/tinted-theming)
+Ayu Dark - Tinted Theming (https://github.com/tinted-theming), Ayu Theme (https://github.com/ayu-theme)
+Ayu Light - Tinted Theming (https://github.com/tinted-theming), Ayu Theme (https://github.com/ayu-theme)
+Flexoki Dark - Steph Ango (https://github.com/kepano/flexoki)
+Flexoki Light - Steph Ango (https://github.com/kepano/flexoki)
+Oxocarbon Dark - shaunsingh/IBM, Tinted Theming (https://github.com/tinted-theming)
+Oxocarbon Light - shaunsingh/IBM, Tinted Theming (https://github.com/tinted-theming)
+Darcula - jetbrains
+Nord Light - threddast, based on fuxialexander's doom-nord-light-theme (Doom Emacs)
+Zenburn - elnawe
+
+Copyright (c) 2022 Tinted Theming (https://github.com/tinted-theming)
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

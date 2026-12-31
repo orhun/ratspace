@@ -51,13 +51,13 @@ impl NotificationPreview {
             draw_image(image.clone());
             return Ok(());
         }
-        let image = self.sample(settings, area)?;
+        let image = self.sample(&settings, area)?;
         draw_image(image.clone());
         self.cached = Some((settings, area, image));
         Ok(())
     }
 
-    fn sample(&mut self, s: NotificationConfig, area: Rect) -> anyhow::Result<Image> {
+    fn sample(&mut self, s: &NotificationConfig, area: Rect) -> anyhow::Result<Image> {
         self.renderer.set_font_size(f32::from(s.font_size))?;
         let (cw, ch) = self.renderer.cell_pixel_size();
         // Keep the preview within the component image budget even on large displays.
@@ -149,7 +149,7 @@ fn artwork_and_text_share_a_feathered_backdrop() {
         width: 30,
         ..Default::default()
     };
-    let image = preview.sample(s, Rect::new(0, 0, 50, 12)).unwrap();
+    let image = preview.sample(&s, Rect::new(0, 0, 50, 12)).unwrap();
     let (cw, ch) = preview.renderer.cell_pixel_size();
     let stride = image.width as usize;
     let x = stride - (stride / cw).min(usize::from(s.width)) * cw;

@@ -7,7 +7,7 @@ use ratatui::{
     widgets::Widget,
 };
 
-use super::{Pane, TerminalRenderer, UiPalette, program_marker};
+use super::{Pane, PaneId, TerminalRenderer, UiPalette, program_marker};
 use crate::terminal::status::{Report, State};
 
 impl UiPalette {
@@ -25,7 +25,9 @@ impl UiPalette {
 pub(super) struct Title<'a> {
     text: &'a str,
     accent: Option<Color>,
+    symbol: &'static str,
     name_width: u16,
+    trace: Option<[char; 4]>,
 }
 
 impl<'a> From<&'a str> for Title<'a> {
@@ -33,7 +35,9 @@ impl<'a> From<&'a str> for Title<'a> {
         Self {
             text,
             accent: None,
+            symbol: "⠿",
             name_width: 0,
+            trace: None,
         }
     }
 }
@@ -43,14 +47,65 @@ impl<'a> From<&'a Pane> for Title<'a> {
         let mut title = Self::from(pane.header_title());
         if let Some(remote) = pane.remote() {
             title.accent = Some(remote.profile.color.fg());
-            title.name_width = remote.display_name().cell_width();
+            title.symbol = remote.profile.color.planet().symbol;
+            if let Some((prefix, _)) = title.text.split_once(" · ") {
+                title.name_width = prefix.cell_width();
+            }
         }
         title
     }
 }
 
 impl TerminalRenderer {
-    pub(super) fn draw_grid_frame(&mut self, pane: &Pane, area: Rect, active: bool, grabbed: bool) {
+    pub(super) fn folded_header(&mut self, pane: &Pane, at: (i32, i32), width: u16, focused: bool) {
+        let name = pane.header_title().split(" • ").next().unwrap_or_default();
+        let summary = pane.compact().unwrap_or(name);
+        let text = if summary.starts_with(name) {
+            format!("▸ {summary}")
+        } else {
+            format!("▸ {name} · {summary}")
+        };
+        self.draw_header(
+            at,
+            width,
+            false,
+            (focused, false),
+            text.as_str().into(),
+            None,
+        );
+        if focused
+            && width > 13
+            && let Ok(x) = u16::try_from(at.0 + i32::from(width) - 10)
+            && let Ok(y) = u16::try_from(at.1)
+            && self.cells.area.contains((x, y).into())
+        {
+            self.cells
+                .set_string(x, y, " e expand ", self.ui.header(true, false));
+        }
+    }
+
+    pub(super) fn draw_orbit(&mut self, pane: &Pane, origin: (i32, i32), size: (u16, u16)) {
+        let accent = self.palette.resolve_color(Color::Yellow, self.ui.text);
+        self.effects
+            .orbit(&mut self.cells, pane, origin, size, accent);
+    }
+
+    pub(super) fn live_title<'a>(&mut self, id: PaneId, pane: &'a Pane) -> Title<'a> {
+        let mut title = Title::from(pane);
+        if !pane.editing_scrollback() && pane.remote().is_none_or(|r| r.is_terminal()) {
+            title.trace = self.effects.trace(id);
+        }
+        title
+    }
+
+    pub(super) fn draw_grid_frame(
+        &mut self,
+        id: PaneId,
+        pane: &Pane,
+        area: Rect,
+        active: bool,
+        grabbed: bool,
+    ) {
         self.pane_style
             .frame(active, grabbed)
             .render(area, &mut self.cells);
@@ -58,14 +113,22 @@ impl TerminalRenderer {
         self.renderer
             .cover_edges(area.x.into(), area.y.into(), area.width, area.height);
         if inner.y > area.y {
+            let title = self.live_title(id, pane);
             self.draw_header(
                 (inner.x.into(), area.y.into()),
                 inner.width,
                 inner.x > area.x,
                 (active, grabbed),
-                pane.into(),
+                title,
                 pane.statuses().indicator(),
             );
+            if inner.x > area.x {
+                self.draw_orbit(
+                    pane,
+                    (area.x.into(), area.y.into()),
+                    (area.width, area.height),
+                );
+            }
         }
     }
 
@@ -140,7 +203,11 @@ fn draw(
         cell.set_style(style);
     }
     if left >= 0 {
-        cells[(left as u16, y)].set_symbol("⠿");
+        let icon = &mut cells[(left as u16, y)];
+        icon.set_symbol(title.symbol);
+        if let Some(color) = title.accent {
+            icon.set_fg(color);
+        }
     }
     let mut limit = end;
     if width > 1
@@ -165,7 +232,20 @@ fn draw(
     if x >= limit.min(right) {
         return;
     }
-    let truncated = i32::from(title.text.cell_width()) > limit - x;
+    let title_width = i32::from(title.text.cell_width());
+    // Spare space only. Never shorten a title or displace the status marker.
+    if let Some(trace) = title.trace
+        && x + title_width + 6 <= limit
+        && limit <= right
+        && limit >= 4
+    {
+        for (i, glyph) in trace.into_iter().enumerate() {
+            let cell = &mut cells[((limit - 4) as u16 + i as u16, y)];
+            let tint = super::effects::mix(cell.bg, cell.fg, 0.48 + 0.09 * i as f32);
+            cell.set_char(glyph).set_fg(tint);
+        }
+    }
+    let truncated = title_width > limit - x;
     if truncated {
         limit -= 1;
         if limit >= 0 && limit < right {
@@ -228,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_accent_stops_after_the_name_when_panned() {
+    fn remote_accent_covers_the_host_and_session_when_panned() {
         let mut cells = Buffer::with_lines(["          "]);
         draw(
             &mut cells,
@@ -237,15 +317,45 @@ mod tests {
             Caps::None,
             Style::default().fg(Color::White),
             Title {
-                text: "文lab · bash",
+                text: "文lab:dev · bash",
                 accent: Some(Color::Cyan),
-                name_width: 5,
+                symbol: "♄",
+                name_width: 9,
+                trace: None,
             },
             None,
         );
         assert_eq!(cells[(0, 0)].symbol(), "l");
         assert_eq!(cells[(2, 0)].fg, Color::Cyan);
-        assert_eq!(cells[(3, 0)].fg, Color::White);
+        assert_eq!(cells[(6, 0)].fg, Color::Cyan);
+        assert_eq!(cells[(7, 0)].fg, Color::White);
+    }
+
+    #[test]
+    fn trace_only_uses_spare_cells_before_progress() {
+        let report: Report = serde_json::from_str(r#"{"state":"working","progress":37}"#).unwrap();
+        let render = |width, trace| {
+            let mut cells = Buffer::empty(Rect::new(0, 0, width, 1));
+            let mut title = Title::from("build");
+            title.trace = trace;
+            draw(
+                &mut cells,
+                (0, 0),
+                width,
+                Caps::None,
+                Style::default(),
+                title,
+                Some(&report),
+            );
+            cells
+        };
+        let dots = Some(['⣀', '⣼', '⣷', '⣤']);
+        let wide = render(20, dots);
+        assert_eq!(wide[(12, 0)].symbol(), "⣀");
+        assert_eq!(wide[(15, 0)].symbol(), "⣤");
+        assert_eq!(wide[(17, 0)].symbol(), "3");
+        assert_eq!(wide[(19, 0)].symbol(), "%");
+        assert_eq!(render(15, dots), render(15, None));
     }
 
     #[test]

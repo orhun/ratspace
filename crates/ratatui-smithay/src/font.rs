@@ -11,6 +11,7 @@ use rustc_hash::FxHashMap;
 use swash::{
     FontRef,
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
+    text::Codepoint,
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -274,9 +275,13 @@ impl FontRenderer {
         let height = self.cell_height;
         let mut alpha = vec![0; width * height];
         let mut color: Option<Vec<u8>> = None;
-        // A text font may contain a monochrome version of an emoji. Honor an
-        // explicit emoji-presentation selector before trying the normal font stack.
-        let emoji_families = text.contains('\u{fe0f}').then(|| {
+        // Prefer emoji fonts for full-width emoji even without VS16. Keep
+        // narrow text symbols (including digits) in the terminal font.
+        let emoji = text.contains('\u{fe0f}')
+            || (key.columns == 2
+                && text.chars().next().is_some_and(Codepoint::is_emoji)
+                && !text.contains('\u{fe0e}'));
+        let emoji_families = emoji.then(|| {
             std::iter::once(FontFamilyName::Generic(GenericFamily::Emoji))
                 .chain(self.font_families.iter().cloned())
                 .collect::<Vec<_>>()

@@ -30,8 +30,11 @@ struct Remotes {
     imports: Value,
     events: Option<EventSender<Result<Reply>>>,
     install: Option<Install>,
+    pairing: Option<String>,
     list: Rect,
     add_button: Rect,
+    new_pane_button: Rect,
+    new_pane_pressed: bool,
     ssh_button: Rect,
     show_ssh: bool,
     editing: Option<(char, String)>,
@@ -39,6 +42,7 @@ struct Remotes {
     message: String,
     message_scroll: Option<u16>,
     ticket: Option<String>,
+    copied: bool,
 }
 
 pub(super) fn run() -> Result<()> {
@@ -133,6 +137,33 @@ impl Remotes {
         Ok(())
     }
 
+    fn spawn_params(&self) -> Result<Value> {
+        let row = self
+            .rows
+            .get(self.selected)
+            .context("Select a session first")?;
+        ensure!(
+            connection(&self.imports, &row.target)["connected"] != false,
+            "Retry the session first"
+        );
+        let mut params = json!({"target": row.target});
+        match &row.item {
+            Item::Machine(_) => anyhow::bail!("Select a session first"),
+            Item::Session => {}
+            Item::Tab(id) => params["tab"] = json!(id),
+            Item::Pane(id) => {
+                params["pane"] = json!(id);
+                if let Some(Item::Tab(tab)) = row.parent.map(|i| &self.rows[i].item) {
+                    params["parent_tab"] = json!(tab);
+                }
+            }
+        }
+        if let Some(data) = self.tree.catalogs.get(&row.target) {
+            params["generation"] = data["generation"].clone();
+        }
+        Ok(params)
+    }
+
     fn act(&mut self, key: char, text: String) -> Result<()> {
         let row = self.rows.get(self.selected);
         let target = row.map(|r| r.target.clone()).unwrap_or_default();
@@ -140,6 +171,11 @@ impl Remotes {
         let current = connection(&self.imports, &target);
         match key {
             'n' => return self.add_remote(&text),
+            'N' => {
+                let params = self.spawn_params()?;
+                self.request(move || Ok(workspace::call("workspace.spawn", &params)?));
+                self.message = format!("Opening terminal on {target}…");
+            }
             'i' => return self.import(false),
             'w' if target.contains(':') => return self.import(true),
             'a' if let Some(name) = target.strip_prefix("local:") => {
@@ -170,19 +206,17 @@ impl Remotes {
             'd' | 'r'
                 if !current.is_null() && matches!(row.map(|r| &r.item), Some(Item::Session)) =>
             {
-                workspace::call(
-                    if key == 'd' {
-                        "workspace.disconnect"
-                    } else {
-                        "workspace.reconnect"
-                    },
-                    &json!({"target":target}),
-                )?;
                 if key == 'd' {
+                    workspace::call("workspace.disconnect", &json!({"target":target}))?;
                     self.tree.forget(&target);
+                } else {
+                    self.request(move || {
+                        workspace::call("workspace.retry", &json!({"target":target}))?;
+                        Ok(json!("Reconnected"))
+                    });
                 }
             }
-            'c' if !current.is_null() => {
+            'y' if !current.is_null() => {
                 workspace::call(
                     "workspace.clipboard",
                     &json!({"target":target,"enabled":current["clipboard"]!=true}),
@@ -201,10 +235,20 @@ impl Remotes {
                 )?;
             }
             #[cfg(feature = "p2p")]
+            'P' if host != "local"
+                && matches!(row.map(|r| &r.item), Some(Item::Machine(false))) =>
+            {
+                self.message = format!(
+                    "Trust {host} via SSH? Both devices will have access to each other's sessions.\ny Pair securely    Esc Cancel"
+                );
+                self.pairing = Some(host);
+                return Ok(());
+            }
+            #[cfg(feature = "p2p")]
             'p' | '+' | 'x' | 'g' => {
                 let req = match key {
                     'p' => json!({"cmd":"pair"}),
-                    '+' => json!({"cmd":"join","ticket":text.trim()}),
+                    '+' => json!({"cmd":"join","ticket":invitation(&text)}),
                     'g' => {
                         json!({"cmd":"allow","host":host,"port":text.trim_start_matches('-').parse::<u16>()?,"remove":text.starts_with('-')})
                     }
@@ -228,6 +272,25 @@ impl Remotes {
         if self.editor.is_some() {
             return self.edit_key(key);
         }
+        #[cfg(feature = "p2p")]
+        if self.pairing.is_some() && !matches!(key, Up | Down | Char('j' | 'k')) {
+            match key {
+                Char('y') => {
+                    let host = self.pairing.take().unwrap();
+                    self.message_scroll = None;
+                    self.message.clear();
+                    self.request(move || discovery::pair_ssh(&host));
+                    self.message = "Pairing securely over SSH…".into();
+                }
+                Esc | Char('n') => {
+                    self.pairing = None;
+                    self.message_scroll = None;
+                    self.message.clear();
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         if self.install.is_some() && !matches!(key, Up | Down | Char('j' | 'k')) {
             self.confirm_install(key);
             return Ok(());
@@ -250,7 +313,7 @@ impl Remotes {
                 _ => self.message_scroll = None,
             }
         }
-        if self.install.is_some() {
+        if self.install.is_some() || self.pairing.is_some() {
             return Ok(());
         }
         if let Some(offset) = &mut self.help_offset {
@@ -276,6 +339,15 @@ impl Remotes {
             {
                 std::process::exit(0)
             }
+            return Ok(());
+        }
+        if let Some(ticket) = &self.ticket
+            && matches!(key, Char('y' | 'c'))
+        {
+            self.copied = false;
+            self.message.clear();
+            copy(ticket)?;
+            self.copied = true;
             return Ok(());
         }
         if self.pending || self.ticket.is_some() {
@@ -320,6 +392,7 @@ impl Remotes {
             },
             Char('?') | F(1) => self.help_offset = Some(0),
             Delete => self.forget_remote()?,
+            Char('c') => super::collapse(),
             Char('S') => self.toggle_ssh()?,
             Char('e') | F(2) => self.edit_profile(),
             Char(c @ ('n' | '+' | 'f' | 's' | 'x' | 'g' | 'C')) => {
@@ -346,6 +419,7 @@ impl Remotes {
             }
             Ok(Reply::Data(v)) if v["invitation"].is_string() => {
                 self.ticket = v["invitation"].as_str().map(String::from);
+                self.copied = false;
                 String::new()
             }
             Ok(Reply::Data(v)) if v["sessions"].is_array() => {
@@ -395,6 +469,14 @@ impl Remotes {
                 }
                 String::new()
             }
+            Ok(Reply::Data(v)) if v["remote_pane"].is_string() => {
+                let target = v["target"].as_str().unwrap_or_default();
+                self.tree.open.insert(target.to_owned());
+                if let Some(Item::Tab(tab)) = self.rows.get(self.selected).map(|r| &r.item) {
+                    self.tree.folded.remove(&(target.to_owned(), tab.clone()));
+                }
+                format!("Opened terminal on {target}")
+            }
             Ok(Reply::Data(v)) if v["panes"].is_number() => "Imported".into(),
             Ok(Reply::Data(v)) => {
                 let _ = self.discover();
@@ -402,10 +484,28 @@ impl Remotes {
                 v.as_str().unwrap_or("Done").into()
             }
         };
-        if let Err(e) = self.refresh() {
+        if self.ticket.is_none()
+            && let Err(e) = self.refresh()
+        {
             self.message = e.to_string();
         }
         true
+    }
+}
+
+/// Stdout carries the component frame protocol, so copies go through the API.
+fn copy(text: &str) -> Result<()> {
+    workspace::call("clipboard.copy", &json!({"text":text,"invitation":true}))?;
+    Ok(())
+}
+
+/// Accepts a bare invitation or the whole `ratspace join` line around it.
+#[cfg(any(feature = "p2p", test))]
+fn invitation(text: &str) -> &str {
+    let mut words = text.split_whitespace();
+    match (words.next(), words.next(), words.next(), words.next()) {
+        (Some("ratspace"), Some("join"), Some(code), None) if code.starts_with("rs1-") => code,
+        _ => text.trim(),
     }
 }
 
@@ -413,6 +513,7 @@ impl Component for Remotes {
     fn tick(&mut self) -> bool {
         if self.pending
             || self.install.is_some()
+            || self.pairing.is_some()
             || self.editor.is_some()
             || self.editing.is_some()
             || self.ticket.is_some()
@@ -449,7 +550,7 @@ impl Component for Remotes {
                 return true;
             }
             Event::Mouse(m)
-                if self.install.is_some()
+                if (self.install.is_some() || self.pairing.is_some())
                     && !matches!(
                         m.kind,
                         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -464,6 +565,20 @@ impl Component for Remotes {
                     if self.add_button.contains((m.column, m.row).into()) =>
                 {
                     KeyCode::Char('n')
+                }
+                // Changing focus while the compositor still holds the mouse grab
+                // would reject a fast local launch as "Workspace is busy".
+                MouseEventKind::Down(MouseButton::Left)
+                    if self.new_pane_button.contains((m.column, m.row).into()) =>
+                {
+                    self.new_pane_pressed = true;
+                    return false;
+                }
+                MouseEventKind::Up(MouseButton::Left)
+                    if std::mem::take(&mut self.new_pane_pressed)
+                        && self.new_pane_button.contains((m.column, m.row).into()) =>
+                {
+                    KeyCode::Char('N')
                 }
                 MouseEventKind::Down(MouseButton::Left)
                     if self.ssh_button.contains((m.column, m.row).into()) =>

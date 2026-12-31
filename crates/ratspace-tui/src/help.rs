@@ -17,7 +17,7 @@ const BINDINGS: &[(&str, &str)] = &[
     ("C", "Component picker"),
     ("H / L", "Prev / next pane"),
     ("[ / ]", "Prev / next tab"),
-    ("1–9", "Switch to tab"),
+    ("1–9 / 0", "Switch to tab 1–10"),
     ("\\", "Cycle layout"),
     ("M", "Move · hjkl or ↑↓←→"),
     ("R", "Resize · hjkl/↑↓←→"),
@@ -25,9 +25,9 @@ const BINDINGS: &[(&str, &str)] = &[
     ("Arrows", "Pan in Space"),
     ("= / +", "Zoom in (Space)"),
     ("-", "Zoom out (Space)"),
-    ("0", "Fit panes (Space)"),
+    ("Home", "Fit panes (Space)"),
     ("Q", "Close pane"),
-    ("D", "Detach"),
+    ("Shift+D", "Detach"),
     ("?", "Toggle key bindings"),
 ];
 
@@ -52,7 +52,6 @@ impl View {
             if key.kind == KeyEventKind::Press {
                 self.help_offset = self.help_offset.is_none().then_some(0);
                 self.drag = None;
-                self.confirm = None;
             }
             return true;
         }

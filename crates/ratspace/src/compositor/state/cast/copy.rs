@@ -45,7 +45,11 @@ impl State {
             frame.failed(FailureReason::Unknown);
             return false;
         }
-        let sprite = if cursor { self.cast_cursor(rect) } else { None };
+        let sprite = if cursor {
+            self.cursor_sprite(rect)
+        } else {
+            None
+        };
         let result = self.write_cast(buffer, rect, sprite);
         if let Err(e) = result {
             eprintln!("ratspace: screencast: {e:#}");
@@ -166,7 +170,9 @@ fn copy_dmabuf(
     // Smithay's copy_framebuffer leaves GL_READ_BUFFER = GL_NONE on cached
     // DMA-BUF FBOs, turning subsequent blits into silent no-ops.
     let src_tex = renderer.import_dmabuf(src, None)?;
-    let cursor_elem = sprite.map(|cursor| cursor.element(renderer)).transpose()?;
+    let cursor_elem = sprite
+        .map(|cursor| cursor.element(renderer, 1.))
+        .transpose()?;
     let mut target = renderer.bind(dst)?;
     let full = Rectangle::from_size(rect.size);
     let mut frame = renderer.render(&mut target, rect.size, Transform::Normal)?;

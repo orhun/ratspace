@@ -141,3 +141,24 @@ fn config_delta_is_independent_of_cells_and_can_be_cleared() {
         assert_eq!(send(&mut encoder, &frame, &mut host), 0);
     }
 }
+
+#[test]
+fn compact_is_an_independent_bounded_delta() {
+    let mut enc = Encoder::default();
+    let frame = Buffer::empty(Rect::new(0, 0, 2, 1));
+    let mut send = |value| {
+        let mut bytes = vec![];
+        enc.set_compact(value);
+        enc.send(&mut bytes, &mut frame.clone()).unwrap();
+        if bytes.is_empty() {
+            return None;
+        }
+        read_frame(&mut &bytes[..], &mut vec![]).unwrap().compact
+    };
+    assert_eq!(send(Some("one\ntwo".into())).as_deref(), Some("one two"));
+    assert_eq!(send(Some("one two".into())), None);
+    let bounded = send(Some("界".repeat(100))).unwrap();
+    assert_eq!(bounded.len(), 159);
+    assert_eq!(send(None).as_deref(), Some(""));
+    assert_eq!(send(None), None);
+}

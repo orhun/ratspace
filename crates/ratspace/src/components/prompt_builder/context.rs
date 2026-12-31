@@ -64,12 +64,7 @@ pub(super) fn compose(draft: &str, sources: &[Source]) -> Result<Composition> {
     let mut groups = std::collections::BTreeMap::<&str, String>::new();
     let mut output = String::new();
     for source in sources {
-        let key = match source {
-            Source::File(_) => "file",
-            Source::Image(_) => "screenshot",
-            Source::Terminal(..) => "terminal",
-            Source::Text(name, _) => name,
-        };
+        let key = source.key();
         if explicit && !draft.contains(&format!("{{{{{key}}}}}")) {
             continue;
         }

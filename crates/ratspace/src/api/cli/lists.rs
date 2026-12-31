@@ -111,8 +111,8 @@ fn timeline(result: &Value) -> Result<()> {
 }
 
 fn imports(result: &Value) -> Result<()> {
-    let mut list = Listing::new(["Workspace", "Status", "Via", "Panes", "Clipboard"]);
-    list.hide_below(4, 52);
+    let mut list = Listing::new(["Workspace", "Status", "Via", "Ping", "Panes", "Clipboard"]);
+    list.hide_below(5, 60);
     for row in items(result) {
         let count = row["panes"].as_object().map_or(0, |p| p.len());
         list.row([
@@ -128,6 +128,9 @@ fn imports(result: &Value) -> Result<()> {
                 "local" => "Local",
                 other => other,
             },
+            &row["latency_ms"]
+                .as_u64()
+                .map_or_else(|| "-".to_owned(), |ms| format!("{ms} ms")),
             &count.to_string(),
             if row["clipboard"] == true {
                 "On"

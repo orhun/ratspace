@@ -23,11 +23,9 @@ fn render_ssh_walkthrough() {
             "panes":[tile(1,"npm run dev",0,0),tile(2,"server logs",half,3)]
         }))
         .unwrap();
-        let mut view = View {
-            meta: Some(meta),
-            active: 2,
-            ..Default::default()
-        };
+        let mut view = View::default();
+        view.update_workspace(meta);
+        view.select(2);
         let mint = Color::Rgb(142, 213, 181);
         let blue = Color::Rgb(154, 200, 248);
         let text = Color::Reset;

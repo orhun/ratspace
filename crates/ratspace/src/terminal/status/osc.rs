@@ -25,9 +25,62 @@ enum Phase {
 pub(super) struct Scanner {
     phase: Phase,
     payload: Vec<u8>,
+    notice: Option<Box<Report>>,
+    codex_active: bool,
 }
 
 impl Statuses {
+    pub(crate) fn codex_active(&self) -> bool {
+        self.scanner.codex_active
+    }
+
+    /// Some programs only report status while their TUI has focus. A second
+    /// viewer may be looking at a different tab. Keep one transition per read.
+    pub(crate) fn take_program_notice(&mut self) -> Option<Box<Report>> {
+        self.scanner.notice.take()
+    }
+
+    fn observe_program(&mut self, report: &Report) {
+        if report.id.is_some() {
+            return;
+        }
+        self.scanner.codex_active = report.state != State::Clear
+            && report
+                .app
+                .as_deref()
+                .is_some_and(|app| app.eq_ignore_ascii_case("codex"));
+        let Some(app) = &report.app else {
+            self.scanner.notice = None;
+            return;
+        };
+        let previous = self
+            .records
+            .iter()
+            .find(|r| r.id.is_none() && r.app.as_ref() == Some(app));
+        if previous.is_some_and(|r| r.state == report.state) {
+            return;
+        }
+        // Codex reports the displayed thread's state. Switching to an idle
+        // /btw thread can leave the original turn running. Wait for explicit done.
+        let inferred_completion = report.state == State::Idle
+            && !self.scanner.codex_active
+            && previous.is_some_and(|r| r.state == State::Working);
+        if inferred_completion
+            || matches!(report.state, State::Blocked | State::Error | State::Done)
+        {
+            let mut notice = report.clone();
+            if inferred_completion {
+                notice.state = State::Done;
+            }
+            if notice.title.is_none() {
+                notice.title = previous.and_then(|r| r.title.clone());
+            }
+            self.scanner.notice = Some(Box::new(notice));
+        } else if report.state != State::Idle {
+            self.scanner.notice = None;
+        }
+    }
+
     /// Stop at each feature query so replies stay ordered with VT queries.
     pub(in crate::terminal) fn scan(&mut self, bytes: &[u8]) -> Option<usize> {
         let mut i = 0;
@@ -50,6 +103,7 @@ impl Statuses {
                         b"7501;?" => return Some(i),
                         payload if payload.starts_with(b"7501;") => {
                             if let Some(report) = parse(&payload[5..]) {
+                                self.observe_program(&report);
                                 self.rich = true;
                                 self.apply(report);
                             }
@@ -60,6 +114,7 @@ impl Statuses {
                             }
                         }
                         b"133;A" | [b'1', b'3', b'3', b';', b'A', b';', ..] => {
+                            self.scanner.codex_active = false;
                             self.retain(|r| !matches!(r.state, State::Working | State::Blocked));
                         }
                         _ => {}
@@ -74,6 +129,8 @@ impl Statuses {
                 (Phase::Escape | Phase::Terminator, b'c') => {
                     scanner.phase = Phase::Ground;
                     self.retain(|_| false);
+                    self.scanner.codex_active = false;
+                    self.scanner.notice = None;
                     self.rich = false;
                 }
                 (Phase::Osc, 0x18 | 0x1a) => scanner.phase = Phase::Ground,

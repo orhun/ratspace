@@ -158,6 +158,7 @@ pub(crate) fn stop_on_signal(event_loop: &EventLoop<'static, State>) -> Result<(
             move |_, reader, state| {
                 let mut pipe = &**reader;
                 let _ = pipe.read(&mut [0; 128]);
+                state.reap_inherited_helpers();
                 if stopping.swap(false, Ordering::Relaxed) {
                     if state.viewing_session() {
                         state.close_output();
@@ -172,7 +173,7 @@ pub(crate) fn stop_on_signal(event_loop: &EventLoop<'static, State>) -> Result<(
     Ok(())
 }
 
-pub(crate) fn ready(info: &crate::session::Info, json: bool) -> Result<()> {
+pub(crate) fn ready(info: &crate::session::Info, json: bool) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     if json {
         writeln!(out, "{}", serde_json::to_string(info)?)?;
@@ -182,7 +183,7 @@ pub(crate) fn ready(info: &crate::session::Info, json: bool) -> Result<()> {
         writeln!(out, "RATSPACE_SOCKET={}", info.socket.display())?;
         writeln!(out, "WAYLAND_DISPLAY={}", info.wayland_display.display())?;
     }
-    out.flush().context("report headless workspace")
+    out.flush()
 }
 
 #[cfg(test)]

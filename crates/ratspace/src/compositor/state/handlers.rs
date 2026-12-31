@@ -1,5 +1,7 @@
 //! Smithay protocol handler implementations for compositor state.
 
+use std::sync::{Arc, Mutex};
+
 use smithay::{
     backend::allocator::dmabuf::Dmabuf,
     delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
@@ -121,17 +123,39 @@ impl smithay::wayland::tablet_manager::TabletSeatHandler for State {}
 delegate_cursor_shape!(State);
 
 /// Stores surface bookkeeping for each connected Wayland client.
-#[derive(Default)]
 pub(super) struct ClientState {
+    pub(super) managed_panel: bool,
+    connected: Arc<Mutex<Vec<u32>>>,
+    pid: u32,
     /// Smithay state associated with the client's compositor surfaces.
     compositor_state: CompositorClientState,
 }
 
+impl ClientState {
+    pub(super) fn new(connected: Arc<Mutex<Vec<u32>>>, pid: u32, managed_panel: bool) -> Self {
+        // The system Wayland backend does not call ClientData::initialized.
+        if !managed_panel {
+            connected.lock().unwrap().push(pid);
+        }
+        Self {
+            connected,
+            pid,
+            managed_panel,
+            compositor_state: Default::default(),
+        }
+    }
+}
+
 /// Receives Wayland client connection and disconnection notifications.
 impl ClientData for ClientState {
-    fn initialized(&self, _client_id: ClientId) {}
-
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        if !self.managed_panel {
+            let mut clients = self.connected.lock().unwrap();
+            if let Some(i) = clients.iter().position(|&pid| pid == self.pid) {
+                clients.swap_remove(i);
+            }
+        }
+    }
 }
 
 // These macros connect the handlers above to Smithay's Wayland protocol dispatchers.

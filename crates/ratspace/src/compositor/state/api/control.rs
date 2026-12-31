@@ -15,8 +15,10 @@ pub(super) struct Completed {
     text: String,
 }
 
-fn capture(pane: &Pane) -> String {
-    if let Some(remote) = pane.remote() {
+fn capture(pane: &Pane, tail: Option<usize>) -> String {
+    if let Some(remote) = pane.remote()
+        && pane.terminal().is_none()
+    {
         return remote
             .source_grid()
             .map(super::component::rendered_text)
@@ -30,15 +32,13 @@ fn capture(pane: &Pane) -> String {
     };
     let screen = terminal.screen();
     let mut text = String::new();
-    for row in screen
-        .rows()
-        .skip(
-            screen
-                .history_len()
-                .saturating_sub(terminal.scroll_offset()),
-        )
-        .take(screen.window().rows().into())
-    {
+    let rows = usize::from(screen.window().rows());
+    let count = tail.unwrap_or(rows).min(rows);
+    let start = screen
+        .history_len()
+        .saturating_sub(terminal.scroll_offset())
+        + (rows - count);
+    for row in screen.rows().skip(start).take(count) {
         for col in 0..screen.window().cols() {
             if let Some(cell) = row.cell(col.into())
                 && !cell.is_wide_continuation()
@@ -79,7 +79,7 @@ impl WorkspaceApi {
             id,
             label: pane.label.clone(),
             code,
-            text: capture(pane),
+            text: capture(pane, None),
         });
     }
 }
@@ -106,6 +106,15 @@ impl State {
         tab: Option<usize>,
         spec: Option<&CommandSpec>,
     ) -> Result<Value, RpcError> {
+        let id = self.launch_terminal(tab, spec)?;
+        Ok(json!({"id":id.external(),"label":spec.and_then(|s| s.label.as_ref())}))
+    }
+
+    pub(super) fn launch_terminal(
+        &mut self,
+        tab: Option<usize>,
+        spec: Option<&CommandSpec>,
+    ) -> Result<PaneId, RpcError> {
         let id = self
             .multiplexer
             .as_ref()
@@ -127,7 +136,7 @@ impl State {
             self.update_space_placements(true)?;
             self.api_focus_target(id, None)?;
         }
-        Ok(json!({"id":id.external(),"label":spec.and_then(|s| s.label.as_ref())}))
+        Ok(id)
     }
 
     pub(super) fn control(&mut self, req: &Request) -> Result<Value, RpcError> {
@@ -160,6 +169,9 @@ impl State {
             .params
             .get("tab")
             .map(|value| {
+                if req.method == "pane.run" && value == "current" {
+                    return Ok(mux.active_tab_number());
+                }
                 value
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok())
@@ -259,13 +271,14 @@ impl State {
         }
         match req.method.as_str() {
             "pane.capture" => {
+                let tail = req.params["tail"].as_u64().and_then(|n| n.try_into().ok());
                 let selection = pane
                     .terminal()
                     .filter(|_| req.params["selection"] == true)
                     .and_then(|terminal| terminal.selected_text());
                 Ok(json!({
                     "id": id.external(),
-                    "text": selection.unwrap_or_else(|| capture(pane)),
+                    "text": selection.unwrap_or_else(|| capture(pane, tail)),
                     "cursor": pane.terminal().map(|t|t.screen().cursor_position())
                 }))
             }
@@ -317,10 +330,14 @@ impl State {
                             return Err(RpcError::invalid("remote input unavailable"));
                         }
                     }
-                    if let Some(k) = key
-                        && !r.send(Event::Key(k))
-                    {
-                        return Err(RpcError::invalid("remote input unavailable"));
+                    if let Some(k) = key {
+                        if pane.component_name() == Some("explorer")
+                            && crate::components::explorer::terminal_key(&k)
+                        {
+                            self.open_imported_explorer_shell(id)?;
+                        } else if !r.send(Event::Key(k)) {
+                            return Err(RpcError::invalid("remote input unavailable"));
+                        }
                     }
                     self.output_pulse(source, id);
                 } else if let Some(terminal) = pane.terminal() {

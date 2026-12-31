@@ -1,108 +1,149 @@
-# Build a component
+# Component SDK
 
-A native component runs as a separate program. Ratspace sends it input and
-displays the cells it draws with Ratatui. There's no shell or PTY in the pane.
+Start with [Build a component](build-a-component.md) to create a pane that follows Explorer's selection. Use this page when you want to add features to your own component.
 
-## Run the counter
-
-In a Ratspace terminal, create a project from the
-[counter example](../../crates/ratspace-component/examples/counter.rs).
-If you installed a release binary, clone [Ratspace](https://github.com/orhun/ratspace)
-and add `--sdk /path/to/ratspace/crates/ratspace-component` to the first command.
-
-```sh
-"$RATSPACE_BIN" component new my-panel
-"$RATSPACE_BIN" component run my-panel
-```
-
-Click the button or press <kbd>Enter</kbd>. Try changing its label in `my-panel/src/main.rs`,
-then run the second command again. The counter resets in the same pane.
-If the build fails, the previous version keeps running.
-
-To try the component in a regular terminal, run `cargo run` inside `my-panel`.
-Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to exit the preview.
-
-The generated project uses the SDK in your checkout. Keep that directory in place.
-
-> Only run components you trust. They have the same permissions as your shell.
+- **Build** · [Drawing and input](#draw-a-widget) · [Background work](#background-work)
+- **Connect** · [Ports](#connect-panes-and-share-data) · [Local and remote files](#read-local-and-remote-inputs) · [Commands](#run-an-approved-command) · [Remote execution](#run-a-component-on-the-source-machine)
+- **Integrate** · [Snapshots](#snapshot-settings) · [Shortcuts](#add-a-shortcut) · [Coding agents](#give-an-agent-a-task) · [Troubleshooting](#troubleshooting)
 
 ## Draw a widget
 
-Replace `my-panel/src/main.rs` with this example. It combines a Ratatui
-paragraph with a [ratcn](https://ratcn.com/) progress bar.
+The prelude includes Ratatui widgets, [ratcn](https://ratcn.com/) controls and
+Crossterm events. Draw the entire pane on each `render`. The SDK sends
+only the cells that changed. Resizing triggers a redraw automatically.
+
+| Method | When Ratspace calls it |
+| --- | --- |
+| `ports` | Once at startup to declare inputs and outputs |
+| `event` | On a key, mouse, paste, focus or resize event |
+| `message` | For each matching update from a connected pane |
+| `disconnected` | When a source closes, disconnects or gets replaced |
+| `tick` | About every two seconds while the pane is visible |
+| `render` | When the pane needs to be drawn |
+
+Return `true` from an event, message, disconnect or tick handler when the
+display needs to change. Ratspace draws once after a batch of messages.
+Keep file reads and commands [off the UI thread](#background-work).
+
+<details>
+<summary>Example with a progress bar and keyboard input</summary>
+
+Try this as a separate `src/main.rs`. Press <kbd>Enter</kbd> to advance the bar.
+Ignoring key repeats keeps a held key from counting as several steps.
 
 ```rust
 use ratspace_component::prelude::*;
 
-struct Build;
+struct Progress(u8);
 
-impl Component for Build {
+impl Component for Progress {
+    fn event(&mut self, event: Event) -> bool {
+        if let Event::Key(key) = event
+            && key.kind == crossterm::event::KeyEventKind::Press
+            && key.code == KeyCode::Enter
+        {
+            self.0 = (self.0 + 1) % 5;
+            return true;
+        }
+        false
+    }
+
     fn render(&mut self, buffer: &mut Buffer) {
-        let [title, bar] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(buffer.area);
-        Paragraph::new("Building Ratspace").bold().render(title, buffer);
-        ProgressWidget::new(0.75).render(bar, buffer);
+        let [title, bar] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ]).areas(buffer.area);
+        Paragraph::new("Press Enter to advance").bold().render(title, buffer);
+        ProgressWidget::new(self.0 as f64 / 4.0).render(bar, buffer);
     }
 }
 
 fn main() -> std::io::Result<()> {
-    run(Build)
+    run(Progress(0))
 }
 ```
 
-| Method | When to use it |
-| --- | --- |
-| `render` | Draw the pane. The SDK sends only changed cells. |
-| `event` | Handle keyboard, mouse, paste, focus and resize events. |
-| `tick` | Check for updates between input events. |
+Run `cargo run` to preview a component that uses `run` in a regular terminal.
+Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to quit. Test connections, workspace calls
+and native images inside Ratspace.
 
-Return `true` from `event` or `tick` to redraw. Mouse coordinates start at
-`(0, 0)` in the pane's content area. A held key sends one `Press`, then `Repeat`
-events. For interactive [ratcn](https://ratcn.com/) controls, see how
-the counter pairs `render_into` with `handle_event`.
+</details>
 
-Call `workspace::set_title("README.md")?` when the selected file changes.
-The caption appears next to the component name. Pass `""` to clear it.
+### Show a Spacebar summary
 
-For a native image, call `ratspace_component::protocol::draw_image` during each render. Reuse the same pixel `Arc` to skip unchanged image transfers. Omit the call to clear the image.
+Add this method to the `Progress` implementation above. Spacebar shows it while the pane is open. Clicking the percentage opens the same pane as a popup.
 
-Use stderr for logs. The SDK uses stdin and stdout for its
-[display protocol](protocol.md#display-protocol).
-
-## Snapshot settings
-
-To keep settings in a [snapshot](snapshots.md), implement these optional methods on `Component`.
-
-```rust,ignore
-fn snapshot_config(&self) -> serde_json::Value {
-    serde_json::json!({ "compact": self.compact })
-}
-
-fn restore_config(&mut self, config: &serde_json::Value) {
-    self.compact = config["compact"].as_bool().unwrap_or(false);
+```rust
+fn compact(&self) -> Option<String> {
+    Some(format!("Build {}%", self.0 * 25))
 }
 ```
 
-Use `ratspace_component::serde_json`. The SDK sends changes with the next draw, up to 16 KiB of JSON. Return `null` to clear settings. Restore runs before the first resize. Validate imported values, leave out secrets and ask before running commands.
+Return `None` to clear the summary. Use data you already have. Ratspace calls this after rendering and sends only changes. Keep it to one line, up to 160 UTF-8 bytes. Workspace viewers and API clients can read the text.
+
+### Mouse, titles and images
+
+- Mouse coordinates start at `(0, 0)` inside the pane. For clickable controls,
+  see how the counter pairs `render_into` with `handle_event`.
+- Call `workspace::set_title("README.md")?` when the selected file changes.
+  Pass an empty string to clear the caption.
+- For a native image, call `ratspace_component::protocol::draw_image` on each
+  render. Reuse the pixel `Arc` while the image stays the same. Skip the call
+  to clear it. See the [image format](wire-protocol.md#display-protocol).
 
 ## Connect panes and share data
 
-A **port** is a named input or output. Connect two panes and Ratspace matches
-ports with the same name, kind and type. Each message includes the source pane ID.
+A port is a named input or output. Both ends must agree on its name, kind and data type.
 
-| Kind | Example | On connect |
+| Kind | What the receiver gets | Example |
 | --- | --- | --- |
-| State | Explorer's selected file | Receive the latest value |
-| Signal | Refresh Explorer | Wait for the next action |
-| Stream | Terminal output | Receive new chunks only |
+| State | The current value on connect, then changes | Explorer's selected file |
+| Signal | Each action after connecting | Watcher reports a save |
+| Stream | New chunks as they arrive | Runner's command output |
 
-Every pane exposes [program reports](api.md#program-status) as JSON. Subscribe to
-`PROGRAM_STATUS` and `PROGRAM_USAGE` for current state or `PROGRAM_ATTENTION` and
-`PROGRAM_COMPLETED` for new requests, errors and completions.
+### Send and receive updates
 
-Try the [meter](../../crates/ratspace-component/examples/meter.rs) from a Ratspace
-terminal in the repository. It counts bytes from each connected terminal and
-publishes the total as state.
+In the [tutorial](build-a-component.md#2-listen-for-a-file), `FILE.read(message)` returns `Ok(Some(path))` for a matching
+selection, `Ok(None)` for another port and an error for malformed data.
+An empty string means Explorer has cleared the selection.
+
+To publish a path, declare `Ports::new().output(FILE)` and call `FILE.send(&path)?`.
+The [meter example](../../crates/ratspace-component/examples/meter.rs) shows
+all three kinds, including how to clear data when a pane disconnects.
+
+The JSON examples use `ratspace_component::serde_json::Value`.
+
+| What you want to receive | Input declaration |
+| --- | --- |
+| Explorer or Diff selection | `Port::<String>::state("file")` |
+| Diff's patch excerpt | `Port::<String>::state("diff")` |
+| Window Capture's local PNG path | `Port::<String>::state("screenshot")` |
+| Prompt Builder's confirmed text | `Port::<String>::state("prompt")` |
+| Watcher's batch of changed paths | `Port::<Value>::signal("changed")` |
+| Runner's output | `Port::<String>::stream("stdout")` or `"stderr"` |
+| Runner's exit code | `Port::<i64>::signal("exit")` |
+| Spacebar reading | `Port::<Value>::state("spacebar")` |
+| Spacebar display text | `Port::<String>::state("text")` |
+| Spacebar change | `Port::<Value>::signal("changed")` |
+
+A [Spacebar connection](components.md#connect-spacebar) has a source ID like
+`spacebar:battery`. Both `spacebar` and `changed` carry the same object.
+Only state arrives on connect. Check the source ID before treating a
+`changed` signal as a Watcher file list.
+
+```json
+{"widget":"battery","text":"42%","value":{"percent":42,"status":"Discharging"}}
+```
+
+For your own data types, implement `Payload` on a Serde type. Give both
+components the same versioned identifier, such as `const TYPE: &'static str = "build.result.v1";`.
+
+<details>
+<summary>Try all three port kinds with the meter</summary>
+
+From the Ratspace repository, run the following in a Ratspace terminal.
+The meter counts terminal output, publishes its total as state and accepts
+a reset signal.
 
 ```sh
 cargo build -p ratspace-component --example meter
@@ -111,89 +152,253 @@ printf 'hello\n'
 ratspace component signal "$RATSPACE_PANE" reset
 ```
 
-Explorer and Diff publish the selected path on `file`. An empty path clears
-the selection. Window Capture publishes a local PNG path on `screenshot`.
-Diff shares a patch excerpt on `diff`. Prompt Builder publishes confirmed text on `prompt`. These ports use string state.
+To follow the total from another terminal, replace `pane-4` with the meter's ID.
 
-[Watcher](components.md#watcher) sends a JSON array on `changed`. [Runner](components.md#runner) streams text on `stdout` and `stderr` and signals `exit` with an `i64` code.
+```sh
+ratspace component watch pane-4 total
+```
 
-For native worker events, use `ratspace_component::run_with_events(create, on_event)`.
-Pass the supplied `EventSender` to your worker. Its bounded queue blocks when full.
-Return `true` from `on_event` to redraw. Stop the worker when `send` returns `false`.
+</details>
 
-To follow a file selection, declare a string input and handle it in your component.
+### Multiple sources and streams
+
+Use `message.source` to keep each pane's data separate. Remove its cached
+values in `disconnected`. For a busy stream, send up to 64 samples per
+`send_batch` call. Inspect the receipt's `dropped` count and watch
+`message.sequence` for gaps per source and port.
+
+To consume raw terminal output, declare `.input(TERMINAL_OUTPUT)`, then call
+`TERMINAL_OUTPUT.read(message)` and `chunk.bytes()?`. Chunks may split a
+UTF-8 character or contain escape sequences and private text.
+
+For [program reports](api.md#program-status), use `PROGRAM_STATUS` and
+`PROGRAM_USAGE` for the latest values. Use `PROGRAM_ATTENTION` and
+`PROGRAM_COMPLETED` for new requests, errors and completions.
+
+See [built-in inputs and outputs](components.md#how-panes-share-updates),
+[CLI examples](api.md#component-ports) and the [port protocol](protocol.md#component-ports).
+
+## Background work
+
+Use `ratspace_component::run_with_events` when a slow operation could block
+typing or drawing. A worker sends results through an `EventSender` and
+the component updates its state on the UI thread. The queue holds 32 events.
+A full queue makes the sender wait. Stop sending when `send` returns `false`.
+
+<details>
+<summary>Example that counts changed files in a linked Git project</summary>
+
+This complete component reads Git status once at startup. Launch it with
+`ratspace component run .` from a project terminal. It needs a native pane.
 
 ```rust
-use ratspace_component::prelude::*;
+use ratspace_component::{prelude::*, run_with_events};
 
-const FILE: Port<String> = Port::state("file");
+struct Summary(String);
 
-#[derive(Default)]
-struct Selection(String);
-
-impl Component for Selection {
-    fn ports(&self) -> Ports {
-        Ports::new().input(FILE)
-    }
-
-    fn message(&mut self, message: &PortMessage) -> bool {
-        let Ok(Some(path)) = FILE.read(message) else { return false };
-        self.0 = path;
-        true
-    }
-
+impl Component for Summary {
     fn render(&mut self, buffer: &mut Buffer) {
         Paragraph::new(self.0.as_str()).render(buffer.area, buffer);
     }
 }
 
+fn summary() -> std::io::Result<String> {
+    let Some(input) = workspace::inputs()?.into_iter().next() else {
+        return Ok("Connect a project terminal".into());
+    };
+    let status = input.git().status()?;
+    let count = status.changes.len();
+    let suffix = if status.truncated { "+" } else { "" };
+    Ok(format!("{count}{suffix} changed files"))
+}
+
 fn main() -> std::io::Result<()> {
-    run(Selection::default())
+    run_with_events(
+        |events| {
+            std::thread::spawn(move || {
+                let text = summary().unwrap_or_else(|e| e.to_string());
+                events.send(text);
+            });
+            Summary("Reading Git status...".into())
+        },
+        |panel, text| {
+            panel.0 = text;
+            true
+        },
+    )
 }
 ```
 
-- To send a selection, declare `Ports::new().output(FILE)` and call `FILE.send(&path)?`.
-- Use `Port::<()>::signal("refresh")` for actions. Send `&()` for an empty payload.
-- Use `Port::<u64>::stream("samples")` and `send_batch(&samples)` for frequent updates.
-  Check `message.sequence` per source and port for gaps.
-- To receive raw PTY bytes, add `.input(TERMINAL_OUTPUT)` and call
-  `TERMINAL_OUTPUT.read(message)?` followed by `chunk.bytes()?`. Chunks can
-  split UTF-8 characters and contain escape sequences or private text.
-- For a custom Serde struct, implement `Payload` with a shared type name
-  such as `const TYPE: &'static str = "build.result.v1";`. Handle decoding errors
-  from `read` when the sender supplies invalid data.
+For continuous updates, connect [Watcher](components.md#watcher) and request
+a fresh count when its `changed` signal arrives.
 
-Return `true` to redraw once per batch. Use `disconnected(&mut self, source: &str)`
-to clear cached values for a removed or replaced source. Only live connections
-deliver messages, even with `Scope::Workspace`.
+</details>
 
-`workspace::inputs()?` still returns directories, legacy `workspace::publish`
-data and a `state` map. Use `Scope::current().snapshot()?` to inspect panes, apps
-and tabs. Call `Scope::Workspace.activate()?` or `Scope::Pane.activate()?` to change scope.
+## Read local and remote inputs
 
-See the [CLI examples](api.md#component-ports) and [wire format](protocol.md#component-ports).
+`workspace::inputs()?` returns linked panes in connection order. Each input
+includes its ID, title, working directory when available and current port
+values in `state`. `input.remote` identifies an [imported pane](remotes.md#import-into-your-current-desktop).
 
-## Give an agent a task
+Use the input's methods for file and Git operations. Ratspace resolves them
+in the pane's directory on the machine that owns it. A remote path can point
+to an unrelated file on your machine.
 
-Try this prompt in an agent running inside Ratspace.
+| Call | Where to find the result |
+| --- | --- |
+| `input.read_dir(".")?` | `entries` with each name and kind |
+| `input.read_file("Cargo.toml")?` | `bytes` |
+| `input.git().status()?` | `changes` with repository-relative paths and Git status codes |
+| `input.git().diff()?` | Unstaged patch in `stdout`, diagnostics in `stderr` |
 
-> Create a component with `"$RATSPACE_BIN" component new git-summary`.
-> Edit its `src/main.rs` to show the current branch and changed file count.
-> Run `"$RATSPACE_BIN" component run git-summary --json`, then use the returned
-> pane ID with `"$RATSPACE_BIN" component inspect ID` to verify the result.
+Remote reads are off by default. Enable only what you need in the source
+machine's [configuration](configuration.md), then run `ratspace reload`.
 
-The CLI waits up to five seconds for the first frame. If it times out, check
-`ratspace pane list` before retrying. The component may still be starting.
+```toml
+[components]
+remote_reads = ["git-status", "git-diff", "read-file", "read-dir"]
+```
+
+Use relative paths without symlinks or `..`. Listings, files and Git status
+results are capped at 512 KiB. Check `truncated` before using them.
+For larger files, `input.read_file_stream(path, callback)` delivers up to
+8 MiB in chunks and returns `true` if there's more.
+
+Ratspace runs up to three reads at once per host. Extra requests wait up to
+eight seconds in the queue. If two components request the same file, listing
+or Git status at the same time in one session, they share the read.
+
+### Pane or workspace scope
+
+A pane-scoped component closes when its last connected source closes.
+Use `ratspace component run . --scope workspace` to keep it open.
+
+- `Scope::current().snapshot()?` returns a view of the linked panes or the
+  whole workspace, depending on scope.
+- `Scope::Workspace.activate()?` and `Scope::Pane.activate()?` change the
+  component's lifetime. Keep the chosen scope in your own state.
+- Port messages and input operations still require a live connection in either scope.
+
+## Run an approved command
+
+To let a component call `input.exec("cargo", ["test"])?`, add this rule
+on the machine running the tests. Use the path from `command -v cargo`,
+then run `ratspace reload`.
+
+```toml
+[[components.commands]]
+name = "cargo"
+executable = "/usr/bin/cargo"
+args = ["test"]
+```
+
+Commands are off by default. The name and arguments must match exactly,
+even locally. Only approve commands you trust connected viewers to run
+as your user. For example, `cargo test` can execute project code.
+
+For short commands, `input.exec` collects both output streams. A nonzero
+exit is a command result. Check `result.status.success()` and use
+`result.stderr` for diagnostics. A lost connection or a denied command
+returns an error.
+
+<details>
+<summary>Stream test output into a local log</summary>
+
+Call this function from a worker. Returning an error from the callback
+cancels the command. Blocks contain bytes and may split a UTF-8 character.
+
+```rust
+use ratspace_component::workspace::{Chunk, Exit, Input};
+use std::io::Write;
+
+fn log_tests(input: &Input) -> std::io::Result<Exit> {
+    let mut log = std::fs::File::create("test.log")?;
+    input.exec_stream("cargo", ["test"], |block| match block {
+        Chunk::Stdout(bytes) => log.write_all(bytes),
+        Chunk::Stderr(bytes) => std::io::stderr().write_all(bytes),
+    })
+}
+```
+
+</details>
+
+Use `input.git().diff_stream(callback)` for large patches. Each host runs
+up to two commands at once, with a 60-second timeout per command. Ratspace
+delivers up to 8 MiB of stdout and 1 MiB of stderr. Check `stdout_truncated`
+and `stderr_truncated` on the returned `Exit` or on `result.status` for buffered
+output. See [limits and output formats](protocol.md#source-queries).
+
+## Run a component on the source machine
+
+If your component needs direct access to a remote project, install its binary
+there. Register it in that machine's config and run `ratspace reload`.
+
+```toml
+[components.registered.git-panel]
+executable = "/home/me/.local/bin/git-panel"
+placement = "source"
+```
+
+From your desktop, use the imported pane's local ID.
+
+```sh
+ratspace component run @git-panel --pane pane-2
+```
+
+Trusted viewers can launch this binary with your permissions. To include it
+in your picker, register the same name locally with `placement = "source"`.
+
+## Snapshot settings
+
+To remember a preference in a [snapshot](snapshots.md), implement both
+methods on your component. For example, a panel with a `compact: bool`
+field can save its current layout.
+
+```rust,ignore
+fn snapshot_config(&self) -> ratspace_component::serde_json::Value {
+    ratspace_component::serde_json::json!({ "compact": self.compact })
+}
+
+fn restore_config(&mut self, config: &ratspace_component::serde_json::Value) {
+    self.compact = config["compact"].as_bool().unwrap_or(false);
+}
+```
+
+Settings travel with the next redraw. Keep them under 16 KiB of JSON.
+Return `Value::Null` to clear them. Ratspace restores settings before the first
+resize. Leave out secrets and live pane IDs. Validate imported values and
+ask before running commands.
 
 ## Add a shortcut
 
-In [your config](configuration.md), add a binding to the `keys` array
-under `[bindings.multiplexer]`. If you don't have a `keys` array yet, copy it
-from the [default config](../../crates/ratspace/config/ratspace.toml) to keep
-the other shortcuts. Use the executable path from `component run --json`.
+Run `ratspace component run . --json` and copy the executable path from
+`component`. Add this entry to the `keys` array under `[bindings.multiplexer]`
+in [your config](configuration.md#shortcuts). If the array doesn't exist,
+copy the [default bindings](../../crates/ratspace/config/ratspace.toml) first
+so you keep the other shortcuts.
 
 ```toml
 { key = "u", action = "ToggleComponent", component = "/absolute/path/to/my-panel" },
 ```
 
-Run `ratspace reload`, then press <kbd>Super</kbd>+<kbd>U</kbd> to toggle your component.
+Run `ratspace reload`. With the default leader, press <kbd>Super</kbd>+<kbd>U</kbd>
+to toggle the panel. Add `popup = true` to open it as a floating pane.
+
+## Give an agent a task
+
+Try this prompt in a Ratspace terminal with your coding agent.
+
+> Create a component with `ratspace component new git-summary`. Show the
+> number of changed files in the connected terminal's Git project. Use
+> `input.git().status()` on a worker. Launch it with
+> `ratspace component run git-summary --json`, then check the returned pane
+> ID with `ratspace component inspect ID`.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| The panel doesn't update | Use `ratspace component inputs ID` to check the source. Compare both panes with `ratspace component ports ID --json`. |
+| The CLI timed out waiting for a frame | Check `ratspace pane list` before retrying. The CLI waits five seconds for the first frame. Move slow startup work to a worker. |
+| The panel disappears after logging | Use `eprintln!` for diagnostics. Ratspace owns stdin and stdout for the [display protocol](wire-protocol.md#display-protocol). |
+| A remote operation is denied | Check the config on the machine that owns the pane and run `ratspace reload` there. |

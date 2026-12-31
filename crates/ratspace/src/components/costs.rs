@@ -9,7 +9,10 @@ use super::{
 use ratspace_component::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::json;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use tui_piechart::{PieChart, PieSlice};
 
 const PALETTE: [Color; 5] = [
@@ -21,11 +24,41 @@ const PALETTE: [Color; 5] = [
 ];
 
 fn usd(n: u64) -> String {
-    let mut amount = format!("${}.{:06}", n / 1_000_000, n % 1_000_000);
-    while amount.ends_with('0') && amount.len() - amount.find('.').unwrap() > 3 {
-        amount.pop();
+    if n > 0 && n < 10_000 {
+        let fraction = format!("{n:06}");
+        return format!("$0.{}", fraction.trim_end_matches('0'));
     }
-    amount
+    let cents = n.saturating_add(5_000) / 10_000;
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+fn tokens(count: u64) -> String {
+    if count < 1000 {
+        return count.to_string();
+    }
+    let mut n = count as f64;
+    let mut suffix = "";
+    for unit in ["K", "M", "B", "T", "Q", "E"] {
+        if n < 999.5 {
+            break;
+        }
+        n /= 1000.;
+        suffix = unit;
+    }
+    let digits = if n < 9.995 {
+        2
+    } else if n < 99.95 {
+        1
+    } else {
+        0
+    };
+    let value = format!("{n:.digits$}");
+    let value = if digits == 0 {
+        &value
+    } else {
+        value.trim_end_matches('0').trim_end_matches('.')
+    };
+    format!("{value}{suffix}")
 }
 
 #[derive(Default)]
@@ -33,6 +66,7 @@ pub(super) struct Tracker {
     pub empty: &'static str,
     logs: FxHashMap<PathBuf, Tracked>,
     slices: Vec<f64>,
+    previous: Vec<Session>,
     total: String,
     metric: &'static str,
 }
@@ -42,8 +76,11 @@ struct Tracked {
     agent: discover::Agent,
     log: usage::Log,
     live: bool,
+    name: Option<String>,
+    name_checked: Option<Instant>,
 }
 
+#[derive(PartialEq)]
 struct Session {
     pane: String,
     name: String,
@@ -56,31 +93,29 @@ struct Session {
 
 // Logs and cost reports bypass the port router. Ignore sorting and slice colors
 // when identifying the panes whose actual usage changed.
-fn changed_sources<'a>(before: &'a [Row], after: &'a [Row]) -> FxHashSet<&'a str> {
-    let mut previous: FxHashMap<_, _> = before.iter().map(|r| (&r.key, r)).collect();
+fn changed_sources<'a>(before: &'a [Session], after: &'a [Session]) -> FxHashSet<&'a str> {
+    let mut previous: FxHashMap<_, _> = before.iter().map(|s| ((&s.pane, &s.name), s)).collect();
     let mut sources = FxHashSet::default();
-    for row in after {
-        if previous
-            .remove(&row.key)
-            .is_none_or(|old| old.detail != row.detail || old.value != row.value)
-        {
-            sources.insert(row.target.as_str());
+    for session in after {
+        if previous.remove(&(&session.pane, &session.name)) != Some(session) {
+            sources.insert(session.pane.as_str());
         }
     }
-    sources.extend(previous.values().map(|row| row.target.as_str()));
+    sources.extend(previous.values().map(|s| s.pane.as_str()));
     sources
 }
 
-pub(super) fn notify_changes(before: &[Row], after: &[Row]) {
-    let sources = changed_sources(before, after);
-    if !sources.is_empty()
-        && let Ok(id) = std::env::var("RATSPACE_PANE")
-    {
-        let _ = workspace::call("component.received", &json!({"id":id, "sources":sources}));
-    }
-}
-
 impl Tracker {
+    pub(super) fn compact(&self) -> String {
+        if !self.previous.is_empty() && self.previous.iter().all(|s| s.micros.is_none()) {
+            let count = self.previous.iter().fold(0u64, |sum, s| {
+                sum.saturating_add(s.input).saturating_add(s.output)
+            });
+            return format!("{} tokens", tokens(count));
+        }
+        self.total.clone()
+    }
+
     pub fn rows(&mut self, snapshot: &Snapshot, scope: Scope) -> anyhow::Result<Vec<Row>> {
         let included =
             |pane: &str| scope == Scope::Workspace || snapshot.panes.iter().any(|p| p.id == pane);
@@ -107,7 +142,11 @@ impl Tracker {
         self.empty = "Run Codex or Claude Code to track usage";
         let mut active = Vec::new();
         for (pid, owner) in processes::tree(processes::roots(snapshot, scope)) {
-            if let Some(session) = discover::find(pid) {
+            if let Some(session) = discover::find(pid, || {
+                let footer =
+                    workspace::call("pane.capture", &json!({"id":owner.pane, "tail":4})).ok()?;
+                Some(footer["text"].as_str()?.to_owned())
+            }) {
                 let path = match session.path {
                     Ok(path) => path,
                     Err(message) => {
@@ -119,6 +158,8 @@ impl Tracker {
                 active.push(path.clone());
                 let t = self.logs.entry(path).or_insert_with(|| Tracked {
                     live: true,
+                    name: None,
+                    name_checked: None,
                     pane: owner.pane.into(),
                     agent: session.agent,
                     log: usage::Log::default(),
@@ -135,6 +176,14 @@ impl Tracker {
             if (t.live || live) && t.log.refresh(path).is_err() {
                 self.empty = "Cannot read the session log.";
             }
+            if live
+                && t.agent == discover::Agent::Codex
+                && t.name_checked
+                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(10))
+            {
+                t.name = discover::session_name(path);
+                t.name_checked = Some(Instant::now());
+            }
             t.live = live;
             if t.log.tokens == usage::Tokens::default() {
                 continue;
@@ -146,13 +195,14 @@ impl Tracker {
                 .filter(|c| c.is_ascii_alphanumeric())
                 .take(6)
                 .collect();
+            let mut name = format!("{} · {short}", t.agent.name());
+            if let Some(title) = t.name.as_ref().or(t.log.title.as_ref()) {
+                name.push_str("  ");
+                name.push_str(title);
+            }
             sessions.push(Session {
                 pane: t.pane.clone(),
-                name: format!(
-                    "{} · {}",
-                    t.agent.name(),
-                    t.log.title.as_deref().unwrap_or(&short)
-                ),
+                name,
                 model: t.log.model.clone(),
                 micros: t.log.micros.map(|m| m.round() as u64),
                 estimated: true,
@@ -181,9 +231,20 @@ impl Tracker {
         } else {
             "Cost share"
         };
+        // Compare exact counts before rounding them for display.
+        if self.previous != sessions {
+            let sources = changed_sources(&self.previous, &sessions);
+            if !sources.is_empty()
+                && let Ok(id) = std::env::var("RATSPACE_PANE")
+            {
+                let _ = workspace::call("component.received", &json!({"id":id, "sources":sources}));
+            }
+            self.previous = sessions;
+        }
         self.slices.clear();
-        Ok(sessions
-            .into_iter()
+        Ok(self
+            .previous
+            .iter()
             .enumerate()
             .map(|(i, s)| {
                 self.slices.push(if partial || total == 0 {
@@ -192,17 +253,18 @@ impl Tracker {
                     s.micros.unwrap_or_default() as f64
                 });
                 Row {
+                    time: None,
                     review: None,
                     key: format!("{}/{}", s.pane, s.name),
-                    target: s.pane,
+                    target: s.pane.clone(),
                     color: PALETTE[i % PALETTE.len()],
-                    label: s.name,
+                    label: s.name.clone(),
                     value: match s.micros {
                         None => "Unpriced".into(),
                         Some(n) if s.estimated => format!("≈ {}", usd(n)),
                         Some(n) => usd(n),
                     },
-                    detail: format!("{}  ↑ {}  ↓ {}", s.model, s.input, s.output),
+                    detail: format!("↑ {}  ↓ {}  {}", tokens(s.input), tokens(s.output), s.model),
                 }
             })
             .collect())
@@ -260,20 +322,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn counts_are_compact_without_losing_small_totals() {
+        for (n, expected) in [
+            (0, "0"),
+            (123, "123"),
+            (1234, "1.23K"),
+            (999_999, "1M"),
+            (5_025_802, "5.03M"),
+            (2_322_216_455, "2.32B"),
+        ] {
+            assert_eq!(tokens(n), expected);
+        }
+    }
+
+    #[test]
     fn only_usage_changes_light_up_the_corresponding_connection() {
-        let row = |pane: &str, tokens: &str, color| Row {
-            review: None,
-            key: format!("{pane}/test"),
-            target: pane.to_owned(),
-            label: "test".into(),
-            value: "$1.20".into(),
-            detail: tokens.to_owned(),
-            color,
+        let session = |pane: &str, input| Session {
+            pane: pane.into(),
+            name: "test".into(),
+            model: "test".into(),
+            micros: None,
+            estimated: false,
+            input,
+            output: 0,
         };
-        let before = [row("pane-1", "100", BLUE), row("pane-2", "200", GREEN)];
-        let mut after = [row("pane-2", "200", BLUE), row("pane-1", "100", GREEN)];
+        let before = [session("pane-1", 1_000_000), session("pane-2", 200)];
+        let mut after = [session("pane-2", 200), session("pane-1", 1_000_000)];
         assert!(changed_sources(&before, &after).is_empty());
-        after[1].detail = "101".into();
+        after[1].input += 1;
         assert_eq!(
             changed_sources(&before, &after)
                 .into_iter()

@@ -15,6 +15,7 @@ const OUTPUT_BUDGET: Duration = Duration::from_millis(4);
 
 impl State {
     pub(in crate::compositor) fn tick_desktop(&mut self, now: Instant) -> Result<()> {
+        self.poll_dictation();
         self.animate_meteor(now);
         if self.idle() {
             return Ok(());
@@ -23,9 +24,13 @@ impl State {
         self.animate_bar(now);
         if let Some((started, _)) = self.notice {
             let elapsed = started.elapsed();
-            if self.pane_mode.is_none()
+            if self.integrated_panel() {
+                if self.pane_mode.is_none() && elapsed >= Duration::from_millis(1800) {
+                    self.notice = None;
+                }
+            } else if self.pane_mode.is_none()
                 && self.leader_pressed_at.is_none()
-                && self.bar_opacities_at(now).0 <= 0.0
+                && self.notice_visibility(now) <= 0.0
             {
                 self.notice = None;
                 self.request_redraw();
@@ -33,12 +38,14 @@ impl State {
                 self.request_redraw();
             }
         }
+        self.sync_panel(now);
         if self.fullscreen.is_none() && self.space.visible {
             self.update_space_zoom()?;
             self.animate_space()?;
         }
+        self.sync_minimap(now);
         if self.fullscreen.is_none()
-            && (self.space.visible || self.empty_tab_sky())
+            && (self.space_sky() || self.empty_tab_sky())
             && self.space.transition.is_none()
             && self.animations.enabled
             && let Some(interval) = self.star_interval
@@ -74,18 +81,17 @@ impl State {
             return Ok(None);
         }
         let now = Instant::now();
+        let mut next = self.poll_hover_focus(now)?;
         let headless = self.detached() || self.viewing_session();
         if headless && self.space.camera_animation.is_some() {
             self.animate_space()?;
         }
         let focused = self.focused_pane_id().filter(|_| self.pane_mode.is_none());
-        let mut next = None;
         let mut more = false;
         let mut changed = !headless
-            && self
-                .terminal_renderer
-                .as_mut()
-                .is_some_and(|renderer| renderer.transfers.frame_due(now));
+            && self.terminal_renderer.as_mut().is_some_and(|renderer| {
+                renderer.transfers.frame_due(now) || renderer.effects.frame_due(now)
+            });
         let mut layout_changed = false;
         let mut pane_ids: Vec<_> = self
             .multiplexer
@@ -105,7 +111,7 @@ impl State {
         if check_titles {
             self.next_title_check = now + Duration::from_millis(400);
         }
-        let tabs_visible = !headless && self.bar_opacities_at(now).0 > 0.0;
+        let tabs_visible = !headless && !self.bar.layer() && self.bar_opacities_at(now).0 > 0.0;
         for (pane_id, component) in pane_ids {
             visited += 1;
             let mut received = false;
@@ -124,7 +130,10 @@ impl State {
                 (visible && focused == Some(pane_id) && self.host_clipboard_focus() != Some(false))
                     || self.peer_focus(pane_id);
             let watch_tab = !visible && tabs_visible;
-            let pane_visible = visible || (headless && component);
+            // A remote viewer can be watching a different tab. Keep its components
+            // ticking without redrawing the local display for hidden output.
+            let pane_visible =
+                visible || (component && (headless || (streaming && self.peer_visible(pane_id))));
             loop {
                 let output = {
                     let Some(pane) = self
@@ -136,6 +145,19 @@ impl State {
                     };
                     if !pane.is_open() {
                         break;
+                    }
+                    if let Some(r) = pane.remote_mut()
+                        && let Some(pending) = &r.pending
+                    {
+                        if now >= pending.deadline {
+                            r.pending = None;
+                            self.notice = Some((now, "Remote scrollback timed out"));
+                            changed |= visible;
+                        } else {
+                            next = Some(next.map_or(pending.deadline, |due: Instant| {
+                                due.min(pending.deadline)
+                            }));
+                        }
                     }
                     if !received {
                         pane.report_focus(has_focus);
@@ -172,8 +194,23 @@ impl State {
                     OutputPoll::Data(bytes) => {
                         if !received {
                             self.schedule_save();
+                            if !headless && !component && focused != Some(pane_id) {
+                                self.note_background_output(pane_id, now);
+                            }
                         }
                         received = true;
+                        // Skip key echoes. Count larger writes in 128-byte units.
+                        if !headless
+                            && self.animations.activity_traces
+                            && bytes.len() >= 16
+                            && let Some(renderer) = &mut self.terminal_renderer
+                        {
+                            renderer.effects.output(
+                                pane_id,
+                                now,
+                                bytes.len().div_ceil(128).min(8) as u8,
+                            );
+                        }
                         self.stream_terminal(pane_id, &bytes);
                         let pane = self
                             .multiplexer
@@ -182,7 +219,7 @@ impl State {
                             .context("pane disappeared")?;
                         let marker = |pane: &Pane| pane.statuses().indicator().map(|r| r.state);
                         let before = if watch_tab { marker(pane) } else { None };
-                        let alerts = pane.process_output(&bytes, has_focus)?;
+                        let alerts = pane.process_output(&bytes, has_focus, streaming)?;
                         pane.report_focus(has_focus);
                         // Discard background requests now so they cannot overwrite a
                         // later selection when focus returns to this terminal.
@@ -193,7 +230,7 @@ impl State {
                             changed |= self.space.visible;
                         }
                         if !alerts.is_empty() {
-                            self.terminal_alerts(pane_id, alerts);
+                            self.pane_alerts(pane_id, alerts);
                         }
                         match copied {
                             Some(Copied::Text(text)) => self.copy_text(text),
@@ -221,12 +258,12 @@ impl State {
                         }
                     }
                     OutputPoll::Redraw => {
-                        changed |= !headless && pane_visible;
+                        changed |= visible;
                         break;
                     }
                     OutputPoll::Empty => break,
                     OutputPoll::Closed => {
-                        if component {
+                        if component || self.splash_tool == Some(pane_id) {
                             // Drop stale pointer grabs and restore focus just as for an explicit close.
                             self.finish_close_pane(pane_id)?;
                             return Ok(Some(Instant::now()));

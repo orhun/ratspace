@@ -1,7 +1,7 @@
 //! Session-scoped in-process portal backend lifecycle on TTY attachments.
 use super::State;
 use crate::{
-    multiplexer::{Pane, PaneId},
+    multiplexer::{Pane, PaneId, SplitAxis},
     portals::{
         self, Appearance, ChooserKind, Control, Event, FileChooserReply, FileChooserRequest,
         FileChooserResponse, FileFilter,
@@ -286,7 +286,7 @@ impl State {
         let (cols, rows) = if self.space.visible {
             self.space.layout_size
         } else {
-            self.terminal_size()
+            self.popup_grid()
         };
         let width = ((u32::from(cols) * 72) / 100)
             .max(40)
@@ -335,7 +335,7 @@ impl State {
         let opened = self
             .multiplexer
             .as_mut()
-            .and_then(|mux| mux.open_dialog_pane(parent, pane, size));
+            .and_then(|mux| mux.open_dialog_pane(parent, pane, size, SplitAxis::LeftRight));
         let Some(opened_id) = opened else {
             self.pending_pane_geometry = None;
             let _ = reply.try_send(FileChooserReply::Failed);

@@ -1,5 +1,7 @@
 mod connectors;
+mod effects;
 mod header;
+pub(super) mod intro;
 mod pane_fonts;
 mod snapshots;
 pub(super) mod toast;
@@ -15,7 +17,7 @@ use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::utils::Rectangle;
 
 use crate::{
-    config::{Config, StatusColors, UiThemeConfig},
+    config::{Config, StatusColors, TransferStyle, UiThemeConfig},
     multiplexer::{Multiplexer, MultiplexerAction, Pane, PaneId},
     terminal::{buffer, status::State as ProgramState},
 };
@@ -39,7 +41,7 @@ struct TabLabel {
     status: Option<ProgramState>,
 }
 
-fn draw_pane(pane: &Pane, area: Rect, cells: &mut RatatuiBuffer) {
+fn draw_pane(pane: &Pane, area: Rect, cells: &mut RatatuiBuffer, ui: &UiPalette) {
     if let Some(terminal) = pane.terminal() {
         buffer::render_clipped(
             terminal,
@@ -53,6 +55,7 @@ fn draw_pane(pane: &Pane, area: Rect, cells: &mut RatatuiBuffer) {
             (area.x.into(), area.y.into()),
             (area.width, area.height),
             cells,
+            ui,
         );
     }
 }
@@ -63,11 +66,28 @@ fn draw_component(
     (x, y): (i32, i32),
     (width, height): (u16, u16),
     cells: &mut RatatuiBuffer,
+    ui: &UiPalette,
 ) {
     let Some(frame) = pane.component_frame() else {
         return;
     };
-    draw_frame(frame, (x, y), (width, height), cells);
+    let Some(visible) = draw_frame(frame, (x, y), (width, height), cells) else {
+        return;
+    };
+    // These two pickers already draw their own animated starfields. Leave
+    // mirrored shells and third-party component frames entirely untouched.
+    if let Some(name) = pane.component_name()
+        && !matches!(name, "remote" | "sessions" | "remotes")
+        && !name.starts_with(['/', '@'])
+    {
+        // Vary the sky by component instance, keeping it fixed as the pane moves.
+        let seed = pane.process_id().unwrap_or_default() as u16;
+        let origin = (
+            i32::from(visible.x) - x + i32::from(seed) * 13,
+            i32::from(visible.y) - y + i32::from(seed) * 7,
+        );
+        ui.component_sky(cells, visible, origin);
+    }
 }
 
 fn draw_frame(
@@ -75,19 +95,29 @@ fn draw_frame(
     (x, y): (i32, i32),
     (width, height): (u16, u16),
     cells: &mut RatatuiBuffer,
-) {
+) -> Option<Rect> {
     let left = x.max(0);
     let right = (x + i32::from(width.min(frame.area.width))).min(i32::from(cells.area.width));
     if right <= left {
-        return;
+        return None;
     }
     let bottom = (y + i32::from(height.min(frame.area.height))).min(i32::from(cells.area.height));
+    let top = y.max(0);
+    if top >= bottom {
+        return None;
+    }
     let len = (right - left) as usize;
-    for row in y.max(0)..bottom {
+    for row in top..bottom {
         let src = frame.index_of((left - x) as u16, (row - y) as u16);
         let dst = cells.index_of(left as u16, row as u16);
         cells.content[dst..dst + len].clone_from_slice(&frame.content[src..src + len]);
     }
+    Some(Rect::new(
+        left as u16,
+        top as u16,
+        len as u16,
+        (bottom - top) as u16,
+    ))
 }
 
 /// Only the last cells remain during exit. The PTY and input target are gone.
@@ -98,27 +128,30 @@ pub(super) struct PaneExit {
     title: String,
 }
 
-impl PaneExit {
-    pub(super) fn capture(
+impl TerminalRenderer {
+    pub(super) fn pane_exit(
+        &self,
         pane: &Pane,
         (x, y, width, height): (f64, f64, u16, u16),
         style: PaneStyle,
         duration: std::time::Duration,
-    ) -> Option<Self> {
+    ) -> Option<PaneExit> {
         if usize::from(width) * usize::from(height) > 131072 {
             return None;
         }
         let mut frame = RatatuiBuffer::empty(Rect::new(0, 0, width, height));
         let (ix, iy, w, h) = style.space_content(width, height);
-        draw_pane(pane, Rect::new(ix, iy, w, h), &mut frame);
-        Some(Self {
+        draw_pane(pane, Rect::new(ix, iy, w, h), &mut frame, &self.ui);
+        Some(PaneExit {
             clock: super::animation::Animation::new(std::time::Instant::now(), duration),
             origin: (x, y),
             title: pane.title().to_owned(),
             frame,
         })
     }
+}
 
+impl PaneExit {
     pub(super) fn scale(&self, now: std::time::Instant) -> f64 {
         let t = self.clock.progress(now);
         1.0 - t * t * (3.0 - 2.0 * t)
@@ -223,6 +256,16 @@ struct StatusWidth {
     columns: u16,
 }
 
+pub(crate) fn validate_settings(config: &crate::config::Config) -> Result<()> {
+    super::input::Bindings::resolve(&config.bindings)?;
+    super::pane_style::PaneStyle::new(&config.compositor.style)?;
+    Palette::new(&config.theme)?;
+    UiPalette::new(&config.theme)?;
+    BarPalette::new(&config.theme.bar)?;
+    crate::output::wallpaper::Wallpapers::new(&config.theme).load()?;
+    Ok(())
+}
+
 impl BarPalette {
     fn new(colors: &UiThemeConfig) -> Result<Self> {
         Ok(Self {
@@ -238,8 +281,10 @@ impl BarPalette {
 /// Adapts VT screen changes into the Ratatui and Smithay terminal renderer.
 pub(super) struct TerminalRenderer {
     renderer: RatatuiSmithay,
+    pub(super) effects: effects::Effects,
     pub(super) transfers: super::transfers::Transfers,
     pub(super) connections: Vec<super::state::space::links::Connection>,
+    rats: connectors::rat::Rats,
     pane_fonts: pane_fonts::PaneFonts,
     tab_renderer: RatatuiSmithay,
     pub(super) toasts: Option<toast::Toasts>,
@@ -255,7 +300,7 @@ pub(super) struct TerminalRenderer {
     status_widths: Vec<StatusWidth>,
     status_colors: StatusColors,
     cells: RatatuiBuffer,
-    palette: Palette,
+    pub(super) palette: Palette,
     ui: UiPalette,
     bar: BarPalette,
     pane_style: PaneStyle,
@@ -312,7 +357,7 @@ impl TerminalRenderer {
         self.draw_splash(step, star_tick)
     }
 
-    /// Fade the wordmark into the same starfield used by Space.
+    /// Keep the menu interactive while the wordmark forms.
     pub(super) fn draw_splash(&mut self, step: u8, star_tick: u8) -> Result<()> {
         let Some(renderer) = &mut self.splash_renderer else {
             return Ok(());
@@ -320,12 +365,13 @@ impl TerminalRenderer {
         let area = Self::area(renderer);
         let mut cells = RatatuiBuffer::empty(area);
         self.ui.sky(&mut cells, star_tick);
+        let step = step.min(intro::END);
         let fade = |color| match color {
             Color::Rgb(r, g, b) => {
                 let blend = |background: u8, foreground: u8| {
                     (i32::from(background)
-                        + (i32::from(foreground) - i32::from(background)) * i32::from(step.min(4))
-                            / 4) as u8
+                        + (i32::from(foreground) - i32::from(background)) * i32::from(step.min(5))
+                            / 5) as u8
                 };
                 Color::Rgb(
                     blend(self.ui.space_background[0], r),
@@ -338,12 +384,12 @@ impl TerminalRenderer {
         let style = Style::default()
             .fg(fade(self.ui.text))
             .bg(self.ui.background());
-        let menu_height = SPLASH_MENU.len() as u16;
-        let prompt_y = (area.height / 2 + 5).min(area.height.saturating_sub(menu_height));
+        let yellow = self.palette.resolve_color(Color::Yellow, self.ui.text);
+        let prompt_y = splash_menu_row(area.height);
         let logo_height = LOGO.len() as u16;
         if area.width >= ui::logo_width() && prompt_y >= logo_height {
             let y = ((area.height - logo_height) / 2).min(prompt_y - logo_height);
-            ui::wordmark(&mut cells, y, style);
+            intro::wordmark(&mut cells, y, style, yellow, step);
         } else if area.width > 0 && prompt_y > 0 {
             let text = "ratspace";
             let width = usize::from(area.width).min(text.len());
@@ -352,11 +398,33 @@ impl TerminalRenderer {
             cells.set_stringn(x, y, text, width, style);
         }
         if prompt_y < area.height {
-            let yellow = self.palette.resolve_color(Color::Yellow, self.ui.text);
             draw_splash_menu(&mut cells, prompt_y, style, fade(yellow));
         }
         let rows: Vec<_> = (0..area.height).collect();
         renderer.draw(&cells, &rows, None)
+    }
+
+    pub(super) fn splash_key_at(&self, x: f64, y: f64) -> Option<crossterm::event::KeyCode> {
+        use crossterm::event::KeyCode;
+        let renderer = self.splash_renderer.as_ref()?;
+        let (width, height) = renderer.cell_size();
+        let (cw, ch) = renderer.cell_pixel_size();
+        let col = (x / cw as f64) as u16;
+        let row = (y / ch as f64) as u16;
+        if splash_config_rect(width, height).contains((col, row).into()) {
+            return Some(KeyCode::Char('c'));
+        }
+        let index = row.checked_sub(splash_menu_row(height))? as usize;
+        let (key, label) = SPLASH_MENU.get(index)?;
+        let len = (key.len() + label.len()) as u16;
+        let left = width.saturating_sub(len) / 2;
+        if !(left..left + len).contains(&col) {
+            return None;
+        }
+        Some(match *key {
+            "Enter" => KeyCode::Enter,
+            _ => KeyCode::Char(key.chars().next()?),
+        })
     }
 
     pub(super) fn splash_pixels(&self) -> Option<&MemoryRenderBuffer> {
@@ -371,6 +439,7 @@ impl TerminalRenderer {
     pub(super) fn draw_empty_tab(&mut self, stars: Option<u8>) -> Result<()> {
         self.pane_fonts.begin(false);
         let area = self.clear_cells();
+        self.renderer.set_transparent_reset_background(false);
         self.renderer
             .set_background_alpha(if stars.is_some() { 255 } else { 0 });
         if let Some(tick) = stars {
@@ -388,32 +457,47 @@ impl TerminalRenderer {
         space: &Space,
         mux: &Multiplexer,
         hidden: &[PaneId],
+        transfer_style: TransferStyle,
+        sky: bool,
     ) -> Result<()> {
         use super::state::space::Target;
         self.renderer.set_background_alpha(255);
+        self.renderer.set_transparent_reset_background(!sky);
         self.pane_fonts.begin(false);
         let area = self.clear_cells();
-        let [r, g, b] = self.ui.space_background;
-        for y in 0..area.height {
-            for x in 0..area.width {
-                self.cells[(x, y)].set_bg(Color::Rgb(r, g, b));
-            }
+        let world_x = space.x.floor() as i32;
+        let world_y = space.y.floor() as i32;
+        if sky {
+            self.cells
+                .set_style(area, Style::default().bg(self.ui.background()));
+            draw_space_stars(
+                &mut self.cells,
+                world_x,
+                world_y,
+                space.star_tick,
+                &self.ui,
+                self.ui.twinkle_strength,
+            );
         }
         self.renderer
             .set_bottom_margin_color(self.ui.space_background);
-        let world_x = space.x.floor() as i32;
-        let world_y = space.y.floor() as i32;
-        draw_space_stars(
-            &mut self.cells,
-            world_x,
-            world_y,
-            space.star_tick,
-            &self.ui,
-            self.ui.twinkle_strength,
-        );
+        // Reset backgrounds are transparent on the canvas, not inside panes.
+        let [r, g, b] = self.palette.background_rgb();
+        let pane_background = |cells: &mut RatatuiBuffer, x: i32, y: i32, w: u16, h: u16| {
+            if !sky {
+                for row in y.max(0)..(y + i32::from(h)).min(i32::from(area.height)) {
+                    for col in x.max(0)..(x + i32::from(w)).min(i32::from(area.width)) {
+                        let cell = &mut cells[(col as u16, row as u16)];
+                        if cell.bg == Color::Reset {
+                            cell.set_bg(Color::Rgb(r, g, b));
+                        }
+                    }
+                }
+            }
+        };
         let now = std::time::Instant::now();
         snapshots::draw(&mut self.cells, space, mux, &self.ui);
-        let ports = connectors::draw_space(self, space, mux, hidden, now);
+        let ports = connectors::draw_space(self, space, mux, hidden, now, transfer_style);
         for exit in &space.exits {
             let scale = exit.scale(now);
             let width = (f64::from(exit.frame.area.width) * scale).round() as u16;
@@ -445,6 +529,7 @@ impl TerminalRenderer {
                 exit.title.as_str().into(),
                 None,
             );
+            pane_background(&mut self.cells, x, y, width, height);
         }
         let mut cursor = None;
         for item in &space.items {
@@ -480,6 +565,11 @@ impl TerminalRenderer {
                     cell.reset();
                 }
             }
+            let Some(pane) = mux.pane(*id) else { continue };
+            if pane.collapsed {
+                self.folded_header(pane, (x, y), width, focused);
+                continue;
+            }
             let (inset_x, inset_y, content_width, content_height) =
                 self.pane_style.space_content(width, height);
             if let Some((symbols, border)) = self.pane_style.space_frame(focused) {
@@ -493,17 +583,18 @@ impl TerminalRenderer {
                     border,
                 );
             }
-            let Some(pane) = mux.pane(*id) else { continue };
             self.renderer.cover_edges(x, y, width, height);
+            let title = self.live_title(*id, pane);
             self.draw_header(
                 (x + i32::from(inset_x), y),
                 content_width,
                 inset_x != 0,
                 (focused, selected),
-                pane.into(),
+                title,
                 pane.statuses().indicator(),
             );
             if inset_x != 0 && width >= 3 && height >= 3 {
+                self.draw_orbit(pane, (x, y), (width, height));
                 ports.join(*id, &mut self.cells);
             }
             let scale = pane.font_scale * space.text_scale();
@@ -518,6 +609,7 @@ impl TerminalRenderer {
                     focused,
                     scale,
                 )?;
+                pane_background(&mut self.cells, x, y, width, height);
                 continue;
             }
             let Some(terminal) = pane.terminal() else {
@@ -534,7 +626,9 @@ impl TerminalRenderer {
                     (x + i32::from(inset_x), y + i32::from(inset_y)),
                     (content_width, content_height),
                     &mut self.cells,
+                    &self.ui,
                 );
+                pane_background(&mut self.cells, x, y, width, height);
                 continue;
             };
             let screen = terminal.screen();
@@ -544,6 +638,7 @@ impl TerminalRenderer {
                 (content_width, content_height),
                 &mut self.cells,
             );
+            pane_background(&mut self.cells, x, y, width, height);
             if focused
                 && !terminal.vi_active()
                 && terminal.scroll_offset() == 0
@@ -565,9 +660,16 @@ impl TerminalRenderer {
                 }
             }
         }
-        connectors::draw_wire(&mut self.cells, space, self.ui.text);
+        if space.wire.is_some() || space.handle.is_some() || space.guides.hover.is_some() {
+            connectors::draw_wire(self, space);
+        }
         let rows: Vec<_> = (0..area.height).collect();
-        self.palette.resolve_rows(&mut self.cells, &rows);
+        if sky {
+            self.palette.resolve_rows(&mut self.cells, &rows);
+        } else {
+            self.palette
+                .resolve_rows_with_background(&mut self.cells, &rows, Color::Reset);
+        }
         self.renderer.draw(&self.cells, &rows, cursor)
     }
 
@@ -606,7 +708,9 @@ impl TerminalRenderer {
         Ok(Self {
             renderer,
             connections: Vec::new(),
+            effects: Default::default(),
             transfers: super::transfers::Transfers::new(config.compositor.animations.transfer),
+            rats: Default::default(),
             pane_fonts: Default::default(),
             tab_renderer,
             toasts: None,
@@ -687,14 +791,15 @@ impl TerminalRenderer {
         self.default_font_size
     }
 
-    pub(super) fn terminal_frame(&self, pane: &Pane, size: f32) -> crate::api::server::Frame {
+    pub(super) fn pane_frame(&self, pane: &Pane, size: f32) -> crate::api::server::Frame {
         let (w, h) = pane.size();
         let mut cells = RatatuiBuffer::empty(Rect::new(0, 0, w, h));
-        draw_pane(pane, cells.area, &mut cells);
+        draw_pane(pane, cells.area, &mut cells, &self.ui);
         self.palette
             .resolve_rows(&mut cells, &(0..h).collect::<Vec<_>>());
-        crate::api::server::Frame::Terminal {
+        crate::api::server::Frame::Pane {
             cells,
+            overlay: pane.component_image().cloned(),
             font: self.font_family.clone(),
             size: (size * pane.font_scale).clamp(6.0, 96.0),
             fg: self.palette.foreground_rgb(),
@@ -772,10 +877,19 @@ impl TerminalRenderer {
                 if hidden {
                     continue;
                 }
+                if pane.collapsed {
+                    self.folded_header(
+                        pane,
+                        (frame.x.into(), frame.y.into()),
+                        frame.width,
+                        id == active_pane,
+                    );
+                    continue;
+                }
                 cursor = self
                     .draw_grid_pane(id, pane, frame, cursor_pane == Some(id), None)?
                     .or(cursor);
-                self.draw_grid_frame(pane, frame, id == active_pane, Some(id) == grabbed_pane);
+                self.draw_grid_frame(id, pane, frame, id == active_pane, Some(id) == grabbed_pane);
             }
         }
         self.finish_grid(area, cursor)
@@ -785,6 +899,7 @@ impl TerminalRenderer {
         self.renderer
             .set_bottom_margin_color(self.palette.background_rgb());
         let area = self.clear_cells();
+        self.renderer.set_transparent_reset_background(false);
         self.renderer.set_background_alpha(self.pane_alpha);
         self.pane_fonts.begin(self.pane_alpha < 255);
         area
@@ -1061,7 +1176,27 @@ const SPLASH_MENU: [(&str, &str); 3] = [
     ("q", " to quit"),
 ];
 
+fn splash_menu_row(height: u16) -> u16 {
+    (height / 2 + 5).min(height.saturating_sub(SPLASH_MENU.len() as u16))
+}
+
+const CONFIG_LABEL: &str = "  Configuration";
+
+fn splash_config_rect(width: u16, height: u16) -> Rect {
+    let len = CONFIG_LABEL.len() as u16 + 1;
+    let y = height.saturating_sub(2);
+    if width < len + 4 || (y < splash_menu_row(height) + 3 && width < 2 * (len + 3) + 20) {
+        return Rect::default();
+    }
+    Rect::new(2, y, len, 1)
+}
+
 fn draw_splash_menu(cells: &mut RatatuiBuffer, y: u16, style: Style, yellow: Color) {
+    let config = splash_config_rect(cells.area.width, cells.area.height);
+    if !config.is_empty() {
+        cells.set_string(config.x, config.y, "c", style.fg(yellow));
+        cells.set_string(config.x + 1, config.y, CONFIG_LABEL, style);
+    }
     for (row, (key, label)) in (y..cells.area.height).zip(SPLASH_MENU) {
         let width = (key.len() + label.len()) as u16;
         let x = cells.area.width.saturating_sub(width) / 2;

@@ -48,15 +48,11 @@ impl State {
         if delta == 0 {
             return;
         }
-        let changed = self.multiplexer.as_mut().is_some_and(|mux| {
-            mux.resize_pane(
-                pane,
-                axis,
-                edge,
-                delta,
-                ratatui::layout::Rect::new(0, 0, cols, rows),
-            )
-        });
+        let area = self.work_area();
+        let changed = self
+            .multiplexer
+            .as_mut()
+            .is_some_and(|mux| mux.resize_pane(pane, axis, edge, delta, area));
         let next_origin = if changed {
             match axis {
                 SplitAxis::LeftRight => (
@@ -100,6 +96,7 @@ impl State {
                         self.send_pointer_motion(point, Event::time(&event) as u32);
                     }
                 }
+                self.update_hover_focus();
                 None
             }
             InputEvent::PointerMotion { event } => {
@@ -123,6 +120,7 @@ impl State {
                 } else {
                     self.send_pointer_motion(point, Event::time(&event) as u32);
                 }
+                self.update_hover_focus();
                 None
             }
             InputEvent::PointerButton { event } => {
@@ -197,6 +195,7 @@ impl State {
                         Event::time(&event) as u32,
                     );
                 }
+                self.update_hover_focus();
                 None
             }
             InputEvent::PointerAxis { event } => {
@@ -469,14 +468,15 @@ impl State {
         }
         let col = (location.0 / f64::from(output_size.w) * f64::from(cols)).floor() as u16;
         let row = (location.1 / f64::from(output_size.h) * f64::from(rows)).floor() as u16;
-        let width = source_area.width.min(cols).max(1);
-        let height = source_area.height.min(rows).max(1);
+        let area = self.work_area();
+        let width = source_area.width.min(area.width).max(1);
+        let height = source_area.height.min(area.height).max(1);
         let x = col
             .saturating_sub(self.drag_offset.0)
-            .min(cols.saturating_sub(width));
+            .clamp(area.x, area.right().saturating_sub(width));
         let y = row
             .saturating_sub(self.drag_offset.1)
-            .min(rows.saturating_sub(height));
+            .clamp(area.y, area.bottom().saturating_sub(height));
         Some(ratatui::layout::Rect::new(x, y, width, height))
     }
 }

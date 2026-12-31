@@ -4,6 +4,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 impl Remotes {
     pub(super) fn draw(&mut self, buf: &mut Buffer) {
         self.add_button = Rect::default();
+        self.new_pane_button = Rect::default();
         self.ssh_button = Rect::default();
         self.list = Rect::default();
         if buf.area.is_empty() {
@@ -17,8 +18,15 @@ impl Remotes {
         }
         if let Some(ticket) = &self.ticket {
             ratatui::widgets::Clear.render(buf.area, buf);
+            let copy = if !self.message.is_empty() {
+                "Copy failed · y Retry"
+            } else if self.copied {
+                "Copied"
+            } else {
+                "y Copy"
+            };
             Paragraph::new(format!(
-                "One use · 5 minutes · Esc to hide\n\nratspace join {ticket}"
+                "One use · 5 minutes · {copy} · Esc to hide\n\nratspace join {ticket}"
             ))
             .style(Style::new().fg(theme.ui.text).bg(theme.ui.background()))
             .wrap(Wrap { trim: false })
@@ -150,7 +158,7 @@ impl Remotes {
         } else if self.message.is_empty() {
             let mut hints = Line::default();
             for (key, action) in actions {
-                if matches!(key, "n" | "S") {
+                if matches!(key, "n" | "S") || (key == "N" && !self.new_pane_button.is_empty()) {
                     continue;
                 }
                 let key = if key == "Enter" && footer.width < 27 {
@@ -185,24 +193,26 @@ impl Remotes {
 
     fn draw_toolbar(&mut self, buf: &mut Buffer, area: Rect) {
         let mut line = Line::default();
+        let mut button = |key, label: &'static str| {
+            let before = line.width();
+            self.theme.hint(&mut line, area.width, key, label);
+            if line.width() == before {
+                return Rect::default();
+            }
+            let width = label.len() as u16 + 2;
+            Rect::new(area.x + line.width() as u16 - width, area.y, width, 1)
+        };
         let add = if area.width < 25 { "Add" } else { "Add remote" };
-        self.theme.hint(&mut line, area.width, "n", add);
-        self.add_button = Rect::new(area.x, area.y, line.width() as u16, area.height);
-        let label = if area.width < 16 {
+        self.add_button = button("n", add);
+        if self.can_spawn() {
+            self.new_pane_button = button("N", "New pane");
+        }
+        let label = if area.width < 16 || (!self.new_pane_button.is_empty() && area.width < 38) {
             "SSH"
         } else {
             self.ssh_label()
         };
-        self.theme.hint(&mut line, area.width, "S", label);
-        if line.width() > self.add_button.width as usize {
-            let width = label.len() as u16 + 2;
-            self.ssh_button = Rect::new(
-                area.x + line.width() as u16 - width,
-                area.y,
-                width,
-                area.height,
-            );
-        }
+        self.ssh_button = button("S", label);
         line.render(area, buf);
     }
 
@@ -242,6 +252,13 @@ impl Remotes {
         }
     }
 
+    fn can_spawn(&self) -> bool {
+        self.rows.get(self.selected).is_some_and(|row| {
+            !matches!(row.item, Item::Machine(_))
+                && connection(&self.imports, &row.target)["connected"] != false
+        })
+    }
+
     fn actions(&self, current: Option<&Row>) -> Vec<(&'static str, &'static str)> {
         let link = current
             .map(|r| connection(&self.imports, &r.target))
@@ -249,7 +266,12 @@ impl Remotes {
         let local = current.is_some_and(|row| row.host() == "local");
         let mut keys = Vec::with_capacity(16);
         match current.map(|r| &r.item) {
-            Some(Item::Machine(_)) => keys.push(("Enter", "Sessions")),
+            Some(Item::Machine(paired)) => {
+                keys.push(("Enter", "Sessions"));
+                if cfg!(feature = "p2p") && !local && !paired {
+                    keys.push(("P", "Pair securely via SSH"));
+                }
+            }
             Some(Item::Session) if link["connected"] == false => keys.push(("r", "Retry")),
             Some(Item::Session) => keys.extend([
                 ("Enter", "Tabs"),
@@ -271,6 +293,9 @@ impl Remotes {
             }
             None => (),
         }
+        if self.can_spawn() {
+            keys.insert(1, ("N", "New pane"));
+        }
         if current.is_some() {
             keys.push(("e", "Edit"));
         }
@@ -285,7 +310,7 @@ impl Remotes {
             }
         }
         if matches!(current.map(|r| &r.item), Some(Item::Session)) && !link.is_null() {
-            keys.extend([("d", "Disconnect"), ("c", "Clipboard")]);
+            keys.extend([("d", "Disconnect"), ("y", "Clipboard")]);
             if !local {
                 keys.extend([("f", "Forward port"), ("s", "Stop forwarding")]);
             }
@@ -319,6 +344,9 @@ impl Row {
         if !matches!(self.item, Item::Pane(_)) {
             line.push_span(if self.expanded { "▾ " } else { "▸ " }.fg(color));
         }
+        if machine {
+            line.push_span(format!("{} ", self.accent.planet().symbol).fg(color));
+        }
         let label = self.label.as_str();
         line.push_span(if active {
             label.fg(theme.accent).bold()
@@ -335,7 +363,6 @@ impl Row {
             name.width -= 14;
             let status = Rect::new(name.right() + 1, row.y, 12, 1);
             let dot = match self.item {
-                Item::Machine(_) => "● ".fg(color),
                 Item::Session if kind == "online" => "● ".fg(theme.available),
                 Item::Session if kind == "offline" => "○ ".fg(muted),
                 _ => "  ".fg(muted),
@@ -384,6 +411,46 @@ mod tests {
         buf.content.iter().map(|cell| cell.symbol()).collect()
     }
 
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn ssh_pairing_requires_explicit_confirmation_and_a_remote_machine() {
+        let mut ui = tree();
+        ui.selected = 0;
+        assert!(
+            ui.actions(ui.rows.first())
+                .iter()
+                .any(|(key, _)| *key == "P")
+        );
+        ui.key(KeyCode::Char('P')).unwrap();
+        assert_eq!(ui.pairing.as_deref(), Some("server"));
+        assert!(render(&mut ui, 54, 16).contains("Pair securely"));
+        ui.key(KeyCode::Enter).unwrap();
+        assert!(!ui.pending && ui.pairing.is_some());
+        ui.key(KeyCode::Esc).unwrap();
+        assert!(ui.pairing.is_none());
+        ui.tree.devices.insert("server".into(), "p2p".into());
+        ui.rebuild();
+        ui.key(KeyCode::Char('P')).unwrap();
+        assert!(ui.pairing.is_none());
+    }
+
+    #[test]
+    fn invitation_offers_copy_and_join_accepts_the_copied_line() {
+        let mut ui = tree();
+        ui.complete(Ok(Reply::Data(json!({"invitation":"rs1-abc"}))));
+        let frame = render(&mut ui, 80, 8);
+        assert!(frame.contains("y Copy") && frame.contains("ratspace join rs1-abc"));
+        ui.copied = true;
+        assert!(render(&mut ui, 80, 8).contains("Copied"));
+        ui.message = "Clipboard unavailable".into();
+        assert!(render(&mut ui, 80, 8).contains("Copy failed"));
+        let invalid = "ratspace join rs1-abc extra";
+        assert_eq!(super::super::invitation(invalid), invalid);
+        for text in ["rs1-abc", " rs1-abc\n", "ratspace join rs1-abc"] {
+            assert_eq!(super::super::invitation(text), "rs1-abc");
+        }
+    }
+
     #[test]
     fn installation_requires_explicit_confirmation_even_in_a_short_split() {
         let mut ui = tree();
@@ -423,6 +490,49 @@ mod tests {
             assert_eq!(ui.editing, Some(('n', String::new())));
             ui.key(KeyCode::Esc).unwrap();
         }
+    }
+
+    #[test]
+    fn new_pane_button_tracks_live_tree_selections() {
+        let mut ui = tree();
+        render(&mut ui, 38, 16);
+        assert!(ui.new_pane_button.is_empty());
+        for selected in 1..=3 {
+            ui.selected = selected;
+            for width in [24, 38, 80] {
+                let frame = render(&mut ui, width, 16);
+                let button = ui.new_pane_button;
+                let label: String = frame
+                    .chars()
+                    .skip(usize::from(button.y * width + button.x))
+                    .take(button.width.into())
+                    .collect();
+                assert_eq!(label, "N New pane");
+                assert!(!button.intersects(ui.add_button));
+                assert!(!button.intersects(ui.ssh_button));
+            }
+        }
+        let click = |kind, x, y| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let button = ui.new_pane_button;
+        ui.event(click(
+            MouseEventKind::Down(MouseButton::Left),
+            button.x,
+            button.y,
+        ));
+        assert!(ui.new_pane_pressed && !ui.pending);
+        ui.event(click(MouseEventKind::Up(MouseButton::Left), 0, 0));
+        assert!(!ui.new_pane_pressed && !ui.pending);
+        ui.imports[0]["connected"] = json!(false);
+        render(&mut ui, 38, 16);
+        assert!(ui.new_pane_button.is_empty());
+        assert!(ui.spawn_params().is_err());
     }
 
     #[test]

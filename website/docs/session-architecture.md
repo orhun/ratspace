@@ -18,7 +18,7 @@ The **local display** uses a [private Unix socket](../../crates/ratspace/src/ses
 
 ## What crosses the connection?
 
-[ratspace-protocol](../../crates/ratspace-protocol/src/lib.rs) defines the [handshake and packets](protocol.md#session-stream). After negotiating capabilities, the host sends the workspace layout. The viewer replies with visible pane IDs and an image size limit.
+[ratspace-protocol](../../crates/ratspace-protocol/src/lib.rs) defines the [handshake and packets](wire-protocol.md#session-stream). After negotiating capabilities, the host sends the workspace layout. The viewer replies with visible pane IDs and an image size limit.
 
 - **Terminals and components** send an initial grid, then changed cells. Components can also send images.
 - **Graphical apps** send scaled captures when their surfaces change. A pending capture leaves the encoder free to process terminal updates.
@@ -53,6 +53,17 @@ The [importer](../../crates/ratspace/src/compositor/state/api/imports.rs) maps r
 
 The [notification feed](../../crates/ratspace/src/notifications/remote.rs) starts at connection time. Each viewer receives changes and action labels. The host checks the notification ID and revision before invoking an action. D-Bus action keys stay on the host.
 
-If the link drops, native imports dim and [retry](../../crates/ratspace/src/session/remote.rs) with increasing delays. The session **generation** identifies a particular run of `work`. If it matches, the viewer resubscribes and gets fresh frames. If it changed, import again. Ratspace never replays queued keystrokes into a replacement session.
+If the link drops, native imports dim and [retry](../../crates/ratspace/src/session/remote.rs) with increasing delays. The session **generation** identifies a particular run of `work`. If it matches, the viewer resubscribes and gets fresh frames. If it changed, run `ratspace retry server:work` to import the selection with fresh local pane IDs. Queued input, local connections, clipboard sharing and forwarded ports do not carry over to a replacement session.
 
-For a disconnected terminal viewer, run [attach](remotes.md#from-an-ssh-terminal) again.
+[Terminal viewers](remotes.md#from-an-ssh-terminal) retry with delays from 1 to 30 seconds. They discard input during outages and stop if a different session takes the same name.
+
+File copies use separate authenticated streams with 128 KiB chunks. They never queue file data ahead of keyboard events on the interactive stream.
+
+## Measure network performance
+
+The first benchmark measures packet round trips on loopback. The second pairs two local sessions and measures how long a keystroke takes to appear while transferring a 32 MiB file.
+
+```sh
+cargo test -p ratspace-protocol --release --test network -- --ignored --nocapture
+cargo test -p ratspace --test sessions p2p_transfer_benchmark -- --ignored --nocapture
+```

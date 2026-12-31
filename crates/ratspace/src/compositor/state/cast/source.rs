@@ -13,6 +13,7 @@ pub(super) enum Source {
 pub(super) enum Bounds {
     Gone,
     Hidden,
+    Clipped(Rect),
     Visible(Rect),
 }
 
@@ -62,6 +63,7 @@ impl Source {
                     return Gone;
                 }
                 if state.tab_transition.is_some()
+                    || state.fullscreen_zoom.is_some()
                     || state.space.transition.is_some()
                     || state.window_fade.is_some()
                     || !state.pane_animations.is_empty()
@@ -109,6 +111,8 @@ impl Source {
                 };
                 if !rect.is_empty() && screen.contains_rect(rect) {
                     Visible(rect)
+                } else if let Some(visible) = screen.intersection(rect).filter(|r| !r.is_empty()) {
+                    Clipped(visible)
                 } else {
                     Hidden
                 }

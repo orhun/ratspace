@@ -43,11 +43,11 @@ use pointer::Pointer;
 type OutputElement = super::scene::OutputElement<GlesRenderer>;
 
 type TtyDrmOutput =
-    DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+    DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, bool, DrmDeviceFd>;
 type TtyDrmOutputManager = DrmOutputManager<
     GbmAllocator<DrmDeviceFd>,
     GbmFramebufferExporter<DrmDeviceFd>,
-    (),
+    bool,
     DrmDeviceFd,
 >;
 
@@ -347,9 +347,14 @@ impl TtyOutput {
                         {
                             return;
                         }
-                        if let Err(error) = backend.drm_output.frame_submitted() {
-                            state.stop_with_error(anyhow!("complete DRM frame: {error:?}"));
-                            return;
+                        match backend.drm_output.frame_submitted() {
+                            #[cfg(feature = "lock")]
+                            Ok(Some(true)) => state.lock_frame_presented(),
+                            Ok(_) => {}
+                            Err(error) => {
+                                state.stop_with_error(anyhow!("complete DRM frame: {error:?}"));
+                                return;
+                            }
                         }
                         backend.frame_pending = false;
                         backend.output.clone()
@@ -598,7 +603,7 @@ impl TtyBackend {
                 .context("wait for DRM frame rendering")?;
         }
         drop(frame);
-        match self.drm_output.queue_frame(()) {
+        match self.drm_output.queue_frame(state.locked()) {
             Ok(()) => {}
             Err(FrameError::DrmError(DrmError::Access(error)))
                 if error.source.kind() == std::io::ErrorKind::PermissionDenied =>

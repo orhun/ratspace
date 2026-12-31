@@ -38,7 +38,13 @@ impl Component for Picker {
     }
 
     fn event(&mut self, event: Event) -> bool {
+        let collapse =
+            matches!(&event,Event::Key(k) if k.code==KeyCode::Char('c') && k.modifiers.is_empty());
         let result = match Picker::event(self, event) {
+            Action::Ignore if collapse => {
+                super::collapse();
+                return false;
+            }
             Action::Open(name) => switch(Some(name), None),
             Action::Create(name) => switch(name, Some("session.create")),
             Action::Restore(name) => switch(Some(name), Some("session.open")),

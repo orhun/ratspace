@@ -55,13 +55,35 @@ impl Palette {
         Self::rgb(self.foreground)
     }
 
+    /// Resolve a single sampled cell without constructing a full pane buffer.
+    pub(super) fn cell_colors(&self, style: ratatui::style::Style) -> ([u8; 3], [u8; 3]) {
+        let mut fg = self.resolve_color(style.fg.unwrap_or_default(), self.foreground);
+        let mut bg = self.resolve_color(style.bg.unwrap_or_default(), self.background);
+        if style.add_modifier.contains(Modifier::DIM) {
+            fg = Self::dim(fg);
+        }
+        if style.add_modifier.contains(Modifier::REVERSED) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        (Self::rgb(fg), Self::rgb(bg))
+    }
+
     /// Resolves reset and indexed colors for selected Ratatui rows.
     pub(super) fn resolve_rows(&self, cells: &mut Buffer, rows: &[u16]) {
+        self.resolve_rows_with_background(cells, rows, self.background);
+    }
+
+    pub(super) fn resolve_rows_with_background(
+        &self,
+        cells: &mut Buffer,
+        rows: &[u16],
+        reset_background: Color,
+    ) {
         for &row in rows {
             for col in 0..cells.area.width {
                 let cell = &mut cells[(col, row)];
                 let mut foreground = self.resolve_color(cell.fg, self.foreground);
-                cell.bg = self.resolve_color(cell.bg, self.background);
+                cell.bg = self.resolve_color(cell.bg, reset_background);
                 if cell.modifier.contains(Modifier::DIM) {
                     foreground = Self::dim(foreground);
                     cell.modifier.remove(Modifier::DIM);

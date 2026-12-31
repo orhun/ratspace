@@ -9,6 +9,7 @@ use crate::{
 
 /// Resolve every mode together so an invalid shortcut cannot partially replace the live set.
 pub(super) struct Bindings {
+    pub(super) system: Vec<SystemBinding>,
     pub(super) terminal: Vec<KeyBinding>,
     pub(super) multiplexer: ModeBindings,
     pub(super) space: ModeBindings,
@@ -35,10 +36,15 @@ impl Bindings {
             "component and command shortcuts belong in multiplexer or space bindings"
         );
         anyhow::ensure!(
-            !space.keys.iter().any(|b| b.popup.is_some()),
+            !space
+                .keys
+                .iter()
+                .any(|b| b.action == MultiplexerAction::ExecPopup),
             "ExecPopup shortcuts belong in multiplexer bindings"
         );
         Ok(Self {
+            system: SystemBinding::resolve(&bindings.system, multiplexer.leader)
+                .context("load system key bindings")?,
             terminal,
             multiplexer,
             space,
@@ -48,11 +54,89 @@ impl Bindings {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct SystemBinding {
+    pub(super) key: Keysym,
+    pub(super) modifiers: KeyModifiers,
+    pub(super) repeat: bool,
+    pub(super) lock: bool,
+    pub(super) volume_feedback: bool,
+    pub(super) command: std::sync::Arc<[String]>,
+}
+
+impl SystemBinding {
+    fn resolve(config: &crate::config::SystemKeys, leader: KeyModifiers) -> Result<Vec<Self>> {
+        use smithay::input::keyboard::xkb;
+        let mut keys = Vec::new();
+        for entry in &config.keys {
+            anyhow::ensure!(!entry.key.contains('\0'), "invalid system key");
+            let key = xkb::keysym_from_name(&entry.key, xkb::KEYSYM_CASE_INSENSITIVE);
+            anyhow::ensure!(
+                key != Keysym::NoSymbol,
+                "unknown system key {:?}",
+                entry.key
+            );
+            let mut modifiers = parse_modifiers(&entry.with)?;
+            if entry.leader != Some(false) {
+                modifiers |= leader;
+            }
+            if keys
+                .iter()
+                .any(|b: &Self| b.key == key && b.modifiers == modifiers)
+            {
+                bail!("duplicate system key {:?}", entry.key);
+            }
+            anyhow::ensure!(
+                !entry.lock || !entry.repeat,
+                "a lock shortcut cannot repeat"
+            );
+            crate::config::validate_command(&entry.command)?;
+            keys.push(Self {
+                key,
+                modifiers,
+                repeat: entry.repeat,
+                lock: entry.lock,
+                volume_feedback: config.volume_feedback
+                    && matches!(
+                        key,
+                        Keysym::XF86_AudioRaiseVolume | Keysym::XF86_AudioLowerVolume
+                    ),
+                command: entry.command.clone().into(),
+            });
+        }
+        Ok(keys)
+    }
+}
+
 /// Percentages of the current workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PopupSize {
     pub(super) width: u8,
     pub(super) height: u8,
+}
+
+impl PopupSize {
+    pub(super) const DEFAULT: Self = Self {
+        width: 80,
+        height: 80,
+    };
+
+    pub(super) fn cells(self, (cols, rows): (u16, u16), picker: bool) -> (u16, u16) {
+        let percent =
+            |cells: u16, percent: u8| (u32::from(cells) * u32::from(percent) / 100).max(1) as u16;
+        let width = percent(cols, self.width);
+        let height = percent(rows, self.height);
+        if picker {
+            // One line per entry, plus the search field, shortcuts and borders.
+            use clap::ValueEnum;
+            (
+                width.min(72),
+                height.min(crate::components::Builtin::value_variants().len() as u16 + 2),
+            )
+        } else {
+            (width, height)
+        }
+    }
 }
 
 /// A validated multiplexer key binding ready for input matching.
@@ -75,6 +159,21 @@ pub(super) struct ModeBindings {
 }
 
 impl ModeBindings {
+    pub(super) fn shortcut(&self, action: MultiplexerAction) -> Option<String> {
+        let binding = self.keys.iter().find(|b| b.action == action)?;
+        let mut parts = Vec::new();
+        let mut modifiers = binding.modifiers;
+        if modifiers.contains(self.leader) {
+            parts.push(self.leader.to_string());
+            modifiers.remove(self.leader);
+        }
+        if !modifiers.is_empty() {
+            parts.push(modifiers.to_string());
+        }
+        parts.push(binding.key.to_string().to_uppercase());
+        Some(parts.join("+"))
+    }
+
     pub(super) fn resolve(config: &LeaderBindings) -> Result<Self> {
         let leader = parse_modifiers(&config.leader).context("invalid leader modifier")?;
         if leader.is_empty() {
@@ -140,7 +239,11 @@ fn resolve_bindings(
             parse_modifiers(&binding.with)
                 .with_context(|| format!("invalid modifiers for key {:?}", binding.key))?
         };
-        let modifiers = modifiers | additional_modifiers;
+        let modifiers = if binding.leader == Some(false) {
+            additional_modifiers
+        } else {
+            modifiers | additional_modifiers
+        };
 
         if resolved
             .iter()
@@ -166,12 +269,8 @@ fn resolve_bindings(
             MultiplexerAction::Exec | MultiplexerAction::ExecPopup
         ) {
             let args = binding.command.as_deref().unwrap_or_default();
-            if args.first().is_none_or(|program| program.trim().is_empty()) {
-                bail!("{:?} requires a command", binding.action);
-            }
-            if args.iter().any(|arg| arg.contains('\0')) {
-                bail!("command must not contain NUL bytes");
-            }
+            crate::config::validate_command(args)
+                .with_context(|| format!("invalid {:?} command", binding.action))?;
         } else if binding.command.is_some() {
             bail!("command is only valid for Exec and ExecPopup");
         }
@@ -188,16 +287,24 @@ fn resolve_bindings(
 }
 
 fn popup_size(binding: &MultiplexerBinding) -> Result<Option<PopupSize>> {
-    if binding.action != MultiplexerAction::ExecPopup {
+    if binding.popup.is_some() && binding.action != MultiplexerAction::ToggleComponent {
+        bail!("popup is only valid for ToggleComponent");
+    }
+    let component_popup = binding.action == MultiplexerAction::ToggleComponent
+        && binding.popup.unwrap_or(matches!(
+            binding.component.as_deref(),
+            Some("picker" | "emoji")
+        ));
+    if !component_popup && binding.action != MultiplexerAction::ExecPopup {
         if binding.width.is_some() || binding.height.is_some() {
-            bail!("width and height are only valid for ExecPopup");
+            bail!("width and height require a popup");
         }
         return Ok(None);
     }
     let percent = |value: Option<u8>, name: &str| {
         let value = value.unwrap_or(80);
         if !(10..=100).contains(&value) {
-            bail!("ExecPopup {name} must be between 10 and 100 (percent)");
+            bail!("popup {name} must be between 10 and 100 (percent)");
         }
         Ok(value)
     };
@@ -273,6 +380,7 @@ pub(super) fn parse_key(key: &str) -> Option<KeyCode> {
         "pageup" | "page_up" => KeyCode::PageUp,
         "pagedown" | "page_down" => KeyCode::PageDown,
         "end" => KeyCode::End,
+        "print" | "printscreen" => KeyCode::PrintScreen,
         "insert" => KeyCode::Insert,
         "delete" => KeyCode::Delete,
         "space" => KeyCode::Char(' '),
@@ -326,6 +434,7 @@ pub(super) fn crossterm_key(sym: Keysym) -> Option<KeyCode> {
         keysyms::KEY_Page_Up | keysyms::KEY_KP_Page_Up => KeyCode::PageUp,
         keysyms::KEY_Page_Down | keysyms::KEY_KP_Page_Down => KeyCode::PageDown,
         keysyms::KEY_End | keysyms::KEY_KP_End => KeyCode::End,
+        keysyms::KEY_Print | keysyms::KEY_Sys_Req => KeyCode::PrintScreen,
         keysyms::KEY_Insert | keysyms::KEY_KP_Insert => KeyCode::Insert,
         keysyms::KEY_Delete | keysyms::KEY_KP_Delete => KeyCode::Delete,
         keysyms::KEY_F1..=keysyms::KEY_F35 => KeyCode::F((raw - keysyms::KEY_F1 + 1) as u8),
@@ -431,8 +540,8 @@ mod tests {
         for in_space in [false, true] {
             let bindings = || space.keys.iter().filter(|_| in_space).chain(&mux.keys);
             let action = |key, mods| PaneMode::Move.action(key, mods, bindings(), &movement);
-            for n in 1..=9 {
-                let key = KeyCode::Char(char::from_digit(n, 10).unwrap());
+            for n in 1..=10 {
+                let key = KeyCode::Char(char::from_digit(n % 10, 10).unwrap());
                 let binding = action(key, mux.leader | KeyModifiers::SHIFT).unwrap();
                 assert_eq!(binding.move_to_tab_number(), Some(n as usize));
                 assert_eq!(action(key, KeyModifiers::SHIFT), None);
@@ -479,12 +588,11 @@ mod tests {
     }
 
     #[test]
-    fn documented_split_keys_fit_beside_the_defaults() {
-        // The bindings configuration.md suggests, added to the default list.
+    fn custom_split_keys_fit_beside_dictation() {
         let mut config: Config =
             toml::from_str(include_str!("../../config/ratspace.toml")).unwrap();
         for binding in [
-            r#"key = "v"
+            r#"key = "b"
                action = "SplitRight""#,
             r#"key = "s"
                action = "SplitDown""#,
@@ -502,7 +610,8 @@ mod tests {
                 .find(|b| b.key == KeyCode::Char(c) && b.modifiers == mux.leader)
                 .map(|b| b.action)
         };
-        assert_eq!(action('v'), Some(MultiplexerAction::SplitRight));
+        assert_eq!(action('v'), Some(MultiplexerAction::Dictate));
+        assert_eq!(action('b'), Some(MultiplexerAction::SplitRight));
         assert_eq!(action('s'), Some(MultiplexerAction::SplitDown));
     }
 
@@ -541,6 +650,9 @@ mod tests {
             r#"{ key = "g", action = "Exec", command = ["htop"], height = 80 }"#,
             r#"{ key = "g", action = "NewPane", command = ["htop"] }"#,
             r#"{ key = "g", action = "NewPane", width = 50 }"#,
+            r#"{ key = "g", action = "NewPane", popup = true }"#,
+            r#"{ key = "g", action = "ToggleComponent", component = "diff", width = 50 }"#,
+            r#"{ key = "g", action = "ToggleComponent", component = "diff", popup = true, height = 0 }"#,
         ] {
             assert!(resolve(bad).is_err(), "{bad} should be rejected");
         }
@@ -591,6 +703,56 @@ mod tests {
     }
 
     #[test]
+    fn only_suspend_follows_the_multiplexer_leader() {
+        let mut config = Config::builtin().unwrap();
+        config.bindings.multiplexer.leader = "alt".into();
+        let bindings = super::Bindings::resolve(&config.bindings).unwrap();
+        let suspend = bindings.system.iter().find(|b| b.lock).unwrap();
+        assert_eq!(suspend.key, super::Keysym::s);
+        assert_eq!(suspend.modifiers, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        assert!(!suspend.repeat);
+        let media = bindings.system.iter().filter(|b| !b.lock);
+        assert!(media.clone().all(|b| b.modifiers.is_empty()));
+        assert_eq!(media.filter(|b| b.repeat).count(), 4);
+    }
+
+    #[test]
+    fn only_volume_steps_play_feedback_and_it_can_be_disabled() {
+        let mut config = Config::builtin().unwrap();
+        let bindings = super::Bindings::resolve(&config.bindings).unwrap();
+        let keys: Vec<_> = bindings
+            .system
+            .iter()
+            .filter(|b| b.volume_feedback)
+            .map(|b| b.key)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                super::Keysym::XF86_AudioRaiseVolume,
+                super::Keysym::XF86_AudioLowerVolume
+            ]
+        );
+
+        config.bindings.system.volume_feedback = false;
+        let bindings = super::Bindings::resolve(&config.bindings).unwrap();
+        assert!(bindings.system.iter().all(|b| !b.volume_feedback));
+    }
+
+    #[test]
+    fn invalid_system_shortcuts_are_rejected() {
+        for entry in [
+            r#"{ key = "NonexistentXF86Key", command = ["test"] }"#,
+            r#"{ key = "s", command = [] }"#,
+            r#"{ key = "s", command = ["test"], repeat = true, lock = true }"#,
+            r#"{ key = "s", command = ["test"] }, { key = "s", command = ["other"] }"#,
+        ] {
+            let config = toml::from_str(&format!("system.keys = [{entry}]")).unwrap();
+            assert!(super::Bindings::resolve(&config).is_err(), "{entry}");
+        }
+    }
+
+    #[test]
     fn exec_requires_an_executable_and_literal_arguments() {
         for invalid in [
             r#"{ key = "v", action = "Exec" }"#,
@@ -616,15 +778,59 @@ mod tests {
     }
 
     #[test]
+    fn numbered_tabs_are_reachable_in_both_views() {
+        let config = Config::builtin().unwrap();
+        let bindings = super::Bindings::resolve(&config.bindings).unwrap();
+        let mux = &bindings.multiplexer;
+        for n in 1..=20 {
+            let key = KeyCode::Char(char::from_digit(n % 10, 10).unwrap());
+            let mut mods = mux.leader;
+            if n > 10 {
+                mods |= KeyModifiers::CONTROL;
+            }
+            let matches = |b: &&super::KeyBinding| b.key == key && b.modifiers == mods;
+            let mut actions = mux.keys.iter().filter(matches);
+            assert_eq!(
+                actions.next().unwrap().action.tab_number(),
+                Some(n as usize)
+            );
+            assert!(actions.next().is_none());
+            assert!(bindings.space.keys.iter().all(|b| !matches(&b)));
+        }
+    }
+
+    #[test]
     fn pane_fonts_workspace_fonts_and_camera_have_distinct_shortcuts() {
         use MultiplexerAction::*;
         let config: Config = toml::from_str(include_str!("../../config/ratspace.toml")).unwrap();
         let mux = ModeBindings::resolve(&config.bindings.multiplexer).unwrap();
         let space = ModeBindings::resolve(&config.bindings.space).unwrap();
+        assert_eq!(
+            space.shortcut(ToggleFullscreen).as_deref(),
+            Some("Super+Shift+F")
+        );
+        assert_eq!(
+            mux.shortcut(ResetPaneFontSize).as_deref(),
+            Some("Super+HOME")
+        );
+        assert_eq!(
+            mux.shortcut(ResetFontSize).as_deref(),
+            Some("Super+Shift+HOME")
+        );
         for (key, local, all, camera) in [
-            ('=', IncreasePaneFontSize, IncreaseFontSize, ZoomIn),
-            ('-', DecreasePaneFontSize, DecreaseFontSize, ZoomOut),
-            ('0', ResetPaneFontSize, ResetFontSize, ResetView),
+            (
+                KeyCode::Char('='),
+                IncreasePaneFontSize,
+                IncreaseFontSize,
+                ZoomIn,
+            ),
+            (
+                KeyCode::Char('-'),
+                DecreasePaneFontSize,
+                DecreaseFontSize,
+                ZoomOut,
+            ),
+            (KeyCode::Home, ResetPaneFontSize, ResetFontSize, ResetView),
         ] {
             let actions = |extra| {
                 space
@@ -632,8 +838,7 @@ mod tests {
                     .iter()
                     .chain(&mux.keys)
                     .filter(|binding| {
-                        binding.key == KeyCode::Char(key)
-                            && binding.modifiers == (KeyModifiers::SUPER | extra)
+                        binding.key == key && binding.modifiers == (KeyModifiers::SUPER | extra)
                     })
                     .map(|binding| binding.action)
                     .collect::<Vec<_>>()

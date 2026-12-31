@@ -113,11 +113,18 @@ impl State {
     }
 
     pub(super) fn configure_notifications(&mut self, settings: NotificationConfig) {
+        self.alerts.stop();
         self.inbox.configure(settings);
         self.notifications_changed();
     }
 
     pub(super) fn notifications_changed(&mut self) {
+        let audible = !self.detached() && !self.locked() && self.dictation.is_none();
+        if let Some((settings, notice)) = self.inbox.take_sound()
+            && audible
+        {
+            self.alerts.notify(settings, &self.voice.reader, notice);
+        }
         self.refresh_notice_feeds();
         if let Some(mux) = &mut self.multiplexer {
             for pane in mux
@@ -149,7 +156,12 @@ impl State {
 
     pub(super) fn notification_request(&mut self, request: &Request) -> Result<Value, RpcError> {
         if request.method == "notification.list" {
-            return Ok(json!(self.inbox.list().collect::<Vec<_>>()));
+            let notices = self.inbox.list().collect::<Vec<_>>();
+            return Ok(if request.params["include_sound"] == true {
+                json!({"muted": self.inbox.settings.silent(), "notices": notices})
+            } else {
+                json!(notices)
+            });
         }
         let field = |k: &str| {
             request.params[k].as_u64().ok_or_else(|| {

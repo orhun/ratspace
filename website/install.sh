@@ -28,8 +28,8 @@ url=https://github.com/orhun/ratspace/releases/latest/download
     chmod 755 ratspace
     if ! ./ratspace --version; then
         echo "Installation stopped. Any existing Ratspace binary is unchanged." >&2
-        echo "The release binary needs libseat and libinput even in headless mode." >&2
-        echo "To build without TTY support, run the following command." >&2
+        echo "The release binary needs libseat, libinput and PAM even in headless mode." >&2
+        echo "For a headless server without TTY or PAM dependencies, run the following command." >&2
         echo "cargo install ratspace --no-default-features --features p2p" >&2
         exit 1
     fi

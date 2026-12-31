@@ -14,11 +14,11 @@ pub struct Router {
 
 pub(super) struct Output {
     pub(super) spec: PortSpec,
-    pub(super) peers:
-        FxHashMap<u64, std::sync::mpsc::SyncSender<crate::api::server::stream::Sample>>,
+    pub(super) peers: FxHashMap<u64, std::rc::Rc<super::PortWriter>>,
     targets: Vec<PaneId>,
     pub(super) watchers: Vec<Subscriber>,
     sequence: u64,
+    remote_sequence: Option<u64>,
     pub(super) latest: Option<Arc<Message>>,
 }
 
@@ -30,6 +30,7 @@ impl Output {
             targets: Vec::new(),
             watchers: Vec::new(),
             sequence: 0,
+            remote_sequence: None,
             latest: None,
         }
     }
@@ -48,6 +49,37 @@ impl Output {
         !self.peers.is_empty() || !self.targets.is_empty() || !self.watchers.is_empty()
     }
 
+    /// Alert once per signal, regardless of how many Notifications panes match.
+    pub(super) fn notice(
+        &self,
+        id: PaneId,
+        data: &Value,
+        mux: &Multiplexer,
+    ) -> Option<crate::notifications::Notification> {
+        if self.spec.kind != Kind::Signal
+            || !self.targets.iter().any(|&target| {
+                mux.pane(target).is_some_and(|p| {
+                    p.is_open()
+                        && p.remote().is_none()
+                        && matches!(p.component_name(), Some("notifications" | "activity"))
+                })
+            })
+        {
+            return None;
+        }
+        crate::components::signal_notice(mux.pane(id)?, &self.spec.name, data)
+    }
+
+    // Re-key remote samples locally, retaining gaps even after a producer restarts.
+    pub(super) fn track_sequence(&mut self, sequence: u64) {
+        if self.spec.kind == Kind::Stream
+            && let Some(previous) = self.remote_sequence.replace(sequence)
+        {
+            let missed = sequence.saturating_sub(previous).saturating_sub(1);
+            self.sequence = self.sequence.wrapping_add(missed);
+        }
+    }
+
     pub(super) fn emit(
         &mut self,
         source: PaneId,
@@ -60,7 +92,7 @@ impl Output {
         if self.latest.as_ref().is_some_and(|last| last.data == data) {
             return;
         }
-        self.sequence += 1;
+        self.sequence = self.sequence.wrapping_add(1);
         receipt.sequence = self.sequence;
         if self.spec.kind != Kind::State && !self.interested() {
             return;
@@ -75,10 +107,9 @@ impl Output {
             self.latest = Some(message.clone());
         }
         for tx in self.peers.values() {
-            let _ = tx.try_send(crate::api::server::stream::Sample::Port(
-                source.number(),
-                message.clone(),
-            ));
+            if !tx.deliver(source.number(), message.clone()) {
+                receipt.dropped += 1;
+            }
         }
         for &target in &self.targets {
             if mux.pane(source).is_some_and(|p| p.remote().is_some())
@@ -108,6 +139,10 @@ impl Output {
 }
 
 impl Router {
+    pub(in crate::compositor::state::api) fn inputs_for(&self, id: PaneId) -> &[PortSpec] {
+        self.inputs.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     pub fn state(&self, id: PaneId) -> Value {
         Value::Object(
             self.outputs
@@ -119,6 +154,32 @@ impl Router {
                 })
                 .collect(),
         )
+    }
+
+    pub(in crate::compositor::state::api) fn shared_names(
+        &self,
+        source: PaneId,
+        target: PaneId,
+        terminal: bool,
+    ) -> Vec<&str> {
+        let mut names = Vec::new();
+        if let Some(inputs) = self.inputs.get(&target) {
+            for port in inputs {
+                if self
+                    .outputs
+                    .get(&source)
+                    .and_then(|ports| ports.get(&port.name))
+                    .is_some_and(|out| out.spec == *port)
+                    || (terminal
+                        && port.name == TERMINAL_OUTPUT.name()
+                        && *port == TERMINAL_OUTPUT.spec())
+                    || super::program_port(&port.name).is_some_and(|p| p.spec() == *port)
+                {
+                    names.push(port.name.as_str());
+                }
+            }
+        }
+        names
     }
 
     pub(in crate::compositor::state::api) fn describe(&self, id: PaneId, terminal: bool) -> Ports {
@@ -246,7 +307,13 @@ impl Router {
 
     pub(super) fn forget(&mut self, id: PaneId, mux: &Multiplexer) {
         self.inputs.remove(&id);
-        self.outputs.remove(&id);
+        if let Some(outputs) = self.outputs.remove(&id) {
+            for out in outputs.values() {
+                for tx in out.peers.values() {
+                    tx.forget(id.number(), &out.spec.name);
+                }
+            }
+        }
         if let Some(pane) = mux.pane(id) {
             for &source in &pane.sources {
                 self.disconnect(source, id, mux);
@@ -271,5 +338,21 @@ impl Router {
                 output.watchers.len()
             })
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rekeying_keeps_stream_gaps_across_a_counter_reset() {
+        let mut output = Output::new(TERMINAL_OUTPUT.spec());
+        let local = [20, 21, 25, 1, 3].map(|n| {
+            output.track_sequence(n);
+            output.sequence += 1;
+            output.sequence
+        });
+        assert_eq!(local, [1, 2, 6, 7, 9]);
     }
 }

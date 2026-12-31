@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 const CAPTURE: Port<()> = Port::signal("capture");
 use super::{
     SCREENSHOT,
-    monitor::{BLUE, GREEN, MUTED, PANEL, Snapshot, TEXT},
+    monitor::{BLUE, GREEN, MUTED, PANEL, TEXT},
 };
 use ratspace_component::prelude::*;
 use serde_json::json;
 
 enum Trigger {
+    Initial,
     Manual,
     Region,
     Signal,
@@ -26,6 +27,7 @@ struct Capture {
     destination: Option<super::output::Destination>,
     path: Option<String>,
     revision: Option<u64>,
+    waiting_for_frame: bool,
     image: Option<images::Image>,
     status: String,
     auto_capture: bool,
@@ -43,18 +45,25 @@ pub(super) fn run() -> anyhow::Result<()> {
 
 impl Capture {
     fn refresh(&mut self) -> bool {
-        let Ok(value) = Scope::current().snapshot() else {
+        let scope = Scope::current();
+        let own_id = std::env::var("RATSPACE_PANE").unwrap_or_default();
+        let snapshot = match scope {
+            Scope::Pane => scope.snapshot(),
+            Scope::Workspace => workspace::call("workspace.snapshot", &json!({"revisions":true})),
+        };
+        let Ok(value) = snapshot else {
             let changed = !self.windows.is_empty();
             self.windows.clear();
             self.index = 0;
             self.reset();
             return changed;
         };
-        let route = if Scope::current() == Scope::Workspace {
-            let id = std::env::var("RATSPACE_PANE").unwrap_or_default();
-            value["panes"]
-                .as_array()
-                .and_then(|panes| panes.iter().find(|p| p["id"] == id))
+        let panes = value["panes"].as_array().into_iter().flatten();
+        let apps = value["apps"].as_array().into_iter().flatten();
+        let route = if scope == Scope::Workspace {
+            panes
+                .clone()
+                .find(|p| p["id"] == own_id)
                 .and_then(|p| p.get("destination"))
         } else {
             value.get("destination")
@@ -63,68 +72,60 @@ impl Capture {
         let rerouted = self.destination != destination;
         self.destination = destination;
         let current = self.windows.get(self.index).map(|w| &w.0);
-        self.revision = current.and_then(|id| {
-            ["panes", "apps"]
-                .into_iter()
-                .flat_map(|group| value[group].as_array().into_iter().flatten())
-                .find(|v| v["id"] == *id)?
-                .get("revision")?
-                .as_u64()
+        // Keep apps and terminals first when a component also supplies a trigger.
+        let targets = panes.clone().filter(|p| {
+            p["open"] == true
+                && p["id"] != own_id
+                && p["dialog"] != true
+                && (p["pid"].is_number() || p["remote"]["connected"] == true)
         });
-        let terminals = value["panes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["component"].is_null() && p["dialog"] != true && p["pid"].is_number())
-            .filter_map(|p| {
-                p["id"].as_str().map(|id| {
-                    (
-                        id.to_owned(),
-                        p["title"].as_str().unwrap_or("Terminal").to_owned(),
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        let Ok(snapshot) = serde_json::from_value::<Snapshot>(value) else {
-            return false;
-        };
-        let windows: Vec<_> = snapshot
-            .apps
-            .into_iter()
-            .filter(|a| a.pane.is_some())
-            .map(|a| {
-                let label = a
-                    .title
-                    .as_deref()
+        let windows: Vec<_> = apps
+            .clone()
+            .filter(|app| app["pane"].is_string())
+            .chain(targets.clone().filter(|p| p["component"].is_null()))
+            .chain(targets.filter(|p| !p["component"].is_null()))
+            .filter_map(|target| {
+                let id = target["id"].as_str()?;
+                let label = target["title"]
+                    .as_str()
                     .filter(|t| !t.is_empty())
-                    .or(a.app_id.as_deref())
-                    .unwrap_or("Window")
+                    .or_else(|| target["app_id"].as_str())
+                    .or_else(|| target["component"].as_str())
+                    .unwrap_or(id)
                     .replace(char::is_control, "");
-                (a.id, label)
+                Some((id.to_owned(), label))
             })
-            .chain(terminals)
             .collect();
-        if windows == self.windows {
-            return rerouted;
-        }
-        let current = self.windows.get(self.index).map(|w| &w.0);
-        self.index = windows
+        let index = windows
             .iter()
             .position(|a| Some(&a.0) == current)
             .unwrap_or_default();
-        if windows.get(self.index).map(|w| &w.0) != current {
+        let selected = windows.get(index).map(|w| &w.0);
+        let target = selected.and_then(|id| panes.chain(apps).find(|v| v["id"] == *id));
+        if selected != current {
             self.reset();
-            self.initial = Scope::current() == Scope::Pane && !windows.is_empty();
+            self.initial = scope == Scope::Pane && selected.is_some();
         }
+        // Splitting the source to open Capture can temporarily invalidate its grid.
+        // Keep the selection and previous revision until its resized frame arrives.
+        self.waiting_for_frame =
+            target.is_some_and(|v| v["component"].is_string() && v["component_ready"] != true);
+        if !self.waiting_for_frame {
+            self.revision = target.and_then(|v| v["revision"].as_u64());
+        }
+        if windows == self.windows {
+            return rerouted;
+        }
+        self.index = index;
         self.windows = windows;
         true
     }
 
     fn first_frame(&mut self) -> bool {
-        if !std::mem::take(&mut self.initial) {
+        if self.waiting_for_frame || !std::mem::take(&mut self.initial) {
             return false;
         }
-        if let Err(e) = self.grab(Trigger::Signal) {
+        if let Err(e) = self.grab(Trigger::Initial) {
             self.status = e.to_string();
         }
         true
@@ -180,10 +181,19 @@ impl Capture {
         if self.refresh() && self.windows.get(self.index).is_none_or(|w| w.0 != id) {
             anyhow::bail!("Window changed. Select a window again");
         }
+        if self.waiting_for_frame {
+            if matches!(trigger, Trigger::Initial | Trigger::Signal) {
+                self.initial = true;
+                return Ok(());
+            }
+            anyhow::bail!("Waiting for the component to draw");
+        }
         if let Some((image, r)) = self.crop.take() {
             let (x, y, w, h) = r.bounds(image.width(), image.height());
             let cut = image.crop_imm(x, y, w, h);
-            return self.publish(images::save(cut.to_rgba8())?, cut, true);
+            let path = images::save(cut.to_rgba8())?;
+            workspace::call("clipboard.image", &json!({"path": path}))?;
+            return self.publish(path, cut, true);
         }
         let result = workspace::call(
             if id.starts_with("pane-") {
@@ -191,10 +201,11 @@ impl Capture {
             } else {
                 "app.capture"
             },
-            &json!({"id":id}),
+            // Streaming frames and an unfinished crop must never replace a user copy.
+            &json!({"id":id, "clipboard":matches!(trigger, Trigger::Initial | Trigger::Manual)}),
         )?;
         let path = serde_json::from_value::<String>(result["path"].clone())?;
-        if matches!(trigger, Trigger::Signal) {
+        if matches!(trigger, Trigger::Initial | Trigger::Signal) {
             self.automatic.remember(&path);
         }
         let image = images::png(path.as_ref());
@@ -213,6 +224,21 @@ impl Capture {
 }
 
 impl Component for Capture {
+    fn compact(&self) -> Option<String> {
+        let target = self
+            .windows
+            .get(self.index)
+            .map(|(_, name)| name.as_str())
+            .unwrap_or("No target");
+        let state = if self.auto_capture {
+            "Auto"
+        } else if self.path.is_some() {
+            "Captured"
+        } else {
+            "Waiting"
+        };
+        Some(format!("{state} · {target}"))
+    }
     fn ports(&self) -> Ports {
         Ports::new()
             .input(CHANGED)
@@ -344,7 +370,7 @@ impl Component for Capture {
         let label = self
             .windows
             .get(self.index)
-            .map_or("Connect a terminal or app", |w| &w.1);
+            .map_or("Connect an app, terminal or component", |w| &w.1);
         Line::from(format!(
             " {}{label}",
             if self.auto_capture {

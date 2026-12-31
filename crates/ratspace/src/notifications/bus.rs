@@ -105,6 +105,7 @@ impl Service {
             replaces: replaces_id,
             resident: flag("resident"),
             transient: flag("transient"),
+            silent: flag("suppress-sound"),
             timeout: expire_timeout,
             keys,
             content,

@@ -1,4 +1,4 @@
-//! Clipboard history menu, loaded once when it opens.
+//! Search recent copies and keep the selection stable as new copies arrive.
 use super::monitor::{BLUE, MUTED, PANEL, SELECTED, TEXT};
 use crossterm::event::KeyEventKind;
 use ratspace_component::prelude::*;
@@ -15,6 +15,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Clipboard {
+    revision: Option<[u64; 2]>,
     entries: Vec<Entry>,
     matches: Vec<usize>,
     query: String,
@@ -37,7 +38,9 @@ fn missing_from_history(id: &str) -> bool {
 }
 
 pub(super) fn run() -> anyhow::Result<()> {
-    ratspace_component::run(Clipboard::new(load_entries()?))?;
+    let mut menu = Clipboard::default();
+    menu.refresh()?;
+    ratspace_component::run(menu)?;
     Ok(())
 }
 
@@ -47,16 +50,41 @@ fn one_line(text: &str) -> String {
 }
 
 impl Clipboard {
-    fn new(mut entries: Vec<Entry>) -> Self {
+    fn refresh(&mut self) -> anyhow::Result<bool> {
+        #[derive(Deserialize)]
+        struct Update {
+            revision: [u64; 2],
+            entries: Vec<Entry>,
+        }
+
+        let result = workspace::call("clipboard.list", &json!({"if_revision": self.revision}))?;
+        let Some(update) = serde_json::from_value::<Option<Update>>(result)? else {
+            return Ok(false);
+        };
+        self.revision = Some(update.revision);
+        self.replace_entries(update.entries);
+        Ok(true)
+    }
+
+    fn replace_entries(&mut self, mut entries: Vec<Entry>) {
+        let selected = self
+            .choices()
+            .nth(self.selected)
+            .map(|entry| entry.id.clone());
         for entry in &mut entries {
             entry.text = one_line(&entry.text);
             entry.searchable = entry.text.to_lowercase();
         }
-        Self {
-            matches: (0..entries.len()).collect(),
-            entries,
-            ..Default::default()
-        }
+        self.entries = entries;
+        self.refilter();
+        let index = self
+            .choices()
+            .position(|entry| Some(&entry.id) == selected.as_ref());
+        self.selected =
+            index.unwrap_or_else(|| self.selected.min(self.matches.len().saturating_sub(1)));
+        self.offset = self
+            .offset
+            .min(self.matches.len().saturating_sub(self.visible));
     }
 
     fn refilter(&mut self) {
@@ -127,6 +155,11 @@ impl Clipboard {
 }
 
 impl Component for Clipboard {
+    fn tick(&mut self) -> bool {
+        // Retry transient errors on the next visible tick, keeping the current list usable.
+        self.refresh().unwrap_or(false)
+    }
+
     fn render(&mut self, buf: &mut Buffer) {
         buf.set_style(buf.area, Style::default().bg(PANEL).fg(TEXT));
         let [search, list, footer] = Layout::vertical([
@@ -213,7 +246,8 @@ mod tests {
     use super::*;
 
     fn menu<const N: usize>(texts: [&str; N]) -> Clipboard {
-        Clipboard::new(
+        let mut picker = Clipboard::default();
+        picker.replace_entries(
             texts
                 .map(|text| Entry {
                     id: text.into(),
@@ -221,7 +255,8 @@ mod tests {
                     searchable: String::new(),
                 })
                 .into(),
-        )
+        );
+        picker
     }
 
     fn press(menu: &mut Clipboard, code: KeyCode) {
@@ -237,6 +272,20 @@ mod tests {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .map(|row| row.trim_end().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_new_copy_keeps_the_filtered_selection() {
+        let mut picker = menu(["cargo check", "cargo test"]);
+        press(&mut picker, KeyCode::Char('c'));
+        press(&mut picker, KeyCode::Down);
+        picker.replace_entries(menu(["other", "cargo fmt", "cargo check", "cargo test"]).entries);
+        assert_eq!(picker.query, "c");
+        assert_eq!(picker.matches.len(), 3);
+        assert_eq!(
+            picker.choices().nth(picker.selected).unwrap().text,
+            "cargo test"
+        );
     }
 
     #[test]

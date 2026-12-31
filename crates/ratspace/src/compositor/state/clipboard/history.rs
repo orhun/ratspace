@@ -35,9 +35,17 @@ const CREATE_TABLES: &str = "
 const SAVE_MAX_ENTRIES: &str = "
     INSERT OR REPLACE INTO settings (id, max_entries) VALUES (1, ?1)";
 
+// Walk newest first without indexing sensitive text. Check the stored byte
+// length before reading large values from SQLite overflow pages.
+const FIND_COPY: &str = "
+    SELECT id, position = (SELECT max(position) FROM entries)
+    FROM entries INDEXED BY entries_position
+    WHERE octet_length(text) = ?1 AND text = ?2
+    ORDER BY position DESC LIMIT 1";
+
 const MOVE_TO_TOP: &str = "
     UPDATE entries SET position = (SELECT max(position) + 1 FROM entries)
-    WHERE text = ?1";
+    WHERE id = ?1";
 
 const INSERT_AT_TOP: &str = "
     INSERT INTO entries (text, lines, position)
@@ -138,6 +146,9 @@ impl History {
             version => bail!("unsupported clipboard history version {version}"),
         }
 
+        database.execute_batch(
+            "CREATE INDEX IF NOT EXISTS entries_position ON entries(position DESC)",
+        )?;
         let mut history = Self {
             database,
             open_error: None,
@@ -172,14 +183,31 @@ impl History {
         if max_entries == 0 {
             return Ok(());
         }
-        let already_recorded = transaction.execute(MOVE_TO_TOP, [text])? > 0;
-
-        if !already_recorded {
-            transaction.execute(INSERT_AT_TOP, params![text, text.lines().count() as i64])?;
-            delete_oldest(&transaction, max_entries)?;
+        let existing = transaction
+            .query_row(FIND_COPY, params![text.len() as i64, text], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))
+            })
+            .optional()?;
+        match existing {
+            Some((_, true)) => return Ok(()),
+            Some((id, false)) => {
+                transaction.execute(MOVE_TO_TOP, [id])?;
+            }
+            None => {
+                transaction.execute(INSERT_AT_TOP, params![text, text.lines().count() as i64])?;
+                delete_oldest(&transaction, max_entries)?;
+            }
         }
 
         transaction.commit()
+    }
+
+    /// SQLite counts writes from this connection and other sessions separately.
+    pub(crate) fn revision(&self) -> Result<[u64; 2]> {
+        let external = self
+            .database
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, u32>(0))?;
+        Ok([self.database.total_changes(), external.into()])
     }
 
     pub(crate) fn list(&self) -> Result<Vec<Preview>> {
@@ -284,6 +312,18 @@ mod tests {
     fn copying_again_moves_the_entry_up_and_keeps_its_id() {
         let history = history_of(100, &["one", "two", "three", "one"]);
         assert_eq!(ids(&history), [1, 3, 2]);
+    }
+
+    #[test]
+    fn repeating_the_latest_copy_does_not_invalidate_open_pickers() {
+        let mut history = history_of(100, &["first", "🐀"]);
+        let revision = history.revision().unwrap();
+        history.record("🐀").unwrap();
+        assert_eq!(history.revision().unwrap(), revision);
+        history.record("🌌").unwrap();
+        assert_eq!(ids(&history), [3, 2, 1]);
+        history.record("🐀").unwrap();
+        assert_eq!(ids(&history), [2, 3, 1]);
     }
 
     #[test]

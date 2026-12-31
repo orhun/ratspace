@@ -12,6 +12,28 @@ use super::{State, space::Target};
 
 impl State {
     pub(super) fn close_active_pane(&mut self) -> Result<()> {
+        if let Some(id) = self.focused_pane_id()
+            && let Some(pane) = self.multiplexer.as_mut().and_then(|mux| mux.pane_mut(id))
+        {
+            if let Some(reaper) = pane.close_editor() {
+                self.pty_reapers.push(reaper);
+                self.queue_terminal_redraw();
+                return Ok(());
+            }
+            // A fast close while fetching scrollback must never kill the remote shell.
+            if let Some(r) = pane.remote_mut()
+                && (r.pending.is_some() || r.reviewing())
+            {
+                r.end_review();
+                self.queue_terminal_redraw();
+                return Ok(());
+            }
+        }
+        if let Some(id) = self.multiplexer.as_ref().map(Multiplexer::active_pane_id)
+            && self.close_attached_pane(id)
+        {
+            return Ok(());
+        }
         if let Some(r) = self
             .multiplexer
             .as_mut()
@@ -20,14 +42,6 @@ impl State {
         {
             r.confirm = true;
             r.fit();
-            self.queue_terminal_redraw();
-            return Ok(());
-        }
-        if let Some(id) = self.focused_pane_id()
-            && let Some(pane) = self.multiplexer.as_mut().and_then(|mux| mux.pane_mut(id))
-            && let Some(reaper) = pane.close_editor()
-        {
-            self.pty_reapers.push(reaper);
             self.queue_terminal_redraw();
             return Ok(());
         }
@@ -55,7 +69,9 @@ impl State {
             }
         }
         for pane in panes {
-            self.request_close_pane(pane)?;
+            if !self.close_attached_pane(pane) {
+                self.request_close_pane(pane)?;
+            }
         }
         Ok(())
     }
@@ -190,12 +206,21 @@ impl State {
         }
         if let Some(renderer) = &mut self.terminal_renderer {
             renderer.transfers.forget(id);
+            renderer.effects.forget(id);
         }
         self.space.handle = None;
+        self.space.collapsed.remove(&id);
+        self.space.guides.hover = None;
+        self.space
+            .guides
+            .choices
+            .retain(|c| c.handle.endpoint != id.into());
         if self.space.wire.is_some_and(|wire| {
-            wire.from.pane == id
-                || wire.target == Some(id)
-                || wire.original.is_some_and(|(a, b)| a == id || b == id)
+            wire.from.endpoint == id.into()
+                || wire.target == Some(id.into())
+                || wire
+                    .original
+                    .is_some_and(|(a, b)| a == id.into() || b == id)
         }) {
             self.space.wire = None;
         }
@@ -213,7 +238,7 @@ impl State {
                     .multiplexer
                     .as_ref()
                     .and_then(|m| m.pane(child))
-                    .is_some_and(|p| p.sources.len() > 1)
+                    .is_some_and(|p| p.sources.len() > 1 || !p.widget_sources.is_empty())
             {
                 if let Some(pane) = self
                     .multiplexer
@@ -236,7 +261,8 @@ impl State {
             && let Some(item) = self.space.item(&target)
             && let Some(pane) = self.multiplexer.as_ref().and_then(|mux| mux.pane(id))
             && !pane.is_window_only()
-            && let Some(exit) = super::super::renderer::PaneExit::capture(
+            && let Some(renderer) = &self.terminal_renderer
+            && let Some(exit) = renderer.pane_exit(
                 pane,
                 self.space.geometry(item),
                 self.pane_style,
@@ -263,7 +289,7 @@ impl State {
             self.pending_pane_geometry = None;
             return Ok(());
         };
-        let from_splash = self.splash_picker.take_if(|id| *id == pane_id).is_some();
+        let from_splash = self.splash_tool.take_if(|id| *id == pane_id).is_some();
         self.api.complete(pane_id, &pane, 130);
         self.pty_reapers.extend(pane.close());
         if self

@@ -10,11 +10,11 @@ use std::{
 
 #[derive(Subcommand)]
 pub(crate) enum ComponentCommand {
-    /// Connect a source to a component, or a component output to a receiving pane.
+    /// Connect a pane or Spacebar item (e.g. spacebar:battery) to a receiving pane.
     Connect { source: String, destination: String },
     /// Disconnect a source from its destination.
     Disconnect { source: String, destination: String },
-    /// List input panes. Add --json for published values.
+    /// List inputs. Add --json for published values.
     Inputs { component: String },
     /// List input and output ports. Add --json for current state.
     Ports { pane: String },
@@ -31,7 +31,7 @@ pub(crate) enum ComponentCommand {
     },
     /// Follow an output, including any current state, as newline-delimited JSON.
     Watch { pane: String, name: String },
-    /// List built-in components.
+    /// List built-in and registered components.
     List,
     /// Choose a component interactively for the source pane.
     Pick {
@@ -40,7 +40,7 @@ pub(crate) enum ComponentCommand {
     },
     /// Build and open a project or executable. Repeating the command reloads its pane.
     Run {
-        /// Cargo project directory, Cargo.toml, built executable, or built-in name from component list.
+        /// Cargo project, executable, built-in name or registered @name.
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Choose a binary in projects with several targets.
@@ -49,6 +49,9 @@ pub(crate) enum ComponentCommand {
         /// Open beside this pane (defaults to RATSPACE_PANE or the active pane).
         #[arg(long)]
         pane: Option<String>,
+        /// Float the component over the workspace instead of splitting the source.
+        #[arg(long)]
+        popup: bool,
         /// File to follow in the live preview.
         #[arg(long)]
         file: Option<PathBuf>,
@@ -123,7 +126,8 @@ pub(super) fn new(path: PathBuf, sdk: Option<PathBuf>, json: bool) -> Result<()>
 pub(super) fn executable(path: &Path, bin: Option<&str>) -> Result<String> {
     if bin.is_none()
         && let Some(name) = path.to_str()
-        && crate::components::Builtin::recognizes(name)
+        && (crate::components::Builtin::recognizes(name)
+            || crate::config::registered_id(name).is_some())
     {
         return Ok(name.into());
     }

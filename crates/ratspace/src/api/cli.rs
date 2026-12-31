@@ -21,10 +21,10 @@ use std::{
     path::PathBuf,
 };
 
-/// Your terminals and apps, together in one space 🐀🌌
 #[derive(Parser)]
 #[command(
     version,
+    about,
     styles = help::STYLES,
     defer(help::grouped),
     after_help = "Run 'ratspace help <COMMAND>' for details."
@@ -64,6 +64,11 @@ pub(crate) enum Command {
     PortalPicker,
     /// List paired devices and SSH hosts, or sessions on HOST.
     Remotes { host: Option<String> },
+    /// Reconnect an offline workspace, even after the host restarted.
+    Retry {
+        /// HOST:SESSION. Omit when only one workspace is offline.
+        target: Option<String>,
+    },
     /// Make a one-use P2P invitation and QR code.
     #[cfg(feature = "p2p")]
     Pair,
@@ -155,7 +160,7 @@ pub(crate) enum Command {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
-    /// Save a window or terminal as a PNG and print its path.
+    /// Save a window, terminal or component as a PNG and print its path.
     Screenshot { target: String },
     /// Read the visible screen of a pane or labeled command.
     Capture {
@@ -282,6 +287,8 @@ pub(crate) enum Command {
     },
     /// Stream workspace events.
     Events,
+    /// Configure Ratspace in an interactive terminal editor.
+    Config,
     /// Reload settings without restarting programs.
     Reload,
     /// Check that Ratspace is responding.
@@ -298,10 +305,39 @@ pub(crate) enum EntityCommand {
     Focus { id: String },
 }
 
+#[derive(clap::Args, serde::Serialize)]
+pub(crate) struct WorkspaceTarget {
+    target: String,
+    /// Remote tab number or ID.
+    #[arg(long, conflicts_with = "pane")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab: Option<String>,
+    /// Remote pane ID.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pane: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum WorkspaceCommand {
-    /// Retry an offline workspace immediately.
+    /// Reconnect an offline workspace, even after the host restarted.
+    Retry { target: Option<String> },
+    /// Retry the original connection without accepting a replacement session.
     Reconnect { target: String },
+    /// Copy a file to an imported pane's machine. Print its new path.
+    Send {
+        path: PathBuf,
+        #[arg(long)]
+        pane: String,
+        #[arg(long)]
+        paste: bool,
+    },
+    /// Download a file relative to an imported pane's working directory.
+    Receive {
+        path: PathBuf,
+        #[arg(long)]
+        pane: String,
+    },
     /// Forward a remote loopback port to this device.
     Forward {
         target: String,
@@ -320,14 +356,10 @@ pub(crate) enum WorkspaceCommand {
     },
     /// List the remote tabs and panes without importing them.
     Browse { target: String },
+    /// Start a remote terminal and bring it into this workspace.
+    Spawn(WorkspaceTarget),
     /// Import a session, one tab or a single pane into the current tab.
-    Import {
-        target: String,
-        #[arg(long, conflicts_with = "pane")]
-        tab: Option<String>,
-        #[arg(long)]
-        pane: Option<String>,
-    },
+    Import(WorkspaceTarget),
     /// Disconnect locally, leaving remote processes running.
     Disconnect { target: String },
     /// List connected or offline workspaces.
@@ -420,6 +452,10 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 }
                 ("snapshot.save".into(), None)
             }
+            snapshots::Action::Close { name } => {
+                params = json!({"name":name});
+                ("snapshot.close".into(), None)
+            }
             snapshots::Action::Restore { name } => {
                 params = json!({"name":name});
                 ("snapshot.restore".into(), None)
@@ -452,8 +488,10 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                         || (!crate::output::has_display() && !crate::output::detect_tty())));
             if let Some(target) = name.as_deref().filter(|s| s.contains(':')) {
                 if terminal {
-                    let client = crate::session::remote::connect(target)?;
-                    return ratspace_tui::run(client, &crate::Config::load()?.keyboard.tui_leader);
+                    return crate::session::remote::terminal(
+                        target,
+                        &crate::Config::load()?.keyboard.tui_leader,
+                    );
                 }
                 return session::remote_view(target, tty, pane_socket);
             }
@@ -643,8 +681,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     file,
                     pane,
                     scope,
+                    popup,
                 },
         } => {
+            if popup {
+                params["popup"] = json!(true);
+            }
             if let Some(file) = file {
                 params["file"] = json!(
                     std::path::absolute(file)?
@@ -718,6 +760,18 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             ("pane.status".into(), Some(pane))
         }
         Command::Workspace {
+            command: WorkspaceCommand::Send { path, pane, paste },
+        } => {
+            params = json!({"path":std::path::absolute(path)?,"paste":paste});
+            ("workspace.send".into(), Some(pane))
+        }
+        Command::Workspace {
+            command: WorkspaceCommand::Receive { path, pane },
+        } => {
+            params = json!({"path":path});
+            ("workspace.receive".into(), Some(pane))
+        }
+        Command::Workspace {
             command:
                 WorkspaceCommand::Forward {
                     target,
@@ -735,6 +789,13 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             params = json!({"target":target,"enabled":mode=="on"});
             ("workspace.clipboard".into(), None)
         }
+        Command::Retry { target }
+        | Command::Workspace {
+            command: WorkspaceCommand::Retry { target },
+        } => {
+            params = json!({"target":target});
+            ("workspace.retry".into(), None)
+        }
         Command::Workspace {
             command: WorkspaceCommand::Reconnect { target },
         } => {
@@ -748,15 +809,15 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             ("workspace.browse".into(), None)
         }
         Command::Workspace {
-            command: WorkspaceCommand::Import { target, tab, pane },
+            command: WorkspaceCommand::Spawn(target),
         } => {
-            params = json!({"target":target});
-            if let Some(id) = tab {
-                params["tab"] = json!(id);
-            }
-            if let Some(id) = pane {
-                params["pane"] = json!(id);
-            }
+            params = json!(target);
+            ("workspace.spawn".into(), None)
+        }
+        Command::Workspace {
+            command: WorkspaceCommand::Import(target),
+        } => {
+            params = json!(target);
             ("workspace.import".into(), None)
         }
         Command::Workspace {
@@ -777,6 +838,14 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Command::Api {
             command: ApiCommand::List,
         } => ("api.list".into(), None),
+        Command::Config => {
+            if explicit_target || json_output {
+                bail!(
+                    "run ratspace config in an interactive terminal without target or JSON options"
+                );
+            }
+            return crate::config::editor::run();
+        }
         Command::Reload => ("config.reload".into(), None),
         Command::Ping => ("ping".into(), None),
         Command::Events => ("events.subscribe".into(), None),
@@ -850,6 +919,13 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     }
     if !json_output {
         match method.as_str() {
+            "workspace.retry" => {
+                let key = result["target"]
+                    .as_str()
+                    .context("missing workspace target")?;
+                println!("Reconnected to {key}.");
+                return Ok(());
+            }
             "workspace.import" => {
                 println!("{}", import_summary(&result)?);
                 return Ok(());
@@ -858,7 +934,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 println!("Config reloaded");
                 return Ok(());
             }
-            "pane.screenshot" | "app.capture" => {
+            "workspace.send" | "workspace.receive" | "pane.screenshot" | "app.capture" => {
                 println!("{}", result["path"].as_str().unwrap_or_default());
                 return Ok(());
             }
@@ -866,7 +942,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 println!("{}", result["text"].as_str().unwrap_or_default());
                 return Ok(());
             }
-            "pane.run" | "pane.spawn" => {
+            "pane.run" | "pane.spawn" | "workspace.spawn" => {
                 println!("{}", result["id"].as_str().unwrap_or_default());
                 return Ok(());
             }

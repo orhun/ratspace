@@ -151,12 +151,14 @@ impl Explorer {
                 self.draw_tree_area(buffer, content);
             }
             if area.height > 1 {
-                let hint = if !self.project.git {
-                    " ↵ open   s sort"
-                } else if self.project.changed_only {
-                    " c tree   d diff   ↵ open"
-                } else {
-                    " ↵ open   s sort   c changes   d diff"
+                let hint = match area.width {
+                    _ if self.embedded && self.project.changed_only => " C tree   d diff   ↵ open",
+                    _ if self.embedded => " ↵ open   s sort   C changes   d diff",
+                    ..=18 => " t terminal",
+                    19..=27 => " ↵ open  t terminal",
+                    35.. if self.project.changed_only => " ↵ open  t terminal  C tree  d diff",
+                    46.. if self.project.git => " ↵ open  t terminal  s sort  C changes  d diff",
+                    _ => " ↵ open  t terminal  s sort",
                 };
                 Line::from(hint).fg(MUTED).render(footer, buffer);
             }

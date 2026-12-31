@@ -18,11 +18,17 @@
   font: min(16px, 162cqw / var(--cols)) / 1.38 'DejaVu Sans Mono', 'Liberation Mono', monospace;
   font-variant-ligatures: none;
   letter-spacing: normal;
-  background: #161f2e;
+  background: #111827;
   border: 1px solid #74879a;
   border-radius: .55em;
   overflow: hidden;
   text-size-adjust: none;
+}
+.component-demo:not([data-example="sessions"], [data-example="remotes"]) .sample-pane {
+  background-image:
+    radial-gradient(circle at 3ch 5lh, #58697e 1px, transparent 1.5px),
+    radial-gradient(circle at 8ch 2lh, #39485b 1px, transparent 1.5px);
+  background-size: 15ch 9lh, 13ch 8lh;
 }
 .sample-pane:focus-visible { outline: 2px solid #ecc48d; outline-offset: 3px }
 .sample-title {
@@ -53,7 +59,7 @@
 .sample-actions kbd { min-width: 1em; padding: .2em .4em }
 .sample-grid :is(input,textarea) {
   display: block;
-  background: #161f2e;
+  background: #111827;
   margin: 0;
   padding: 0;
   width: 100%;
@@ -82,8 +88,6 @@
 .sample-grid textarea { z-index: 2 }
 .sample-grid textarea:not(:focus) { opacity: 0 }
 .sample-variable { color: #9acca4; font-weight: bold }
-
-[data-example="sessions"] .sample-pane { background: #111827 }
 
 #banner-demo .sample-desktop { height: 276px; padding: 0 }
 #banner-demo .sample-actions { font-size: 1.4rem; gap: .5em 1.3em }

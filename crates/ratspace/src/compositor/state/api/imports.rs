@@ -1,17 +1,62 @@
 //! Project remote resources into ordinary local layout leaves. Ownership stays
 //! on the original host. Never re-export a projected leaf.
+mod desktop;
+mod retry;
+mod review;
+mod saved;
+mod snapshot;
+mod spawn;
+mod suspend;
+pub(super) use spawn::ShellDirectory;
+pub(super) use suspend::SuspendClock;
+
 use super::{Kind, PaneId, State, Value, json};
 use crate::session::profiles::{self, Profiles};
 use crate::{
     api::server::Dispatch,
-    multiplexer::{Pane, SplitAxis},
-    session::remote::{Connection, Event, LayoutStamp, Message, Opened, Tile, selection::Pick},
+    multiplexer::{MultiplexerAction, Pane, SplitAxis},
+    session::remote::{
+        Connection, Event, Follow, LayoutStamp, Message, Opened, Tile, selection::Pick,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use ratspace_client::{Change, model::Workspace};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smithay::reexports::calloop::channel;
 use std::sync::Arc;
+
+impl super::WorkspaceApi {
+    /// Aggregate across imports of different sessions on the same machine.
+    /// Keep four of the sixteen launch slots available for interactive shells.
+    pub(super) fn check_host_budget(&mut self, target: &str, operation: Operation) -> Result<()> {
+        let host = target.split_once(':').context("invalid host")?.0;
+        let now = std::time::Instant::now();
+        let mut active = 0;
+        for (key, link) in &mut self.imports {
+            if !key.split_once(':').is_some_and(|(other, _)| host == other) {
+                continue;
+            }
+            if matches!(operation, Operation::Read) {
+                active += link.reads.active(now);
+            } else {
+                active += link.launches.iter().filter(|p| p.deadline > now).count();
+            }
+        }
+        let limit = match operation {
+            Operation::Read => crate::api::server::MAX_READS,
+            Operation::Component => 12,
+            Operation::Shell => 16,
+        };
+        ensure!(active < limit, "Source host busy, retry shortly");
+        Ok(())
+    }
+}
+
+pub(super) enum Operation {
+    Read,
+    Component,
+    Shell,
+}
 
 impl State {
     pub(super) fn apply_remote_profiles(&mut self, profiles: Profiles) {
@@ -76,6 +121,7 @@ impl State {
         }
         // A single pane can land in the current tab, and an existing import
         // may have moved. Report the actual local layout after projection.
+        self.schedule_save();
         let mut local_tabs = Vec::new();
         if let Some(mux) = &self.multiplexer {
             for tab in mux.tab_info() {
@@ -99,17 +145,7 @@ impl State {
             let shortcut = self
                 .bindings
                 .multiplexer
-                .keys
-                .iter()
-                .find(|key| key.action == crate::multiplexer::MultiplexerAction::Detach)
-                .map(|key| {
-                    let name = key.key.to_string().to_uppercase();
-                    if key.modifiers.is_empty() {
-                        name
-                    } else {
-                        format!("{}+{name}", key.modifiers)
-                    }
-                })
+                .shortcut(MultiplexerAction::Detach)
                 .unwrap_or_else(|| "ratspace detach".into());
             self.notify(
                 Kind::Message,
@@ -120,15 +156,7 @@ impl State {
         }
     }
 
-    fn start_import(
-        &mut self,
-        opened: Opened,
-        tx: channel::Sender<Dispatch>,
-        desktop: bool,
-    ) -> Result<()> {
-        let key = opened.key.clone();
-        ensure!(self.api.imports.len() < 16, "too many remote workspaces");
-        let meta = &opened.meta;
+    fn validate_origin(&self, meta: &Workspace) -> Result<()> {
         ensure!(
             !self
                 .api
@@ -145,14 +173,24 @@ impl State {
                 != Some(&meta.generation),
             "cannot import a session into itself"
         );
+        Ok(())
+    }
+
+    fn start_import(
+        &mut self,
+        opened: Opened,
+        tx: channel::Sender<Dispatch>,
+        desktop: bool,
+    ) -> Result<()> {
+        let key = opened.key.clone();
+        ensure!(self.api.imports.len() < 16, "too many remote workspaces");
+        self.validate_origin(&opened.meta)?;
+        ensure!(
+            !desktop || !self.api.imports.values().any(|c| c.desktop),
+            "already attached to a desktop"
+        );
         let mut connection = Connection::start(opened, tx.clone())?;
-        if self.api.imports.is_empty() {
-            self.api.profile_watch = profiles::watch(move |profiles| {
-                let _ = tx.send(Dispatch::Profiles(profiles));
-            })
-            .ok();
-            self.api.profiles = profiles::load().unwrap_or_default();
-        }
+        self.watch_profiles(tx);
         connection.desktop = desktop;
         self.api.imports.insert(key, connection);
         Ok(())
@@ -184,7 +222,7 @@ impl State {
                 };
                 json!({"target":key, "profile":self.api.profiles.get(host),
                 "catalog_revision":c.catalog_revision, "connected":c.sender.is_some(), "clipboard":c.clipboard,
-                "transport":transport, "forwards":forwards,
+                "latency_ms":c.sender.as_ref().and_then(|s| s.latency_ms()), "transport":transport, "forwards":forwards,
                 "all": c.selection.all, "tabs":c.selection.tabs, "panes":panes})
             })
             .collect();
@@ -235,20 +273,47 @@ impl State {
             Message::Update(Change::Workspace(meta)) => self.project(&key, Arc::new(meta), None),
             Message::Update(Change::Grid(id, update)) => {
                 let target = self.multiplexer.as_mut().and_then(|mux| {
-                    mux.panes_mut()
-                        .find_map(|p| p.remote_mut().filter(|r| r.id == id && r.key == key))
+                    mux.entries_mut().find_map(|(pane, p)| {
+                        let remote = p.remote_mut().filter(|r| r.id == id && r.key == key)?;
+                        Some((pane, remote))
+                    })
                 });
+                let activity = target
+                    .as_ref()
+                    .filter(|(_, r)| r.is_terminal())
+                    .map(|(pane, _)| *pane);
                 // Lost credit or an invalid delta needs a new full frame on reconnect.
-                if target.is_some_and(|r| r.update(update).is_err())
+                let legacy = c.capabilities & ratspace_protocol::TERMINAL == 0;
+                if target.is_some_and(|(_, r)| r.update(update, legacy).is_err())
                     || c.sender.as_ref().is_some_and(|tx| tx.ack(id).is_err())
                 {
                     c.interrupt();
+                } else if let Some(pane) = activity {
+                    let now = std::time::Instant::now();
+                    self.note_background_output(pane, now);
+                    // Remote terminals deliver screen deltas instead of PTY bytes.
+                    if self.animations.activity_traces
+                        && !self.detached()
+                        && !self.viewing_session()
+                        && let Some(renderer) = &mut self.terminal_renderer
+                    {
+                        renderer.effects.output(pane, now, 1);
+                    }
                 }
                 self.queue_terminal_redraw();
                 Ok(())
             }
             Message::Update(Change::Other(packet)) => {
                 match packet.kind {
+                    ratspace_protocol::Kind::Terminal
+                        if c.capabilities & ratspace_protocol::TERMINAL != 0 =>
+                    {
+                        if let Some(id) = self.remote_ids(&key).get(&packet.pane)
+                            && let Ok(update) = serde_json::from_slice(&packet.bytes)
+                        {
+                            self.remote_terminal_update(*id, update);
+                        }
+                    }
                     ratspace_protocol::Kind::Clipboard if c.clipboard => {
                         if let Ok(text) = serde_json::from_slice::<String>(&packet.bytes) {
                             self.accept_clipboard(text);
@@ -306,38 +371,53 @@ impl State {
                 Ok(())
             }
             Message::Offline | Message::Replaced => {
+                let restarted = matches!(message, Message::Replaced);
+                let refreshing = c.refreshing && !restarted;
                 c.sender = None;
+                c.follow_new = None;
+                let pending = !c.launches.is_empty();
                 c.launches.clear();
-                c.forwards.clear();
+                c.reads.clear();
+                if !refreshing {
+                    c.forwards.clear();
+                }
                 c.visible.clear();
                 c.focus = None;
                 c.ports.clear();
+                if pending {
+                    self.discard_unused_import(&key);
+                }
                 if self.inbox.retire(epoch, None) {
                     self.notifications_changed();
                 }
+                let shortcut = self
+                    .bindings
+                    .multiplexer
+                    .shortcut(MultiplexerAction::ReconnectRemote);
                 if let Some(mux) = &mut self.multiplexer {
                     for p in mux.panes_mut() {
                         if let Some(r) = p.remote_mut().filter(|r| r.key == key) {
-                            r.sender = None;
-                            r.viewport.set(None);
-                            r.fit();
+                            r.disconnect(restarted, shortcut.as_deref());
                         }
                     }
                 }
                 self.queue_terminal_redraw();
-                self.notify(
-                    Kind::Warning,
-                    if matches!(message, Message::Replaced) {
-                        "Session replaced. Import again"
-                    } else {
-                        "Workspace offline"
-                    },
-                    &key,
-                    None,
-                );
+                if !refreshing {
+                    self.notify(
+                        Kind::Warning,
+                        if restarted {
+                            "Session restarted. Retry in Remotes"
+                        } else {
+                            "Workspace offline"
+                        },
+                        &key,
+                        None,
+                    );
+                }
                 Ok(())
             }
             Message::Resumed(sender, meta, caps) => {
+                c.refreshing = false;
                 c.capabilities = caps;
                 if c.clipboard {
                     let _ = sender.send(ratspace_protocol::Kind::Clipboard, 0, &true);
@@ -353,6 +433,16 @@ impl State {
         let _ = done.send(());
     }
 
+    fn validate_workspace(meta: &Workspace) -> Result<()> {
+        ensure!(
+            meta.panes.len() <= 512
+                && meta.tabs.len() <= 512
+                && meta.tabs.iter().map(|t| t.panes.len()).sum::<usize>() <= 4096,
+            "remote workspace too large"
+        );
+        Ok(())
+    }
+
     pub(super) fn project(
         &mut self,
         key: &str,
@@ -360,12 +450,7 @@ impl State {
         pick: Option<&Pick>,
     ) -> Result<()> {
         let mut ids = self.remote_ids(key);
-        ensure!(
-            meta.panes.len() <= 512
-                && meta.tabs.len() <= 512
-                && meta.tabs.iter().map(|t| t.panes.len()).sum::<usize>() <= 4096,
-            "remote workspace too large"
-        );
+        Self::validate_workspace(&meta)?;
         let mut layout_changed = false;
         let grid = if self.space.visible {
             self.space.layout_size
@@ -382,16 +467,7 @@ impl State {
         let previous = mux.active_pane_id();
         let mut first = None;
         let mut added = vec![];
-        let selected: FxHashSet<u64> = meta
-            .tabs
-            .iter()
-            .flat_map(|t| {
-                t.panes
-                    .iter()
-                    .copied()
-                    .filter(|&n| link.selection.includes(t, n))
-            })
-            .collect();
+        let selected = link.selection.selected_ids(&meta);
         let gone: Vec<_> = ids
             .iter()
             .filter(|(n, _)| !selected.contains(n))
@@ -447,6 +523,18 @@ impl State {
                 .iter()
                 .find_map(|n| mux.tab_for_pane(*ids.get(n)?));
 
+            // A numbered tab is only a local reservation until its first
+            // shell arrives. Keep its identity when the host fills it.
+            if link.desktop
+                && index.is_none()
+                && mux.active_tab_empty()
+                && (tab.number.parse() == Ok(mux.active_tab_number())
+                    || (link.follow_new.is_some()
+                        && link.capabilities & ratspace_protocol::NUMBERED_TABS == 0))
+            {
+                index = Some(mux.active_tab_index());
+            }
+
             for n in &tab.panes {
                 if !link.selection.includes(tab, *n) {
                     continue;
@@ -488,7 +576,16 @@ impl State {
                     mux.split_tab(i, pane, axis)
                         .context("cannot split imported tab")?
                 } else {
-                    let id = mux.add_tab(pane);
+                    let number = if link.desktop {
+                        tab.number
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n > 0 && mux.numbered_tab(n).is_none())
+                    } else {
+                        None
+                    };
+                    let id =
+                        mux.add_named_tab(pane, number.unwrap_or_else(|| mux.next_tab_number()));
                     index = mux.tab_for_pane(id);
                     id
                 };
@@ -548,10 +645,7 @@ impl State {
             }
         }
         let initial = pick.is_some();
-        let follow = link.follow_new;
-        if first.is_some() {
-            link.follow_new = false;
-        }
+        let follow = first.and_then(|_| link.follow_new.take());
         for info in &meta.panes {
             if let Some(id) = ids.get(&info.id) {
                 self.api.ports.project_ports(*id, &info.ports, mux);
@@ -560,7 +654,7 @@ impl State {
         if let Some(c) = self.api.imports.get_mut(key) {
             c.check = std::time::Instant::now();
         }
-        if (initial || follow)
+        if (initial || follow.is_some())
             && let Some(id) = first
         {
             mux.select_pane_anywhere(id);
@@ -570,8 +664,12 @@ impl State {
         if !added.is_empty() || layout_changed {
             self.dismiss_splash();
             self.refresh_membership()?;
-            if self.space.visible && (initial || follow) {
-                self.pan_space_tab();
+            if self.space.visible {
+                if let (Some(id), Some(Follow::Place(x, y))) = (first, &follow) {
+                    self.place_space_terminal(id, *x, *y, false)?;
+                } else if initial || follow.is_some() {
+                    self.pan_space_tab();
+                }
             }
         } else {
             self.queue_terminal_redraw();
@@ -595,10 +693,11 @@ impl State {
         let Some(c) = self.api.imports.get_mut(&r.key) else {
             return;
         };
-        if c.latest
-            .tabs
-            .iter()
-            .any(|t| t.panes.contains(&r.id) && c.selection.includes(t, r.id))
+        if c.sender.is_none()
+            || c.latest
+                .tabs
+                .iter()
+                .any(|t| t.panes.contains(&r.id) && c.selection.includes(t, r.id))
         {
             c.selection.removed.insert(r.id);
             c.layouts.retain(|name, _| {
@@ -619,6 +718,13 @@ impl State {
     }
 
     pub(super) fn update_subscriptions(&mut self) {
+        if self.api.suspend.resumed() {
+            for (key, connection) in &mut self.api.imports {
+                if !key.starts_with("local:") {
+                    let _ = connection.refresh();
+                }
+            }
+        }
         let Some(mux) = &self.multiplexer else { return };
         let focused = self
             .focused_pane_id()
@@ -629,16 +735,28 @@ impl State {
             })
             .and_then(|id| mux.pane(id)?.remote());
         let mut imports = std::mem::take(&mut self.api.imports);
+        let mut expired = Vec::new();
         for (key, c) in &mut imports {
             let Some(sender) = &c.sender else { continue };
             let now = std::time::Instant::now();
             let mut check_sizes = now >= c.check;
             if check_sizes {
                 c.check = now + std::time::Duration::from_millis(250);
+                if !c.launches.is_empty() {
+                    c.launches.retain(|p| p.deadline > now);
+                    if c.launches.is_empty() {
+                        expired.push(key.clone());
+                    }
+                }
                 for (id, p) in mux.panes() {
                     let Some(r) = p.remote().filter(|r| &r.key == key) else {
                         continue;
                     };
+                    if !r.deliveries.flush(|n, item| {
+                        sender.send(ratspace_protocol::Kind::Port, n, item).is_ok()
+                    }) {
+                        c.check = now + std::time::Duration::from_millis(16);
+                    }
                     let names = self.api.ports.subscriptions(id);
                     if c.ports.get(&r.id) != Some(&names)
                         && sender
@@ -649,6 +767,9 @@ impl State {
                     }
                 }
             }
+            // An attach window left behind by a session switch must release
+            // its grid sizes. Ordinary imports can still feed headless tools.
+            let suspended = c.desktop && self.detached();
             let visible = || {
                 mux.panes()
                     .filter_map(|(id, p)| {
@@ -656,7 +777,11 @@ impl State {
                         if &r.key != key {
                             return None;
                         }
-                        let visible = if self.space.visible {
+                        let visible = if suspended {
+                            false
+                        } else if let Some(full) = &self.fullscreen {
+                            full.pane == id
+                        } else if self.space.visible {
                             self.space_terminal_visible(id)
                         } else {
                             mux.pane_is_visible(id)
@@ -701,68 +826,8 @@ impl State {
             }
         }
         self.api.imports = imports;
-    }
-}
-
-impl State {
-    pub(in crate::compositor::state) fn remote_shortcut(
-        &mut self,
-        action: crate::multiplexer::MultiplexerAction,
-    ) -> bool {
-        use crate::multiplexer::MultiplexerAction::*;
-        let command = match action {
-            SpawnTerminal | NewPane => "split",
-            SplitRight => "split-right",
-            SplitDown => "split-down",
-            NewPaneHome => "split-home",
-            NewTab => "tab",
-            NewTabHome => "tab-home",
-            ToggleComponent => "picker",
-            CycleLayout => "layout",
-            _ => return false,
-        };
-        if self.api.imports.is_empty() {
-            return false;
+        for key in expired {
+            self.discard_unused_import(&key);
         }
-        let remote = self
-            .multiplexer
-            .as_ref()
-            .and_then(|m| m.active_pane())
-            .and_then(|p| p.remote());
-        let (c, id, command) = if let Some(remote) = remote {
-            let Some(c) = self.api.imports.get_mut(&remote.key).filter(|c| c.desktop) else {
-                return false;
-            };
-            (c, remote.id, command)
-        } else if self.idle() && action == SpawnTerminal {
-            // Only a full desktop owns the empty splash. Regular imports must
-            // never redirect a new local shell to another machine.
-            let Some(c) = self
-                .api
-                .imports
-                .values_mut()
-                .find(|c| c.desktop && c.latest.panes.is_empty())
-            else {
-                return false;
-            };
-            (c, 0, "tab")
-        } else {
-            return false;
-        };
-        if let Some(tx) = &c.sender
-            && tx
-                .send(ratspace_protocol::Kind::Action, id, command)
-                .is_ok()
-        {
-            c.follow_new = command != "layout";
-        } else if id == 0 {
-            self.notify(
-                Kind::Warning,
-                "Remote workspace",
-                "Waiting for reconnection",
-                None,
-            );
-        }
-        true
     }
 }

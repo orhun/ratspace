@@ -505,6 +505,92 @@ fn terminal_screenshot_is_private_and_contains_the_rendered_grid() {
 }
 
 #[test]
+fn capture_follows_one_component_including_its_image_layer() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    let show = |name: &str, color| {
+        let path = home.0.path().join(name);
+        image::RgbImage::from_pixel(32, 24, image::Rgb(color))
+            .save(&path)
+            .unwrap();
+        home.run(&[
+            "component",
+            "state",
+            "pane-1",
+            "file",
+            "--text",
+            path.to_str().unwrap(),
+        ]);
+    };
+    let red = [255, 0, 0];
+    let green = [0, 255, 0];
+    show("red.png", red);
+    let explorer = home.run(&["component", "run", "explorer", "--pane", "pane-1"]);
+    let source = explorer["id"].as_str().unwrap();
+    until(|| {
+        home.run(&["component", "inspect", source])["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("red.png"))
+    });
+    let capture = home.run(&["component", "run", "window-capture", "--pane", source]);
+    let id = capture["id"].as_str().unwrap();
+    let state = || home.run(&["component", "ports", id])["state"]["screenshot"].clone();
+    let check = |file: &Value, color| {
+        let image = image::open(file.as_str().unwrap()).unwrap().into_rgb8();
+        assert!(image.pixels().any(|pixel| pixel.0 == color));
+        assert_ne!(image.get_pixel(0, 0).0, color);
+    };
+    until(|| state().is_string());
+    let first = state();
+    check(&first, red);
+    check(&home.run(&["screenshot", source])["path"], red);
+    home.run(&["send", "-b", id, "--key", "a"]);
+    until(|| {
+        home.run(&["component", "inspect", id])["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("Auto-capture"))
+    });
+    show("green.png", green);
+    until(|| state() != first);
+    check(&state(), green);
+}
+
+#[test]
+fn workspace_capture_cycles_over_components_but_never_itself() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    home.run(&["component", "run", "watcher", "--pane", "pane-1"]);
+    let capture = home.run(&[
+        "component",
+        "run",
+        "window-capture",
+        "--pane",
+        "pane-1",
+        "--scope",
+        "workspace",
+    ]);
+    let id = capture["id"].as_str().unwrap();
+    let title = || {
+        home.run(&["component", "inspect", id])["text"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    until(|| !title().is_empty());
+    let first = title();
+    home.run(&["send", "-b", id, "--key", "Tab"]);
+    until(|| title().starts_with("Watcher"));
+    home.run(&["send", "-b", id, "--key", "Enter"]);
+    until(|| home.run(&["component", "ports", id])["state"]["screenshot"].is_string());
+    home.run(&["send", "-b", id, "--key", "Tab"]);
+    until(|| title() == first);
+}
+
+#[test]
 fn capture_signals_require_opt_in_and_region_is_shared_only_after_confirmation() {
     let home = Home::new();
     home.run(&["open", "work"]);
@@ -927,4 +1013,243 @@ fn prompt_output_takes_priority_over_the_source_terminal() {
     key("Enter");
     until(|| text("pane-3").contains("work"));
     assert!(!text("pane-1").contains("work"));
+}
+
+#[test]
+fn runner_chains_require_auto_run_and_a_successful_exit() {
+    let home = Home::new();
+    let info = home.run(&["open", "work"]);
+    let second = home.run(&["spawn"]);
+    let open = |pane| {
+        home.run(&["component", "run", "runner", "--pane", pane])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = open("pane-1");
+    let b = open(second["id"].as_str().unwrap());
+    home.run(&["component", "connect", &a, &b]);
+    let key = |id: &str, k| home.run(&["send", "-b", id, "--key", k]);
+    let latest = |id: &str| home.run(&["component", "ports", id])["state"]["latest"].clone();
+    for k in ["s", "h", "Space", "a"] {
+        key(&a, k);
+    }
+    for k in ["s", "h", "Space", "b"] {
+        key(&b, k);
+    }
+    let dir = home.0.path();
+    fs::write(dir.join("b"), "echo ran >> log; echo done").unwrap();
+    let (_, mut exits) = watch(&info, &a, "exit");
+    exits
+        .get_ref()
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let mut run = |cmd, expected| {
+        fs::write(dir.join("a"), cmd).unwrap();
+        key(&a, "Enter");
+        assert_eq!(next(&mut exits)["params"]["data"], expected);
+    };
+    run("echo manual", 0);
+    key(&b, "ctrl+a");
+    run("echo failed; exit 1", 1);
+    assert!(!dir.join("log").exists());
+    run("echo passed", 0);
+    until(|| latest(&b) == "done\n");
+    assert_eq!(fs::read_to_string(dir.join("log")).unwrap(), "ran\n");
+}
+
+#[test]
+fn project_views_receive_save_and_exit_signals() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    let open = |name| {
+        home.run(&["component", "run", name, "--pane", "pane-1"])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let explorer = open("explorer");
+    open("diff");
+    open("worktrees");
+    fs::write(home.0.path().join("report.txt"), "Build report").unwrap();
+    let save = home.run(&[
+        "component",
+        "signal",
+        "pane-1",
+        "changed",
+        r#"["report.txt"]"#,
+    ]);
+    assert_eq!(save["delivered"], 3);
+    until(|| {
+        home.run(&["component", "inspect", &explorer])["text"]
+            .as_str()
+            .unwrap()
+            .contains("report.txt")
+    });
+    let exit = home.run(&[
+        "component",
+        "signal",
+        "pane-1",
+        "exit",
+        "1",
+        "--type",
+        "i64",
+    ]);
+    assert_eq!(exit["delivered"], 3);
+}
+
+#[test]
+fn diff_compares_published_prompts() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    let pane = home.run(&["component", "run", "diff", "--pane", "pane-1"]);
+    let diff = pane["id"].as_str().unwrap();
+    let send = |prompt| home.run(&["component", "state", "pane-1", "prompt", "--text", prompt]);
+    assert_eq!(send("original")["delivered"], 1);
+    let patch = || {
+        home.run(&["component", "ports", diff])["state"]["diff"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    home.run(&["send", "-b", diff, "--key", "b"]);
+    until(|| patch() == "No changes");
+    send("reviewed");
+    until(|| patch().contains("-original") && patch().contains("+reviewed"));
+}
+
+#[test]
+fn voice_controls_partials_review_and_read_aloud() {
+    let home = Home::new();
+    home.config(
+        r#"
+        [voice]
+        languages = ["en", "de"]
+        recorder = ["sh","-c","yes voice | head -c 100000; sleep 30"]
+        provider = ["printf", "hello {language}"]
+        reader = ["sh", "-c", "cat > \"$HOME/read-back\""]
+    "#,
+    );
+    let info = home.run(&["open", "work"]);
+    let id = "pane-2";
+    home.run(&["component", "run", "voice", "--pane", "pane-1"]);
+    let key = |k| home.run(&["send", "-b", id, "--key", k]);
+    let state = || home.run(&["component", "ports", id])["state"].clone();
+    let signal = |kind| home.run(&["component", "signal", "pane-1", kind]);
+    let shows = |s: &str| {
+        home.run(&["component", "inspect", id])["text"]
+            .as_str()
+            .unwrap()
+            .contains(s)
+    };
+    until(|| state()["recording"] == false);
+    signal("record");
+    key("l");
+    until(|| shows("de"));
+    assert_eq!(state()["recording"], false);
+    key("r");
+    until(|| shows("Linked recording on"));
+    signal("record");
+    until(|| state()["recording"] == true);
+    signal("cancel");
+    until(|| state()["recording"] == false);
+    let (_, mut reader) = watch(&info, id, "partial");
+    reader
+        .get_ref()
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    signal("record");
+    until(|| state()["recording"] == true);
+    assert_eq!(next(&mut reader)["params"]["data"], "hello de");
+    signal("stop");
+    until(|| shows("Review before sending"));
+    assert!(state()["text"].is_null());
+    let prompt = home.run(&["component", "run", "prompt-builder", "--pane", id]);
+    for k in ["e", "x", "Enter", "Enter"] {
+        key(k);
+    }
+    until(|| state()["text"] == "hello dex");
+    let prompt = prompt["id"].as_str().unwrap();
+    until(|| {
+        home.run(&["component", "inspect", prompt])["text"]
+            .as_str()
+            .unwrap()
+            .contains("{{text}}")
+    });
+    for k in ["x", "Enter", "Enter"] {
+        home.run(&["send", "-b", prompt, "--key", k]);
+    }
+    until(|| {
+        home.run(&["component", "ports", prompt])["state"]["prompt"]
+            .as_str()
+            .is_some_and(|s| s.contains("hello dex"))
+    });
+    home.run(&["send", "-b", "pane-1", "read this"]);
+    key("s");
+    until(|| {
+        fs::read_to_string(home.0.path().join("read-back")).is_ok_and(|s| s.contains("read this"))
+    });
+}
+
+#[test]
+fn voice_selects_a_microphone_and_only_auto_publishes_final_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let dir = home.0.path();
+    for (name, script) in [
+        (
+            "pw-dump",
+            r#"echo '[{"info":{"props":{"media.class":"Audio/Source","node.name":"mic.usb","node.description":"Studio mic"}}}]'"#,
+        ),
+        (
+            "pw-record",
+            r#"echo "$@" > "$HOME/target"; yes voice | head -c 16000; sleep 30"#,
+        ),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    home.config(&format!(
+        r#"
+        font.size = 16
+        env.PATH = "{}:/usr/bin:/bin"
+        [voice]
+        provider = ["printf", "spoken words"]
+    "#,
+        dir.display()
+    ));
+    home.run(&["open", "work"]);
+    home.run(&["component", "run", "voice", "--pane", "pane-1"]);
+    let key = |k| home.run(&["send", "-b", "pane-2", "--key", k]);
+    let shows = |s: &str| {
+        home.run(&["component", "inspect", "pane-2"])["text"]
+            .as_str()
+            .unwrap()
+            .contains(s)
+    };
+    let state = || home.run(&["component", "ports", "pane-2"])["state"].clone();
+    key("?");
+    until(|| shows("Voice shortcuts"));
+    key("Esc");
+    key("m");
+    until(|| shows("Studio mic"));
+    key("Down");
+    key("Enter");
+    until(|| shows("Microphone · Studio mic"));
+    assert!(!dir.join("target").exists());
+    key("a");
+    until(|| shows("Auto-publish on"));
+    key("Space");
+    until(|| shows("spoken words"));
+    assert!(
+        fs::read_to_string(dir.join("target"))
+            .unwrap()
+            .contains("--target=mic.usb")
+    );
+    assert!(state()["text"].is_null());
+    key("Space");
+    until(|| state()["text"] == "spoken words");
+    key("Esc");
+    until(|| shows("Auto-publish off"));
 }

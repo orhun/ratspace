@@ -29,14 +29,56 @@ fn panel(buf: &mut Buffer, width: usize, height: u16) -> Rect {
     rect
 }
 
-pub(super) fn offline(buf: &mut Buffer, host: &str, accent: Color) {
-    let line = Line::from(vec![
-        "● Offline".fg(accent).bold(),
-        "  ".into(),
-        host.into(),
-    ]);
-    let area = panel(buf, line.width() + 4, 1);
-    line.centered().render(area, buf);
+pub(super) fn offline(
+    buf: &mut Buffer,
+    host: &str,
+    accent: Color,
+    restarted: bool,
+    shortcut: Option<&str>,
+) {
+    let width = usize::from(buf.area.width);
+    let status = if restarted {
+        "Session restarted"
+    } else {
+        "Reconnecting"
+    };
+    let mut title = Line::from(
+        if width >= status.len() {
+            status
+        } else {
+            "Offline"
+        }
+        .fg(accent)
+        .bold(),
+    );
+    if title.width() + 4 <= width {
+        title.spans.insert(0, "● ".fg(accent));
+    }
+    if title.width() + Line::from(host).width() + 4 <= width {
+        title.push_span("  ");
+        title.push_span(host);
+    }
+    let hint = if restarted {
+        Some(Line::from("Retry in Remotes".fg(MUTED)))
+    } else {
+        shortcut.map(|key| {
+            let mut line = Line::from(key.bold());
+            if line.width() + 7 <= width {
+                line.push_span("  Retry".fg(MUTED));
+            }
+            line
+        })
+    }
+    .filter(|line| buf.area.height >= 2 && line.width() <= width);
+    let w = title.width().max(hint.as_ref().map_or(0, Line::width));
+    let area = panel(buf, w + 4, if hint.is_some() { 2 } else { 1 });
+    let mut rows = area.rows();
+    if let Some(row) = rows.next() {
+        title.centered().render(row, buf);
+    }
+    if let (Some(hint), Some(row)) = (hint, rows.next()) {
+        hint.centered().render(row, buf);
+    }
 }
 
 pub(super) fn confirm(buf: &mut Buffer, host: Option<&str>, accent: Color) {
@@ -156,7 +198,26 @@ mod tests {
         let dialog = text(&buf);
         assert!(dialog.contains("Remove locally") && dialog.contains("Cancel"));
         assert!(!dialog.contains("Close on") && !dialog.contains('▀'));
-        offline(&mut buf, "lab", Color::Cyan);
-        assert!(text(&buf).contains("  ● Offline  lab  "));
+        offline(&mut buf, "lab", Color::Cyan, false, Some("Super+Shift+R"));
+        assert!(text(&buf).contains("● Reconnecting  lab"));
+        assert!(text(&buf).contains("Super+Shift+R  Retry"));
+    }
+
+    #[test]
+    fn reconnect_hint_never_clips_a_shortcut_or_suggests_retrying_a_replaced_session() {
+        let mut buf = background(12, 1);
+        offline(
+            &mut buf,
+            "server",
+            Color::Cyan,
+            false,
+            Some("Super+Shift+R"),
+        );
+        assert_eq!(text(&buf), "Reconnecting");
+        let mut buf = background(42, 4);
+        offline(&mut buf, "server", Color::Cyan, true, Some("Super+Shift+R"));
+        let dialog = text(&buf);
+        assert!(dialog.contains("Session restarted") && dialog.contains("Retry in Remotes"));
+        assert!(!dialog.contains("Super"));
     }
 }

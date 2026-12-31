@@ -15,9 +15,14 @@ impl State {
         self.resize_drag = None;
         self.floating_exit = None;
         self.tab_transition = None;
+        self.fullscreen_zoom = None;
         self.space.drag = None;
+        self.space.marquee = Default::default();
         self.space.handle = None;
+        self.space.widget_press = None;
         self.space.wire = None;
+        self.space.guides = Default::default();
+        self.space.last_header_click = None;
         self.space.snapshots = None;
         self.space.exits.clear();
         self.space.terminal_entrances.clear();
@@ -25,7 +30,9 @@ impl State {
         let entering = !self.space.visible;
         if entering {
             self.space.resize_anchor = None;
-            let (mux_cols, mux_rows) = self.terminal_size();
+            let (screen_cols, screen_rows) = self.terminal_size();
+            let area = self.work_area();
+            let (mux_cols, mux_rows) = (area.width, area.height);
             self.space.layout_size = (mux_cols, mux_rows);
             let mux = self
                 .multiplexer
@@ -143,8 +150,8 @@ impl State {
                     center = ((x + r) * 0.5, (y + b) * 0.5);
                 }
             }
-            let sx = f64::from(space_cols) / f64::from(mux_cols.max(1));
-            let sy = f64::from(space_rows) / f64::from(mux_rows.max(1));
+            let sx = f64::from(space_cols) / f64::from(screen_cols.max(1));
+            let sy = f64::from(space_rows) / f64::from(screen_rows.max(1));
             self.space.items.clear();
             self.space.x = center.0 - f64::from(space_cols) / 2.0;
             self.space.y = center.1 - f64::from(space_rows) / 2.0;
@@ -165,9 +172,11 @@ impl State {
                     } else {
                         None
                     }
+                    // Start off-tab windows inside the center cell. Starting on
+                    // its boundary rounds up or down as the first frame moves.
                     .unwrap_or((
-                        self.space.x + f64::from(space_cols) / 2.0,
-                        self.space.y + f64::from(space_rows) / 2.0,
+                        self.space.x.floor() + f64::from(space_cols / 2) + 0.5,
+                        self.space.y.floor() + f64::from(space_rows / 2) + 0.5,
                         1,
                         1,
                     ));
@@ -260,11 +269,7 @@ impl State {
             self.space.wheel_zoom_remainder = 0.0;
             self.space.exit_focus = self.space.focus.clone();
             let (cols, rows) = self.terminal_size();
-            let target = self
-                .multiplexer
-                .as_ref()
-                .unwrap()
-                .arrange(ratatui::layout::Rect::new(0, 0, cols, rows));
+            let target = self.multiplexer.as_ref().unwrap().arrange(self.work_area());
             for item in &mut self.space.items {
                 item.from = (item.x, item.y, item.width, item.height);
                 let pane = match &item.target {
@@ -380,9 +385,11 @@ impl State {
             if !finished {
                 self.space.camera_animation = Some(animation);
             }
-            if finished
-                || font_changed
-                || old_position != (self.space.x.floor(), self.space.y.floor())
+            // A simultaneous pane transition updates all placements below.
+            if self.space.transition.is_none()
+                && (finished
+                    || font_changed
+                    || old_position != (self.space.x.floor(), self.space.y.floor()))
             {
                 self.update_space_placements(false)?;
                 self.request_redraw();

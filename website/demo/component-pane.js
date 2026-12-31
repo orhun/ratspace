@@ -6,8 +6,11 @@ const colors = styles.map(([fg, bg, flags]) =>
 
 export function pane(name, initial, actions, update, aliases = {}) {
   const demo = document.querySelector('[data-example="' + name + '"]')
-  const id = name === 'processes-and-ports' ? 'processes' : name
+  if (!demo) return
+  const id = { 'processes-and-ports': 'processes', 'emoji-picker': 'emoji' }[name] ?? name
   const title = id === 'processes' ? 'Processes' : document.getElementById(name).textContent
+  demo.setAttribute('role', 'group')
+  demo.setAttribute('aria-label', title + ' example')
   demo.innerHTML = `
     <div class="sample-desktop">
       <svg viewBox="0 0 900 540" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
@@ -27,6 +30,7 @@ export function pane(name, initial, actions, update, aliases = {}) {
   terminal.firstElementChild.textContent = '⠿ ' + title + (project ? ' • ~/orbit' : '')
   let state = initial
   let width
+  let mounted = false
   let bindings = []
 
   function draw(next = state) {
@@ -34,6 +38,33 @@ export function pane(name, initial, actions, update, aliases = {}) {
     const view = aliases[state] || state
     const frame = frames[id][width][view]
     terminal.style.setProperty('--cols', width)
+    // Reserve the exact grid height so following a fragment never shifts the page.
+    grid.style.height = frame.rows.length + 'lh'
+    if (mounted) paint(frame, view)
+    bindings = actions(state)
+    const active = controls.contains(document.activeElement)
+    const previous = document.activeElement.dataset.key
+    controls.replaceChildren()
+    for (const [key, label, action] of bindings) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.key = key
+      if (key) {
+        const kbd = document.createElement('kbd')
+        kbd.textContent = ({ ' ': 'Space', ArrowDown: '↓', ArrowUp: '↑', ArrowRight: '→', ArrowLeft: '←', Escape: 'Esc' })[key] || key
+        button.append(kbd)
+      }
+      button.append(label)
+      button.onclick = () => apply(action)
+      controls.append(button)
+    }
+    if (active) {
+      const match = [...controls.children].find(button => button.dataset.key === previous) || controls.firstChild
+      match.focus({ preventScroll: true })
+    }
+  }
+
+  function paint(frame, view) {
     const lines = frame.rows.map((index, i) => {
       const row = document.createElement('div')
       for (const [x, style, text] of rows[index]) {
@@ -64,27 +95,6 @@ export function pane(name, initial, actions, update, aliases = {}) {
       grid.append(image)
     }
     update?.(lines, state, draw)
-    bindings = actions(state)
-    const active = controls.contains(document.activeElement)
-    const previous = document.activeElement.dataset.key
-    controls.replaceChildren()
-    for (const [key, label, action] of bindings) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.dataset.key = key
-      if (key) {
-        const kbd = document.createElement('kbd')
-        kbd.textContent = ({ ArrowDown: '↓', ArrowUp: '↑', ArrowRight: '→', ArrowLeft: '←', Escape: 'Esc' })[key] || key
-        button.append(kbd)
-      }
-      button.append(label)
-      button.onclick = () => apply(action)
-      controls.append(button)
-    }
-    if (active) {
-      const match = [...controls.children].find(button => button.dataset.key === previous) || controls.firstChild
-      match.focus({ preventScroll: true })
-    }
   }
 
   function apply(action) {
@@ -110,6 +120,14 @@ export function pane(name, initial, actions, update, aliases = {}) {
     width = cols
     draw()
   })
+  // Other components can update this pane's state before it enters the viewport.
+  const observer = new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) return
+    observer.disconnect()
+    mounted = true
+    if (width) draw()
+  }, { rootMargin: '350px 0px' })
+  observer.observe(demo)
   resize.observe(demo)
   return { draw, get state() { return state } }
 }

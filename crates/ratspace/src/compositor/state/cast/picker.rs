@@ -61,16 +61,20 @@ enum PickerKind {
 }
 
 pub(super) struct Picker {
+    portal: Option<Portal>,
+    step: Step,
+    point: Point,
+}
+
+struct Portal {
     tab: bool,
     kind: PickerKind,
     renderer: Option<RatatuiSmithay>,
     rect: Rect,
     selected: usize,
-    step: Step,
-    point: Point,
 }
 
-impl Drop for Picker {
+impl Drop for Portal {
     fn drop(&mut self) {
         match &mut self.kind {
             PickerKind::Cast { reply, .. } => {
@@ -91,7 +95,7 @@ impl Drop for Picker {
     }
 }
 
-impl Picker {
+impl Portal {
     fn portal_id(&self) -> Option<u64> {
         match self.kind {
             PickerKind::Cast { .. } => None,
@@ -158,12 +162,12 @@ impl Picker {
         renderer.draw(&cells, &(0..rows as u16).collect::<Vec<_>>(), None)
     }
 
-    fn hit(&self) -> Option<usize> {
-        if !self.rect.contains(self.point) {
+    fn hit(&self, point: Point) -> Option<usize> {
+        if !self.rect.contains(point) {
             return None;
         }
         let ch = self.renderer.as_ref()?.cell_pixel_size().1 as i32;
-        let y = (self.point.1 - self.rect.loc.y) / ch;
+        let y = (point.1 - self.rect.loc.y) / ch;
         let i = usize::try_from(y - FIRST).ok()?;
         let i = i + usize::from(!self.tab && i >= 1);
         (i < ITEMS.len()).then_some(i)
@@ -200,7 +204,7 @@ impl State {
     ) {
         if self.detached()
             || self.cast.picker.is_some()
-            || self.cast.pending_screenshot.is_some()
+            || self.cast.taking_screenshot()
             || self.cast.streams.len() >= 4
         {
             return;
@@ -225,9 +229,15 @@ impl State {
         let watch = Generic::new(reply.clone(), Interest::READ, Mode::Level);
         if handle
             .insert_source(watch, |_, peer, state| {
-                if state.cast.picker.as_ref().is_some_and(|p| {
-                    matches!(&p.kind, PickerKind::Cast { reply, .. } if Arc::ptr_eq(reply, peer))
-                }) {
+                if state
+                    .cast
+                    .picker
+                    .as_ref()
+                    .and_then(|p| p.portal.as_ref())
+                    .is_some_and(|p| {
+                        matches!(&p.kind, PickerKind::Cast { reply, .. } if Arc::ptr_eq(reply, peer))
+                    })
+                {
                     state.finish_picker(None);
                 }
                 Ok(PostAction::Remove)
@@ -236,7 +246,7 @@ impl State {
         {
             return;
         }
-        let mut picker = Box::new(Picker {
+        let mut portal = Portal {
             tab: !self.space.visible && self.tab_transition.is_none() && self.multiplexer.is_some(),
             kind: PickerKind::Cast {
                 client: client.id(),
@@ -245,18 +255,29 @@ impl State {
             renderer: Some(renderer),
             rect: Rect::default(),
             selected: 0,
-            step: Step::Menu,
-            point: self.current_physical_point(),
-        });
-        if picker.draw(self.output_size).is_err() {
+        };
+        if portal.draw(self.output_size).is_err() {
             return;
         }
         self.cast.grant = None;
         for stream in &mut self.cast.streams {
             stream.preview = false;
         }
+        self.begin_picker(Some(portal), Step::Menu);
+    }
+
+    pub(super) fn pick_screenshot_region(&mut self) {
+        self.begin_picker(None, Step::Region(None));
+    }
+
+    fn begin_picker(&mut self, portal: Option<Portal>, step: Step) {
         self.shell_key_repeat = None;
-        self.cast.picker = Some(picker);
+        self.cast.picker = Some(Box::new(Picker {
+            portal,
+            step,
+            point: self.current_physical_point(),
+        }));
+        let _ = self.sync_viewer_cursor();
         self.request_redraw();
     }
 
@@ -270,7 +291,7 @@ impl State {
             let _ = reply.try_send(ScreenshotReply::Cancelled);
             return;
         }
-        if self.detached() || self.cast.picker.is_some() || self.cast.pending_screenshot.is_some() {
+        if self.detached() || self.cast.picker.is_some() || self.cast.taking_screenshot() {
             let _ = reply.try_send(ScreenshotReply::Failed);
             return;
         }
@@ -282,7 +303,7 @@ impl State {
             let _ = reply.try_send(ScreenshotReply::Failed);
             return;
         };
-        let mut picker = Box::new(Picker {
+        let mut portal = Portal {
             tab: !self.space.visible && self.tab_transition.is_none() && self.multiplexer.is_some(),
             kind: PickerKind::Screenshot {
                 id,
@@ -291,21 +312,16 @@ impl State {
             renderer: Some(renderer),
             rect: Rect::default(),
             selected: 0,
-            step: Step::Menu,
-            point: self.current_physical_point(),
-        });
-        if picker.draw(self.output_size).is_err() {
-            if let PickerKind::Screenshot { reply, .. } = &mut picker.kind
+        };
+        if portal.draw(self.output_size).is_err() {
+            if let PickerKind::Screenshot { reply, .. } = &mut portal.kind
                 && let Some(tx) = reply.take()
             {
                 let _ = tx.try_send(ScreenshotReply::Failed);
             }
             return;
         }
-        self.shell_key_repeat = None;
-        self.cast.picker = Some(picker);
-        let _ = self.sync_viewer_cursor();
-        self.request_redraw();
+        self.begin_picker(Some(portal), Step::Menu);
     }
 
     pub(in crate::compositor::state) fn pick_color(
@@ -318,11 +334,11 @@ impl State {
             let _ = reply.try_send(ColorReply::Cancelled);
             return;
         }
-        if self.detached() || self.cast.picker.is_some() || self.cast.pending_screenshot.is_some() {
+        if self.detached() || self.cast.picker.is_some() || self.cast.taking_screenshot() {
             let _ = reply.try_send(ColorReply::Failed);
             return;
         }
-        let picker = Box::new(Picker {
+        let portal = Portal {
             tab: false,
             kind: PickerKind::PickColor {
                 id,
@@ -331,13 +347,8 @@ impl State {
             renderer: None,
             rect: Rect::default(),
             selected: 0,
-            step: Step::Color,
-            point: self.current_physical_point(),
-        });
-        self.shell_key_repeat = None;
-        self.cast.picker = Some(picker);
-        let _ = self.sync_viewer_cursor();
-        self.request_redraw();
+        };
+        self.begin_picker(Some(portal), Step::Color);
     }
 
     pub(in crate::compositor::state) fn cancel_portal_capture(&mut self, id: u64) {
@@ -345,36 +356,20 @@ impl State {
             .cast
             .picker
             .as_ref()
-            .is_some_and(|p| p.portal_id() == Some(id))
+            .and_then(|p| p.portal.as_ref())
+            .and_then(Portal::portal_id)
+            == Some(id)
         {
             self.finish_picker(None);
             let _ = self.sync_viewer_cursor();
-        } else if self
-            .cast
-            .pending_screenshot
-            .as_ref()
-            .is_some_and(|p| p.id == id)
-            && let Some(pending) = self.cast.pending_screenshot.take()
+        } else if let Some(PendingScreenshot::Portal {
+            id: pending, reply, ..
+        }) = &self.cast.screenshot
+            && *pending == id
         {
-            let _ = pending.reply.try_send(ScreenshotReply::Cancelled);
+            let _ = reply.try_send(ScreenshotReply::Cancelled);
+            self.cast.screenshot = None;
         }
-    }
-
-    pub(in crate::compositor::state) fn finish_pending_screenshot(&mut self) {
-        let Some(pending) = self.cast.pending_screenshot.take() else {
-            return;
-        };
-        let reply = match pending.source.bounds(self) {
-            Bounds::Visible(rect) => match self.read_front_pixels(rect) {
-                Ok(image) => ScreenshotReply::Captured(image),
-                Err(error) => {
-                    eprintln!("ratspace: screenshot capture: {error:#}");
-                    ScreenshotReply::Failed
-                }
-            },
-            Bounds::Gone | Bounds::Hidden => ScreenshotReply::Failed,
-        };
-        let _ = pending.reply.try_send(reply);
     }
 
     pub(crate) fn cast_panel(&self) -> Option<(&MemoryRenderBuffer, Rect)> {
@@ -382,18 +377,20 @@ impl State {
         if !matches!(p.step, Step::Menu) {
             return None;
         }
-        Some((p.renderer.as_ref()?.pixels(), p.rect))
+        let portal = p.portal.as_ref()?;
+        Some((portal.renderer.as_ref()?.pixels(), portal.rect))
     }
 
     pub(crate) fn cast_outline(&self) -> Option<Rect> {
         let p = self.cast.picker.as_ref()?;
         match p.step {
-            Step::Pane => {
-                let Bounds::Visible(rect) = self.pick_pane(p.point)?.bounds(self) else {
-                    return None;
-                };
-                Some(rect)
-            }
+            Step::Pane => match self.pick_pane(p.point)?.bounds(self) {
+                Bounds::Visible(rect) => Some(rect),
+                Bounds::Clipped(rect) if p.portal.as_ref().is_some_and(Portal::is_screenshot) => {
+                    Some(rect)
+                }
+                _ => None,
+            },
             Step::Region(Some(a)) => Some(region(a, p.point)),
             _ => None,
         }
@@ -413,10 +410,10 @@ impl State {
     }
 
     fn finish_color_pick(&mut self, point: Point) {
-        let Some(mut picker) = self.cast.picker.take() else {
+        let Some(mut portal) = self.cast.picker.take().and_then(|p| p.portal) else {
             return;
         };
-        if let PickerKind::PickColor { reply, .. } = &mut picker.kind
+        if let PickerKind::PickColor { reply, .. } = &mut portal.kind
             && let Some(tx) = reply.take()
         {
             let (w, h) = self.output_size;
@@ -442,41 +439,43 @@ impl State {
     }
 
     fn finish_picker(&mut self, source: Option<Source>) {
-        if let Some(mut picker) = self.cast.picker.take() {
-            match &mut picker.kind {
-                PickerKind::Cast { client, reply } => {
-                    if let Some(source) = source
-                        && matches!(source.bounds(self), Bounds::Visible(_))
-                        && (&**reply).write_all(&[1]).is_ok()
-                    {
-                        self.cast.grant = Some(Grant {
-                            client: client.clone(),
-                            expires: Instant::now() + std::time::Duration::from_secs(10),
-                            source,
-                            preview: self.cast.streams.is_empty(),
-                        });
-                    }
-                }
-                PickerKind::Screenshot { id, reply } => {
-                    if let Some(source) = source
-                        && let Some(tx) = reply.take()
-                    {
-                        if matches!(source.bounds(self), Bounds::Visible(_)) {
-                            // Capture after the next present so the picker UI and
-                            // selection outline are absent from the saved image.
-                            self.cast.pending_screenshot = Some(PendingScreenshot {
-                                id: *id,
-                                source,
-                                reply: tx,
-                            });
-                        } else {
-                            let _ = tx.try_send(ScreenshotReply::Failed);
-                        }
-                    }
-                }
-                PickerKind::PickColor { .. } => {}
+        let Some(mut picker) = self.cast.picker.take() else {
+            return;
+        };
+        self.request_redraw();
+        let Some(source) = source else {
+            if matches!(picker.step, Step::Region(Some(_))) {
+                self.cast.release_button = true;
             }
-            self.request_redraw();
+            return;
+        };
+        match picker.portal.as_mut().map(|p| &mut p.kind) {
+            None => self.cast.screenshot = Some(PendingScreenshot::Local(source)),
+            Some(PickerKind::Cast { client, reply }) => {
+                if matches!(source.bounds(self), Bounds::Visible(_))
+                    && (&**reply).write_all(&[1]).is_ok()
+                {
+                    self.cast.grant = Some(Grant {
+                        client: client.clone(),
+                        expires: Instant::now() + std::time::Duration::from_secs(10),
+                        source,
+                        preview: self.cast.streams.is_empty(),
+                    });
+                }
+            }
+            Some(PickerKind::Screenshot { id, reply }) => {
+                let Some(reply) = reply.take() else { return };
+                if source.screenshot_rect(self).is_some() {
+                    self.cast.screenshot = Some(PendingScreenshot::Portal {
+                        id: *id,
+                        source,
+                        reply,
+                    });
+                } else {
+                    let _ = reply.try_send(ScreenshotReply::Failed);
+                }
+            }
+            Some(PickerKind::PickColor { .. }) => {}
         }
     }
 
@@ -521,7 +520,9 @@ impl State {
             }
             return true;
         }
-        if matches!(p.step, Step::Menu) {
+        if matches!(p.step, Step::Menu)
+            && let Some(p) = p.portal.as_mut()
+        {
             match code {
                 36 | 104 => {
                     let selected = p.selected;
@@ -570,11 +571,12 @@ impl State {
                     .map_or(1., |o| o.current_scale().fractional_scale());
                 self.pointer_location = Some((p.point.0 as f64 / scale, p.point.1 as f64 / scale));
                 if matches!(p.step, Step::Menu) {
-                    if let Some(i) = p.hit()
-                        && p.selected != i
+                    if let Some(portal) = p.portal.as_mut()
+                        && let Some(i) = portal.hit(p.point)
+                        && portal.selected != i
                     {
-                        p.selected = i;
-                        let _ = p.draw(self.output_size);
+                        portal.selected = i;
+                        let _ = portal.draw(self.output_size);
                         self.request_redraw();
                     }
                 } else if !matches!(p.step, Step::Color) {
@@ -586,7 +588,7 @@ impl State {
                 match (&p.step, b.data.pressed) {
                     (Step::Menu, true) => {
                         self.cast.release_button = true;
-                        if let Some(i) = p.hit() {
+                        if let Some(i) = p.portal.as_ref().and_then(|menu| menu.hit(point)) {
                             self.pick_item(i);
                         } else {
                             self.finish_picker(None);
@@ -601,6 +603,7 @@ impl State {
                     (Step::Region(_), true) => p.step = Step::Region(Some(point)),
                     (Step::Region(Some(a)), false) => {
                         let rect = region(*a, point);
+                        p.step = Step::Region(None);
                         self.finish_picker(
                             (rect.size.w >= 2 && rect.size.h >= 2).then_some(Source::Region(rect)),
                         );

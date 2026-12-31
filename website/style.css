@@ -5,18 +5,35 @@
   font-display: swap;
 }
 
-:root {
+/* The live demos always show Ratspace's default desktop colors. */
+:root, .desktop, .workflow, .handoff {
   color-scheme: dark;
   --bg: #101727;
   --text: #edf3fa;
   --dim: #acbcd0;
   --gold: #ffca76;
+  color: var(--text);
+}
+:root {
   --line: #334159;
+  --link: #9dcafb;
+  --nav: #c7d4e4;
+  --heart: #ff9fb2;
   --mono: "DejaVu Sans Mono", "Liberation Mono", monospace;
   font: 18px/1.6 "Space Grotesk", sans-serif;
-  color: var(--text);
   background: var(--bg);
   scroll-behavior: smooth;
+}
+:root.light {
+  color-scheme: light;
+  --bg: #fff;
+  --text: #101c33;
+  --dim: #475b75;
+  --gold: #a45b00;
+  --line: #d7e0ed;
+  --link: #265d98;
+  --nav: #30455f;
+  --heart: #c03d67;
 }
 * { box-sizing: border-box }
 body, h1, h2, p, figure, pre { margin: 0 }
@@ -62,15 +79,21 @@ header, footer { justify-content: space-between; padding-block: 22px }
 .brand { color: var(--gold); z-index: 1 }
 .brand pre { font: bold clamp(4px, 1.4vw, 8px)/1.08 var(--mono); -webkit-text-stroke: .04em }
 nav, .links { gap: clamp(20px, 3vw, 42px); font-size: 16px; font-weight: 600 }
-nav { color: #c7d4e4 }
-.sponsor-link span { font-size: 1.35em; color: #ff9fb2; vertical-align: -.07em }
+nav { color: var(--nav) }
+.theme-toggle {
+  display: grid; place-items: center;
+  width: 40px; height: 40px; margin-inline: -9px; border-radius: 50%;
+}
+.theme-toggle:hover { background: color-mix(in srgb, currentColor 9%, transparent) }
+.light .theme-sun, :root:not(.light) .theme-moon { display: none }
+.sponsor-link span { font-size: 1.35em; color: var(--heart); vertical-align: -.07em }
 .hero {
   display: grid;
   grid-template-columns: 48% 52%;
   align-items: center;
   padding-block: clamp(24px, 4vw, 56px) clamp(32px, 4.5vw, 64px);
 }
-.eyebrow { color: #9dcafb; font: 13px/1.6 var(--mono); letter-spacing: .045em }
+.eyebrow { color: var(--link); font: 13px/1.6 var(--mono); letter-spacing: .045em }
 .spark { color: var(--gold); font-size: 1.3em; margin-right: .4em }
 h1, h2 { font-weight: 650; letter-spacing: -.062em; text-wrap: balance; line-height: 1.045 }
 h1 { margin-block: 24px; font-size: clamp(45px, 4.77vw, 71px) }
@@ -93,7 +116,7 @@ h2 { font-size: clamp(36px, 3.9vw, 56px); margin-block: 21px }
   width: fit-content;
   border-radius: 7px;
   padding: 14px 22px;
-  background: var(--gold);
+  background: #ffca76;
   color: #201b18;
   font-size: 16px;
   font-weight: 700;
@@ -138,6 +161,8 @@ h2 { font-size: clamp(36px, 3.9vw, 56px); margin-block: 21px }
 .powered a:hover { opacity: .8 }
 .ratatui-logo { filter: brightness(1.3) }
 .rust-logo { filter: invert(1) }
+.light .ratatui-logo { filter: brightness(0) }
+.light .rust-logo { filter: none }
 main > section:not(.hero) { padding-block: clamp(48px, 6vw, 88px) }
 .workflows {
   border-top: 1px solid var(--line);
@@ -147,15 +172,21 @@ main > section:not(.hero) { padding-block: clamp(48px, 6vw, 88px) }
 .workflows p + p { margin-top: 1em }
 .workflows p a { text-decoration: underline; text-underline-offset: .18em }
 .workflows figure { grid-area: 1 / 2 / 3 / 3; align-self: center }
-.workflows figcaption { text-align: right; font-size: 15px; color: #a2ceff; margin-top: 6px }
+.workflows figcaption { text-align: right; font-size: 15px; color: var(--link); margin-top: 6px }
 .workflows figcaption button { padding: 6px 0 }
-.more { width: fit-content; height: fit-content; color: #9dcafb; font-weight: 600; font-size: 16px }
+.more { width: fit-content; height: fit-content; color: var(--link); font-weight: 600; font-size: 16px }
 
-#first-look { max-width: 1000px }
-main#first-look { padding-block: 12px clamp(24px, 4vw, 56px) }
+main#first-look { max-width: 1000px; padding-block: 12px clamp(24px, 4vw, 56px) }
 #first-look iframe {
   display: block; width: 100%; aspect-ratio: 16 / 9;
   border: 1px solid var(--line); border-radius: 9px;
+}
+.videos {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(24px, 3vw, 44px);
+}
+@media (max-width: 740px) {
+  .videos { grid-template-columns: 1fr; max-width: 550px; gap: 32px }
 }
 
 .workflow {
@@ -234,7 +265,7 @@ main#first-look { padding-block: 12px clamp(24px, 4vw, 56px) }
 noscript img { width: 100% }
 #sponsor { border-top: 1px solid var(--line); text-align: center }
 #sponsor img { vertical-align: -.1em }
-#sponsor > svg { color: #ff9fb2 }
+#sponsor > svg { color: var(--heart) }
 #sponsor .links { justify-content: center; flex-wrap: wrap; gap: 14px; margin-top: 24px }
 .sponsor-button { background: #ffb1c1 }
 .sponsor-button:hover { background: #ffcddb }
@@ -273,10 +304,13 @@ footer { border-top: 1px solid var(--line); font: 14px var(--mono); color: var(-
   .workflow .body { padding: .7em .55em }
   .workflows figcaption { font-size: 13px; min-height: 3.2em }
 }
-@media (max-width: 380px) {
-  nav { gap: 10px }
-  .intro .eyebrow { letter-spacing: 0 }
+@media (max-width: 420px) {
+  .brand pre { font-size: 1.22vw }
+  nav { gap: 12px; font-size: clamp(12px, 3.5vw, 13px) }
   .sponsor-link span { display: none }
+}
+@media (max-width: 380px) {
+  .intro .eyebrow { letter-spacing: 0 }
   .links { gap: 10px; font-size: 13px }
 }
 @media (prefers-reduced-motion: reduce) {

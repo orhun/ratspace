@@ -5,12 +5,14 @@ use smithay::{
     backend::renderer::{
         ImportAll, ImportDma, ImportMem, Renderer, RendererSuper,
         element::{
-            Kind,
+            Id, Kind,
             memory::MemoryRenderBufferRenderElement,
+            solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             texture::TextureRenderElement,
             utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
         },
+        utils::CommitCounter,
     },
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
@@ -25,6 +27,8 @@ smithay::backend::renderer::element::render_elements! {
     Beam=smithay::backend::renderer::element::solid::SolidColorRenderElement,
     Terminal=MemoryRenderBufferRenderElement<R>,
     Window=RelocateRenderElement<crate::compositor::state::PaneWindowRenderElement<R>>,
+    ZoomTerminal=RescaleRenderElement<MemoryRenderBufferRenderElement<R>>,
+    ZoomWindow=RescaleRenderElement<crate::compositor::state::PaneWindowRenderElement<R>>,
     Thumbnail=Thumbnail<R>,
     Session=TextureRenderElement<<R as RendererSuper>::TextureId>,
     Layer=smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<R>,
@@ -41,12 +45,41 @@ where
     R::Error: std::error::Error + Send + Sync + 'static,
 {
     let mut elements = Vec::new();
+    #[cfg(feature = "lock")]
+    if let Some((pixels, size)) = state.lock_frame() {
+        let target = state
+            .output_geometry_size(output)
+            .context("unmapped lock output")?;
+        let source = Rectangle::from_size((f64::from(size.0), f64::from(size.1)).into());
+        // Never compose the session, cursor, or overlays behind a lock frame.
+        elements.push(OutputElement::Terminal(
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                (0., 0.),
+                pixels,
+                None,
+                Some(source),
+                Some(target),
+                Kind::Unspecified,
+            )
+            .context("upload lock surface")?,
+        ));
+        return Ok(elements);
+    }
     let transition = if state.viewing_session() {
         None
     } else {
         state.tab_transition()
     };
     let incoming_offset = transition.map_or(0, |(_, _, _, incoming)| incoming);
+    // Transform only the content. The pointer, notifications and panels stay fixed.
+    let zoom = state.fullscreen_zoom();
+    let terminal = |element| match zoom {
+        Some((anchor, factor)) => {
+            OutputElement::ZoomTerminal(RescaleRenderElement::from_element(element, anchor, factor))
+        }
+        None => OutputElement::Terminal(element),
+    };
     let memory = state.terminal_pixels();
     let gpu = state.gpu_frame();
     let terminal_element = if memory.is_some() || gpu.is_some() {
@@ -60,10 +93,6 @@ where
         let mut position = (f64::from(incoming_offset), 0.0);
         let mut opacity = state.session_opacity();
         if let Some(t) = state.detach_progress() {
-            use smithay::backend::renderer::{
-                element::{Id, solid::SolidColorRenderElement},
-                utils::CommitCounter,
-            };
             let (width, height, glow) = collapse(t);
             size.w = (f64::from(size.w) * width).round().max(1.) as i32;
             size.h = (f64::from(size.h) * height).round().max(1.) as i32;
@@ -112,7 +141,7 @@ where
             ))
         } else {
             let terminal_pixels = memory.context("missing terminal pixels")?;
-            Some(OutputElement::Terminal(
+            Some(terminal(
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
                     position,
@@ -136,6 +165,7 @@ where
     let scale = output.current_scale().fractional_scale();
     if let Some((pixels, rect)) = state
         .cast_panel()
+        .or_else(|| state.dictation_panel())
         .or_else(|| state.snapshot_panel().map(|p| (p.pixels, p.rect)))
     {
         elements.push(OutputElement::Terminal(
@@ -202,14 +232,25 @@ where
             ));
         }
     }
-    if let Some(rect) = state
+    let mut guide = |id: Id, rect| {
+        elements.push(OutputElement::Beam(SolidColorRenderElement::new(
+            id,
+            rect,
+            CommitCounter::default(),
+            [0.49, 0.78, 1., 1.],
+            Kind::Unspecified,
+        )));
+    };
+    state.alignment_guides(&mut guide);
+    state.selection_edges(guide);
+    let outline = state
         .cast_outline()
-        .or_else(|| state.snapshot_outline(scale))
-    {
-        use smithay::backend::renderer::{
-            element::{Id, solid::SolidColorRenderElement},
-            utils::CommitCounter,
-        };
+        .or_else(|| state.marquee_outline(scale))
+        .or_else(|| state.snapshot_outline(scale));
+    let map = state.minimap_overlay();
+    let opacity = map.map_or(1., |_| state.minimap_opacity());
+    if let Some(rect) = outline.or_else(|| state.minimap_outline()) {
+        let alpha = if outline.is_some() { 1. } else { opacity };
         let (x, y) = (rect.loc.x, rect.loc.y);
         let (w, h) = (rect.size.w, rect.size.h);
         let t = (2. * scale).round().max(1.) as i32;
@@ -223,10 +264,36 @@ where
                 Id::new(),
                 Rectangle::new((left, top).into(), (width, height).into()),
                 CommitCounter::default(),
-                [1., 0.78, 0.22, 1.],
+                [alpha, 0.78 * alpha, 0.22 * alpha, alpha],
                 Kind::Unspecified,
             )));
         }
+    }
+    if let Some((pixels, rect)) = map {
+        elements.extend(
+            state
+                .minimap_windows(renderer, scale, opacity)
+                .into_iter()
+                .map(|element| {
+                    OutputElement::Window(RelocateRenderElement::from_element(
+                        element,
+                        (0, 0),
+                        Relocate::Relative,
+                    ))
+                }),
+        );
+        elements.push(OutputElement::Terminal(
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                rect.loc.to_f64(),
+                pixels,
+                Some(opacity),
+                None,
+                Some(rect.size.to_f64().to_logical(scale).to_i32_ceil()),
+                Kind::Unspecified,
+            )
+            .context("upload workspace minimap")?,
+        ));
     }
     let mut meteor = state
         .render_meteor(renderer, output)
@@ -312,7 +379,7 @@ where
         elements.push(OutputElement::Terminal(
             MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
-                (offset as f64, state.animated_bar_y(height, opacity)),
+                (offset as f64, state.animated_notice_y(height, opacity)),
                 pixels,
                 Some(opacity),
                 Some(smithay::utils::Rectangle::new(
@@ -343,6 +410,11 @@ where
     }
     // Application surfaces render above their pane terminals.
     elements.extend(app_elements.into_iter().map(|element| {
+        if let Some((anchor, factor)) = zoom {
+            return OutputElement::ZoomWindow(RescaleRenderElement::from_element(
+                element, anchor, factor,
+            ));
+        }
         OutputElement::Window(RelocateRenderElement::from_element(
             element,
             (incoming_offset, 0),
@@ -353,7 +425,7 @@ where
         state
             .render_font_layers(renderer, incoming_offset, false)?
             .into_iter()
-            .map(OutputElement::Terminal),
+            .map(terminal),
     );
     elements.extend(meteor);
     elements.extend(terminal_element);

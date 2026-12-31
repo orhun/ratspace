@@ -1,13 +1,15 @@
 //! The seat owns one clipboard shared by terminals and Wayland clients.
+mod history;
+mod screenshot;
 mod staged;
 mod transfer;
 mod viewer;
 
 use super::State;
-use crate::{
-    clipboard_history::SharedHistory, multiplexer::PaneId, notifications::appearance::Kind,
-};
+use crate::{multiplexer::PaneId, notifications::appearance::Kind};
 use anyhow::Result;
+pub(super) use history::History;
+pub(crate) use history::{Preview, SharedHistory};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use smithay::{
     backend::{renderer::gles::GlesRenderer, winit::WinitGraphicsBackend},
@@ -28,7 +30,7 @@ use smithay::{
 use std::{cell::RefCell, os::fd::OwnedFd, rc::Rc, sync::Arc};
 use transfer::{Destination, Input, Worker};
 
-const TEXT_TYPES: &[&str] = &[
+pub(super) const TEXT_TYPES: &[&str] = &[
     "text/plain;charset=utf-8",
     "text/plain",
     "UTF8_STRING",
@@ -53,13 +55,17 @@ fn is_sensitive(types: &[String]) -> bool {
 #[derive(Clone)]
 pub(crate) enum Offer {
     Text(Arc<str>),
+    Png(Arc<[u8]>),
     Host,
 }
 
 enum Message {
+    Screenshot(u64, Result<screenshot::Encoded>),
+    Png(u64, Arc<[u8]>),
+    Paste(PaneId, u64, String),
+    Image(PaneId, u64, Result<Arc<[u8]>>),
     Copied(u64),
     Share(u64, Arc<str>),
-    Paste(PaneId, String),
     NotSaved(String),
 }
 
@@ -68,7 +74,9 @@ pub(super) struct Clipboard {
     ext: ext_data_control::DataControlState,
     staged: staged::Staged,
     client_type: Option<String>,
+    image_type: Option<String>,
     generation: u64,
+    saving_screenshot: bool,
     sender: channel::Sender<Message>,
     worker: Worker,
     pub(super) history: Option<SharedHistory>,
@@ -89,7 +97,35 @@ impl Clipboard {
         event_loop
             .handle()
             .insert_source(receiver, |event, _, state| match event {
-                channel::Event::Msg(Message::Paste(id, text)) => state.paste_text(id, &text),
+                channel::Event::Msg(Message::Png(generation, png))
+                    if state.clipboard.generation == generation =>
+                {
+                    state.copy_png(png)
+                }
+                channel::Event::Msg(Message::Screenshot(generation, result)) => {
+                    state.finish_screenshot(generation, result);
+                }
+                channel::Event::Msg(Message::Image(id, generation, result))
+                    if state.clipboard.generation == generation
+                        && state.paste_target_active(id) =>
+                {
+                    match result {
+                        Ok(data) => {
+                            state.drop_file(id, crate::api::server::files::Payload::Image(data))
+                        }
+                        Err(e) => state.notify(
+                            crate::notifications::appearance::Kind::Warning,
+                            "Paste failed",
+                            e.to_string(),
+                            Some(id),
+                        ),
+                    }
+                }
+                channel::Event::Msg(Message::Paste(id, generation, text))
+                    if state.clipboard.generation == generation =>
+                {
+                    state.paste_text(id, &text)
+                }
                 channel::Event::Msg(Message::NotSaved(reason)) => {
                     state.notify(
                         Kind::Warning,
@@ -124,7 +160,9 @@ impl Clipboard {
             ext: ext_data_control::DataControlState::new::<State, _>(display, None, |_| true),
             staged: Default::default(),
             client_type: None,
+            image_type: None,
             generation: 0,
+            saving_screenshot: false,
             worker: Worker::new(sender.clone(), history.clone())?,
             history,
             history_open_error,
@@ -210,15 +248,32 @@ impl State {
         }
     }
 
+    pub(super) fn offer_host_selection(&mut self, png: bool, text: bool) {
+        if self.clipboard.viewer && self.clipboard.host_focused && (png || text) {
+            let mut types = Vec::new();
+            if png {
+                types.push("image/png".into());
+            }
+            if text {
+                types.extend(TEXT_TYPES.iter().map(|ty| ty.to_string()));
+            }
+            self.set_offer(Offer::Host, types);
+        }
+    }
+
     fn offer(&mut self, offer: Offer) {
+        let types = match &offer {
+            Offer::Png(_) => vec!["image/png".into()],
+            _ => TEXT_TYPES.iter().map(|ty| ty.to_string()).collect(),
+        };
+        self.set_offer(offer, types);
+    }
+
+    fn set_offer(&mut self, offer: Offer, types: Vec<String>) {
         self.clipboard.generation = self.clipboard.generation.wrapping_add(1);
         self.clipboard.client_type = None;
-        set_data_device_selection(
-            &self.display_handle,
-            &self.seat,
-            TEXT_TYPES.iter().map(|ty| ty.to_string()).collect(),
-            offer,
-        );
+        self.clipboard.image_type = None;
+        set_data_device_selection(&self.display_handle, &self.seat, types, offer);
     }
 
     pub(super) fn accept_clipboard(&mut self, text: String) {
@@ -232,7 +287,19 @@ impl State {
         self.clipboard.host_focused && !self.viewing_session()
     }
 
-    pub(super) fn offer_text(&mut self, text: Arc<str>) {
+    /// Keep one-use credentials out of history and remote clipboard sync.
+    pub(super) fn copy_invitation(&mut self, text: Arc<str>) {
+        if self.exports_copies() {
+            self.clipboard
+                .worker
+                .transfer(Input::Text(text.clone()), Destination::Host);
+        }
+        let mut types: Vec<_> = TEXT_TYPES.iter().map(|ty| ty.to_string()).collect();
+        types.push(PASSWORD_MANAGER_HINT.into());
+        self.set_offer(Offer::Text(text), types);
+    }
+
+    fn offer_text(&mut self, text: Arc<str>) {
         let export = self.exports_copies();
         self.clipboard.worker.transfer(
             Input::Text(text.clone()),
@@ -269,7 +336,7 @@ impl State {
         self.copy_text(text);
     }
 
-    pub(super) fn copy_text(&mut self, text: String) {
+    pub(super) fn copy_text(&mut self, text: impl Into<Arc<str>>) {
         let text: Arc<str> = text.into();
         self.publish_clipboard(text.clone());
         self.offer_text(text);
@@ -282,17 +349,38 @@ impl State {
         let offer = current_data_device_selection_userdata(&self.seat).map(|offer| offer.clone());
         match offer {
             Some(Offer::Text(text)) => self.paste_text(id, &text),
-            Some(Offer::Host) if self.clipboard.host_focused => self
-                .clipboard
-                .worker
-                .transfer(Input::Host, Destination::Terminal(id)),
-            None => self.read_client(Destination::Terminal(id)),
+            Some(Offer::Host) if self.clipboard.host_focused => {
+                if let Some(reader) =
+                    self.viewer_clipboard_stream(crate::session::wire::Reply::ReadPaste)
+                {
+                    self.clipboard.worker.transfer(
+                        Input::Client(reader),
+                        Destination::Paste(id, self.clipboard.generation),
+                    );
+                } else {
+                    self.clipboard.worker.transfer(
+                        Input::Host,
+                        Destination::Terminal(id, self.clipboard.generation),
+                    );
+                }
+            }
+            Some(Offer::Png(bytes)) => {
+                self.drop_file(id, crate::api::server::files::Payload::Image(bytes))
+            }
+            None if self.clipboard.image_type.is_some() => {
+                self.read_client(Destination::Image(id, self.clipboard.generation))
+            }
+            None => self.read_client(Destination::Terminal(id, self.clipboard.generation)),
             _ => {}
         }
     }
 
     fn read_client(&mut self, destination: Destination) {
-        let Some(mime) = self.clipboard.client_type.clone() else {
+        let mime = match destination {
+            Destination::Image(..) => &self.clipboard.image_type,
+            _ => &self.clipboard.client_type,
+        };
+        let Some(mime) = mime.clone() else {
             return;
         };
         let Ok((reader, writer)) = std::os::unix::net::UnixStream::pair() else {
@@ -306,19 +394,32 @@ impl State {
         }
     }
 
+    fn paste_target_active(&self, id: PaneId) -> bool {
+        !self.detached()
+            && !self.viewing_session()
+            && self.focused_pane_id() == Some(id)
+            && (self.clipboard.host_focused
+                || (self.clipboard.backend.is_none() && !self.clipboard.viewer))
+    }
+
     fn paste_text(&mut self, id: PaneId, text: &str) {
-        if text.is_empty()
-            || self.viewing_session()
-            || self.focused_pane_id() != Some(id)
-            || (self.clipboard.backend.is_some() && !self.clipboard.host_focused)
-        {
+        if text.is_empty() || !self.paste_target_active(id) {
             return;
         }
         let Some(pane) = self.multiplexer.as_mut().and_then(|mux| mux.pane_mut(id)) else {
             return;
         };
         let Some(terminal) = pane.terminal_mut() else {
-            pane.component_event(crossterm::event::Event::Paste(text.to_owned()));
+            if !pane.component_event(crossterm::event::Event::Paste(text.to_owned()))
+                && pane.remote().is_some()
+            {
+                self.notify(
+                    crate::notifications::appearance::Kind::Warning,
+                    "Paste failed",
+                    "Check the connection or send large text as a file",
+                    Some(id),
+                );
+            }
             return;
         };
         if terminal.vi_paste(text) {
@@ -355,6 +456,10 @@ impl SelectionHandler for State {
         self.clipboard.generation = self.clipboard.generation.wrapping_add(1);
         let types = source.map_or_else(Vec::new, |source| source.mime_types());
         self.clipboard.client_type = preferred_type(&types);
+        self.clipboard.image_type = ["image/png", "image/jpeg", "image/webp"]
+            .iter()
+            .find_map(|m| types.iter().find(|t| t.eq_ignore_ascii_case(m)))
+            .cloned();
         if self.clipboard.client_type.is_some() && !is_sensitive(&types) {
             // Smithay installs the new selection after returning from this callback.
             let _ = self
@@ -367,7 +472,7 @@ impl SelectionHandler for State {
     fn send_selection(
         &mut self,
         target: SelectionTarget,
-        _: String,
+        mime: String,
         fd: OwnedFd,
         _: Seat<Self>,
         offer: &Offer,
@@ -376,9 +481,17 @@ impl SelectionHandler for State {
             return;
         }
         let input = match offer {
-            Offer::Host if !self.viewing_session() && self.clipboard.host_focused => Input::Host,
+            Offer::Host if !self.viewing_session() && self.clipboard.host_focused => {
+                if mime == "image/png" {
+                    self.request_host_png(fd);
+                    return;
+                }
+                Input::Host
+            }
             Offer::Host => return,
+            Offer::Text(_) if mime == PASSWORD_MANAGER_HINT => Input::Text("secret".into()),
             Offer::Text(text) => Input::Text(text.clone()),
+            Offer::Png(bytes) => Input::Bytes(bytes.clone()),
         };
         self.clipboard
             .worker

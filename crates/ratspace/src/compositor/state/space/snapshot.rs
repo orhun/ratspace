@@ -95,6 +95,7 @@ impl State {
                 if names.contains(&frame.name) {
                     self.space.track_snapshot(
                         frame.name,
+                        frame.restored_tab,
                         frame.panes.into_iter().filter(|&id| mux.pane(id).is_some()),
                     );
                 }
@@ -149,6 +150,7 @@ impl super::Space {
     pub(in crate::compositor::state) fn track_snapshot(
         &mut self,
         name: crate::session::Name,
+        mut restored_tab: Option<crate::multiplexer::PaneId>,
         ids: impl Iterator<Item = crate::multiplexer::PaneId>,
     ) {
         let mut panes: Vec<_> = ids.collect();
@@ -159,13 +161,17 @@ impl super::Space {
         }
         // Only retire fully enclosed live frames. Partial overlaps stay independent.
         self.frames.retain(|frame| {
-            frame
-                .panes
-                .iter()
-                .any(|id| panes.binary_search(id).is_err())
+            let enclosed = frame.panes.iter().all(|id| panes.binary_search(id).is_ok());
+            if enclosed && frame.name == name && restored_tab.is_none() {
+                restored_tab = frame.restored_tab;
+            }
+            !enclosed
         });
-        self.frames
-            .push(crate::session::store::SnapshotFrame { name, panes });
+        self.frames.push(crate::session::store::SnapshotFrame {
+            name,
+            restored_tab,
+            panes,
+        });
     }
 
     /// The top edge doubles as the handle. Hit-test in the same whole cells
@@ -232,9 +238,9 @@ mod tests {
         let b = PaneId::from_external(2).unwrap();
         let c = PaneId::from_external(3).unwrap();
         let d = PaneId::from_external(4).unwrap();
-        space.track_snapshot("first".parse().unwrap(), [a, b].into_iter());
-        space.track_snapshot("other".parse().unwrap(), [c, d].into_iter());
-        space.track_snapshot("larger".parse().unwrap(), [c, b, a].into_iter());
+        space.track_snapshot("first".parse().unwrap(), None, [a, b].into_iter());
+        space.track_snapshot("other".parse().unwrap(), None, [c, d].into_iter());
+        space.track_snapshot("larger".parse().unwrap(), None, [c, b, a].into_iter());
         assert_eq!(space.frames.len(), 2);
         assert_eq!(space.frames[0].name.as_str(), "other");
         assert_eq!(space.frames[1].panes, [a, b, c]);
@@ -260,7 +266,7 @@ mod tests {
             s.snapshot_bounds(s.frames[0].panes.iter().copied())
                 .unwrap()
         };
-        space.track_snapshot("pair".parse().unwrap(), [a, b].into_iter());
+        space.track_snapshot("pair".parse().unwrap(), None, [a, b].into_iter());
         assert_eq!(
             bounds(&space),
             Bounds {
@@ -283,7 +289,7 @@ mod tests {
                 bottom: 29
             }
         );
-        space.track_snapshot("again".parse().unwrap(), [b, a].into_iter());
+        space.track_snapshot("again".parse().unwrap(), None, [b, a].into_iter());
         assert_eq!(space.frames.len(), 1);
         assert_eq!(space.frames[0].name.as_str(), "again");
         assert_eq!(space.snapshot_header((-4.5, 4.9)), Some([a, b].as_slice()));

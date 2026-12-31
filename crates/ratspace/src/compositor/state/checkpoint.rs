@@ -6,6 +6,17 @@ use std::time::Instant;
 
 impl State {
     pub(in crate::compositor) fn restore_desktop(&mut self, saved: Desktop) -> Result<bool> {
+        self.restore_with(saved, Default::default())
+    }
+
+    pub(in crate::compositor) fn restore_with(
+        &mut self,
+        saved: Desktop,
+        mut existing: std::collections::BTreeMap<
+            crate::multiplexer::PaneId,
+            crate::multiplexer::Pane,
+        >,
+    ) -> Result<bool> {
         let Some(layout) = saved.layout else {
             return Ok(false);
         };
@@ -13,9 +24,13 @@ impl State {
             .as_mut()
             .context("missing renderer")?
             .set_font_size(saved.space.grid_font.unwrap_or(saved.font))?;
-        self.multiplexer = Some(layout.restore(&self.host, self.terminal_size(), |rect| {
-            self.pane_style.inner_area(rect)
-        })?);
+        self.restore_imports(saved.imports, &mut existing)?;
+        self.multiplexer = Some(layout.restore(
+            &self.host,
+            self.terminal_size(),
+            existing,
+            |rect| self.pane_style.inner_area(rect),
+        )?);
         self.resize_terminal()?;
         self.restore_space(saved.space, saved.font)?;
         self.request_redraw();
@@ -38,12 +53,21 @@ impl State {
     }
 
     pub(in crate::compositor) fn save_desktop(&mut self, save: Save) -> Result<()> {
+        let desktop = self.desktop()?;
+        self.checkpoints
+            .as_mut()
+            .context("session checkpoint writer unavailable")?
+            .submit(desktop, save)
+    }
+
+    pub(in crate::compositor) fn desktop(&self) -> Result<Desktop> {
         let font = self
             .terminal_renderer
             .as_ref()
             .context("missing renderer")?
             .font_size();
-        let desktop = Desktop {
+        Ok(Desktop {
+            imports: self.saved_imports(),
             version: store::VERSION,
             size: self.output_size,
             font: if self.space.visible {
@@ -51,12 +75,11 @@ impl State {
             } else {
                 font
             },
-            layout: self.multiplexer.as_ref().and_then(|mux| mux.save_layout()),
+            layout: self
+                .multiplexer
+                .as_ref()
+                .and_then(|mux| mux.save_layout(self.splash_tool)),
             space: self.save_space(font),
-        };
-        self.checkpoints
-            .as_mut()
-            .context("session checkpoint writer unavailable")?
-            .submit(desktop, save)
+        })
     }
 }

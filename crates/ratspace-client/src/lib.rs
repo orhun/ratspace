@@ -9,13 +9,14 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     path::Path,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
 
+mod latency;
 mod ssh;
-pub use ssh::{SSH_RATSPACE, Target, ssh, ssh_command};
+pub use ssh::{SSH_RATSPACE, Target, pairing_command, ssh, ssh_command};
 
 /// Upgrade only a local, owner-private socket. SSH and P2P use a restricted
 /// session bridge, never an unrestricted proxy to the local JSON API.
@@ -26,13 +27,27 @@ pub fn local(path: &Path) -> Result<UnixStream> {
 }
 
 #[derive(Clone)]
-pub struct Sender(mpsc::SyncSender<Packet>);
+pub struct Sender(mpsc::SyncSender<Packet>, Arc<latency::Probe>);
 
 impl Sender {
+    /// Round trip on this connection, including time queued at the host.
+    pub fn latency_ms(&self) -> Option<u64> {
+        self.1.milliseconds()
+    }
+
     pub fn packet(&self, packet: Packet) -> Result<()> {
-        self.0
-            .try_send(packet)
-            .map_err(|_| anyhow::anyhow!("session disconnected or input queue full"))
+        // Reject malformed/oversized packets before they reach the writer.
+        // A failed paste must never tear down the rest of the session.
+        ensure!(
+            packet.bytes.len() <= packet.kind.limit(),
+            "session packet too large"
+        );
+        self.0.try_send(packet).map_err(|error| match error {
+            mpsc::TrySendError::Disconnected(_) => {
+                std::io::Error::from(std::io::ErrorKind::NotConnected).into()
+            }
+            mpsc::TrySendError::Full(_) => anyhow::anyhow!("session input queue full"),
+        })
     }
 
     pub fn send(
@@ -103,23 +118,29 @@ impl Client {
         wire::hello(&mut stream, capabilities).map_err(handshake_error)?;
         stream.set_read_timeout(None)?;
         let (tx, rx) = mpsc::sync_channel::<Packet>(256);
+        let probe = Arc::new(latency::Probe::new());
+        let monitor = probe.clone();
         let mut writer = BufWriter::new(stream.try_clone()?);
         thread::Builder::new()
             .name("session-input".into())
             .spawn(move || {
-                for packet in rx {
-                    if packet.write(&mut writer).is_err() {
-                        break;
-                    }
-                }
+                let _ = monitor.write(rx, &mut writer);
                 let _ = writer.get_ref().shutdown(Shutdown::Both);
             })?;
         Ok(Self {
             stream,
             scratch: vec![],
-            sender: Sender(tx),
+            sender: Sender(tx, probe),
             capabilities,
         })
+    }
+
+    /// Enable round-trip measurements and detect stalled transports.
+    pub fn monitor(&self) -> Result<()> {
+        if self.capabilities & wire::LATENCY != 0 {
+            self.sender.packet(Packet::new(Kind::Ping, 0, vec![]))?;
+        }
+        Ok(())
     }
 
     pub fn socket(&self) -> &UnixStream {
@@ -129,6 +150,9 @@ impl Client {
     /// Acknowledge grids only after the UI consumes them.
     pub fn receive(&mut self) -> Result<Change> {
         let packet = Packet::read(&mut self.stream)?;
+        if packet.kind == Kind::Ping {
+            self.sender.1.reply(packet.pane);
+        }
         Ok(match packet.kind {
             Kind::Workspace => {
                 let workspace: Workspace = serde_json::from_slice(&packet.bytes)?;
@@ -165,5 +189,23 @@ fn partial_hello_reports_a_closed_handshake() {
     assert!(
         error.contains("closed before the session handshake"),
         "{error}"
+    );
+}
+
+#[test]
+fn oversized_input_does_not_break_subsequent_keys() {
+    let (stream, mut peer) = UnixStream::pair().unwrap();
+    wire::hello(&mut peer, wire::CAPABILITIES).unwrap();
+    let client = Client::connect(stream).unwrap();
+    wire::negotiate(&mut peer, wire::CAPABILITIES).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let paste = Event::Paste("x".repeat(wire::MAX_CONTROL));
+    assert!(client.sender.input(1, &paste).is_err());
+    client.sender.input(1, &Event::Paste("ok".into())).unwrap();
+    let packet = Packet::read(&mut peer).unwrap();
+    assert_eq!(packet.kind, Kind::Input);
+    assert_eq!(
+        packet.bytes,
+        serde_json::to_vec(&Event::Paste("ok".into())).unwrap()
     );
 }
