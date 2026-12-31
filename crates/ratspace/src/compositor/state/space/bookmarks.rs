@@ -292,7 +292,12 @@ impl State {
                             - (bounds.top + bounds.bottom + 1) as f64 / 2.)
                             .round(),
                     );
-                    self.move_space_panes(&menu.carry, delta);
+                    if self.move_space_panes(&menu.carry, delta)
+                        && let Err(e) = self.update_space_placements(false)
+                    {
+                        self.stop_with_error(e.context("carry panes to bookmark"));
+                        return;
+                    }
                     self.schedule_save();
                 }
                 self.visit_bookmark(menu.selected - 1);
@@ -389,6 +394,15 @@ impl State {
         }
         if !self.space.visible || self.fullscreen.is_some() {
             return Err(RpcError::invalid("switch to Space first"));
+        }
+        // A CLI change could invalidate the selected index before Enter.
+        if self
+            .space
+            .bookmark_menu
+            .as_ref()
+            .is_some_and(|m| m.actions.is_none())
+        {
+            return Err(RpcError::invalid("close the bookmarks menu first"));
         }
         self.stop_tour(false);
         let name: Name = serde_json::from_value(req.params["name"].clone())
