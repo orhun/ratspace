@@ -56,9 +56,41 @@ struct FrameStats {
     unchanged: u64,
     backpressured: u64,
     render_us: u64,
+    max_render_us: u64,
+    missed_budget: u64,
+    slow_ticks: u64,
+    max_tick_us: u64,
+    #[serde(skip)]
+    last_warning: Option<Instant>,
 }
 
 impl State {
+    /// Exclude calloop's blocking wait from frame timing. Aggregate on the
+    /// existing stats path, and rate-limit diagnostics on severely slow ticks.
+    pub(in crate::compositor) fn note_tick(&mut self, start: Instant) {
+        let Some(peer) = &mut self.attachment else {
+            return;
+        };
+        let elapsed = start.elapsed().as_micros() as u64;
+        let stats = &mut peer.stats;
+        stats.max_tick_us = stats.max_tick_us.max(elapsed);
+        if elapsed >= 16_667 {
+            stats.slow_ticks += 1;
+            if elapsed >= 50_000
+                && stats
+                    .last_warning
+                    .is_none_or(|t| start.saturating_duration_since(t) >= Duration::from_secs(10))
+            {
+                stats.last_warning = Some(start);
+                eprintln!(
+                    "ratspace: compositor tick took {} ms ({} slow ticks)",
+                    elapsed / 1000,
+                    stats.slow_ticks
+                );
+            }
+        }
+    }
+
     pub(in crate::compositor::state) fn viewer_clipboard_stream(
         &self,
         reply: Reply,
@@ -589,7 +621,13 @@ impl State {
             let pending = surface.borrow_mut().present(self, output, &peer.socket)?;
             let peer = self.attachment.as_mut().unwrap();
             peer.pending = pending;
-            peer.stats.render_us += start.elapsed().as_micros() as u64;
+            let elapsed = start.elapsed().as_micros() as u64;
+            peer.stats.render_us += elapsed;
+            peer.stats.max_render_us = peer.stats.max_render_us.max(elapsed);
+            let mhz = peer.refresh_mhz.min(u32::from(self.max_fps) * 1000).max(1);
+            if elapsed > 1_000_000_000 / u64::from(mhz) {
+                peer.stats.missed_budget += 1;
+            }
             if pending {
                 peer.stats.sent += 1;
                 self.presented_masks();

@@ -235,6 +235,7 @@ impl Compositor {
                     self.state.animate_splash()?;
                     self.state.animate_notifications(now);
                     self.state.publish_api_events();
+                    self.state.note_tick(now);
                     next_tick = now + Duration::from_millis(8);
                 }
                 next = Some(panes.map_or(next_tick, |due| due.min(next_tick)));
