@@ -425,6 +425,7 @@ impl State {
                 | "component.disconnect"
                 | "component.scope"
         ) {
+            self.stop_tour(false);
             self.schedule_save();
         }
         match request.method.as_str() {
@@ -486,6 +487,10 @@ impl State {
                 {"method":"session.delete", "description":"Stop this session and discard its checkpoint"},
                 {"method":"session.rename", "description":"Rename this running session and its checkpoint (name, new_name)"},
                 {"method":"session.get", "description":"Inspect this session"},
+                {"method":"tour.list","description":"Preview a Space tour route"},
+                {"method":"tour.start","description":"Play a Space tour"},
+                {"method":"tour.stop","description":"Stop the tour and return to the starting view"},
+                {"method":"tour.status","description":"Read the current tour stop"},
                 {"method":"bookmark.list","description":"List Space camera bookmarks"},
                 {"method":"bookmark.save","description":"Name the current Space view"},
                 {"method":"bookmark.go","description":"Fly to a saved view"},
@@ -569,6 +574,7 @@ impl State {
                 {"method":"app.focus", "description":"Focus a graphical app"},
                 {"method":"events.subscribe", "description":"Subscribe to workspace snapshots"}
             ])),
+            "tour.start" | "tour.list" | "tour.stop" | "tour.status" => self.tour_request(request),
             "bookmark.save" | "bookmark.list" | "bookmark.go" | "bookmark.delete" => {
                 self.bookmark_request(request)
             }

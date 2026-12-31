@@ -43,6 +43,12 @@ impl State {
             self.update_space_zoom()?;
             self.animate_space()?;
         }
+        if self.space.tour.is_some()
+            && let Err(err) = self.tick_tour(now)
+        {
+            self.stop_tour(false);
+            self.notify(Kind::Warning, "Tour stopped", err.to_string(), None);
+        }
         self.sync_minimap(now);
         if self.fullscreen.is_none()
             && (self.space_sky() || self.empty_tab_sky())

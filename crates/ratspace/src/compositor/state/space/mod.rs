@@ -17,6 +17,7 @@ mod marquee;
 mod organize;
 mod placement;
 mod snapshot;
+mod tour;
 mod view;
 
 /// Add space at each split without changing the size of the terminal screens.
@@ -170,6 +171,7 @@ pub(in crate::compositor) struct Space {
     pub(super) widget_press: Option<(links::Handle, (f64, f64))>,
     pub(in crate::compositor) widgets: super::api::widgets::Widgets,
     pub(in crate::compositor) bookmarks: Vec<crate::session::store::Bookmark>,
+    pub(super) tour: Option<tour::Tour>,
     pub(super) bookmark_menu: Option<bookmarks::Menu>,
     pub(super) snapshots: Option<super::workflows::selection::Selection>,
     pub(in crate::compositor) frames: Vec<crate::session::store::SnapshotFrame>,

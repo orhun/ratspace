@@ -7,6 +7,7 @@ mod remotes;
 mod session;
 mod snapshots;
 mod table;
+mod tour;
 use session::SessionCommand;
 
 use component::ComponentCommand;
@@ -93,6 +94,11 @@ pub(crate) enum Command {
         port: u16,
         #[arg(long)]
         remove: bool,
+    },
+    /// Guide the Space camera through bookmarks, snapshots or panes.
+    Tour {
+        #[command(subcommand)]
+        action: tour::Action,
     },
     /// Save and revisit camera positions in Space.
     Bookmark {
@@ -464,6 +470,11 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         #[cfg(feature = "p2p")]
         Command::Devices { revoke: Some(host) } => {
             return crate::p2p::manage(json!({"cmd":"revoke","host":host}), json_output);
+        }
+        Command::Tour { action } => {
+            let (method, options) = action.request()?;
+            params = options;
+            (method.into(), None)
         }
         Command::Bookmark { action } => {
             let method = match action {
@@ -958,6 +969,32 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     }
     if !json_output {
         match method.as_str() {
+            "tour.start" | "tour.list" => {
+                let stops = result.as_array().context("missing tour route")?;
+                println!(
+                    "{}",
+                    stops
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" → ")
+                );
+                return Ok(());
+            }
+            "tour.stop" => return Ok(()),
+            "tour.status" => {
+                if result["running"] == true {
+                    println!(
+                        "{} / {}  {}",
+                        result["number"],
+                        result["total"],
+                        result["stop"].as_str().unwrap_or_default()
+                    );
+                } else {
+                    println!("No tour playing");
+                }
+                return Ok(());
+            }
             "bookmark.list" => {
                 for b in result.as_array().context("missing bookmarks")? {
                     println!(

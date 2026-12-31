@@ -66,6 +66,7 @@ pub(super) const TABS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Display", "output"),
             ("Session", "compositor"),
+            ("Space tours", "tour"),
             ("Startup apps", "autostart"),
             ("Environment", "env"),
             ("Window groups", "window_groups"),

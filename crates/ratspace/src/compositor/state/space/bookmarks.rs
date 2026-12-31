@@ -238,6 +238,7 @@ impl State {
         if !self.space.visible || self.fullscreen.is_some() {
             return Err(RpcError::invalid("switch to Space first"));
         }
+        self.stop_tour(false);
         let name: Name = serde_json::from_value(req.params["name"].clone())
             .map_err(|_| RpcError::invalid("invalid bookmark name"))?;
         if req.method == "bookmark.save" {

@@ -11,6 +11,7 @@ impl State {
         if self.space.transition.is_some() {
             return Ok(());
         }
+        self.stop_tour(false);
         self.exit_fullscreen()?;
         self.resize_drag = None;
         self.floating_exit = None;

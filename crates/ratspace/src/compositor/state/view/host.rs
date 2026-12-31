@@ -333,6 +333,7 @@ impl State {
             }
             Request::Focus(focused) => {
                 if !focused {
+                    self.stop_tour(false);
                     self.release_buttons();
                 }
                 self.host_focus(focused);
@@ -426,6 +427,7 @@ impl State {
         if self.attachment.is_none() {
             return false;
         }
+        self.stop_tour(false);
         self.jump = None;
         self.space.bookmark_menu = None;
         self.release_buttons();

@@ -35,6 +35,11 @@ transfer_ms = 480
 bar_in_ms = 180
 bar_out_ms = 200
 
+[tour]
+stops = [] # Bookmark or open snapshot names in order. Leave empty for automatic selection.
+hold = 2.5 # Seconds at each stop
+speed = 1.0 # Camera speed multiplier
+
 [env]
 TERM = "xterm-256color"
 XDG_SESSION_TYPE = "wayland"
@@ -407,6 +412,7 @@ keys = [
   { key = "c", with = "shift", action = "ConnectPane" },
   { key = "s", action = "Snapshots" },
   { key = "b", action = "Bookmarks" },
+  { key = "g", action = "ToggleTour" },
 ]
 
 # In move and resize modes, these keys also work after you release the leader.

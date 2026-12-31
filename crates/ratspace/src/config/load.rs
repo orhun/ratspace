@@ -126,6 +126,8 @@ impl Config {
     fn validate(&self) -> Result<()> {
         self.notifications.validate()?;
         self.voice.validate()?;
+        super::TourSettings::validate(self.tour.hold, self.tour.speed)?;
+        anyhow::ensure!(self.tour.stops.len() <= 128, "too many tour stops");
         self.components.validate()?;
         for (i, command) in self.autostart.commands.iter().enumerate() {
             super::validate_command(command).with_context(|| format!("autostart.commands[{i}]"))?;

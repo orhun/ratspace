@@ -18,9 +18,29 @@ pub(crate) use animations::{Animations, TransferStyle};
 pub(crate) const WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 const MAX_HISTORY_ENTRIES: usize = 1000;
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TourSettings {
+    pub stops: Vec<crate::session::Name>,
+    pub hold: f64,
+    pub speed: f64,
+}
+
+impl TourSettings {
+    pub fn validate(hold: f64, speed: f64) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (0.1..=600.).contains(&hold),
+            "tour hold must be 0.1 to 600 seconds"
+        );
+        anyhow::ensure!((0.1..=10.).contains(&speed), "tour speed must be 0.1 to 10");
+        Ok(())
+    }
+}
+
 /// Application settings loaded from the TOML configuration file.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Config {
+    pub(crate) tour: TourSettings,
     pub(crate) voice: crate::voice::Settings,
     #[cfg(feature = "lock")]
     #[serde(default)]

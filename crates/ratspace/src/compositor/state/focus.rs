@@ -410,6 +410,15 @@ impl State {
             self.forward_pointer(event);
             return None;
         }
+        if self.space.tour.is_some()
+            && (matches!(&event,InputEvent::PointerButton{event} if event.state()==ButtonState::Pressed)
+                || matches!(
+                    &event,
+                    InputEvent::PointerAxis { .. } | InputEvent::GesturePinchBegin { .. }
+                ))
+        {
+            self.stop_tour(false);
+        }
         if self.splash.is_some() {
             if let InputEvent::PointerButton { event: button } = &event
                 && button.state() == ButtonState::Pressed
@@ -588,6 +597,23 @@ impl State {
                         }
                         FilterResult::Intercept(())
                     };
+                }
+                if state.space.tour.is_some() && !symbol.is_modifier_key() {
+                    let toggle = sym
+                        .raw_latin_sym_or_raw_current_sym()
+                        .and_then(compositor_input::crossterm_key)
+                        .is_some_and(|key| {
+                            state.bindings.space.keys.iter().any(|b| {
+                                b.action == MultiplexerAction::ToggleTour
+                                    && b.key == key
+                                    && b.modifiers == held
+                            })
+                        });
+                    let restore = toggle || symbol == smithay::input::keyboard::Keysym::Escape;
+                    state.stop_tour(restore);
+                    if restore {
+                        return FilterResult::Intercept(());
+                    }
                 }
                 if state.jump.is_some() || state.space.bookmark_menu.is_some() {
                     navigation_key = if state.space.bookmark_menu.is_some() {
@@ -969,6 +995,7 @@ impl State {
                     self.stop_with_error(error.context("move space camera"));
                 }
             }
+            Some(MultiplexerAction::ToggleTour) => self.toggle_tour(),
             Some(MultiplexerAction::Bookmarks) => {
                 if let Err(e) = self.open_bookmarks() {
                     eprintln!("ratspace: bookmarks: {e}");

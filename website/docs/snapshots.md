@@ -60,3 +60,25 @@ ratspace bookmark list
 ratspace bookmark go frontend
 ratspace bookmark delete frontend
 ```
+
+## Tours
+
+In Space, press <kbd>Super</kbd>+<kbd>G</kbd> to fly between views without changing keyboard focus. The camera returns when the tour ends. Press <kbd>Esc</kbd> to return early, or pan to take over where you are.
+
+With two or more bookmarks, the tour visits them in creation order. Otherwise it visits open snapshot groups if there are at least two, then falls back to panes from left to right.
+
+```sh
+ratspace tour list
+ratspace tour start frontend tests --hold 4
+ratspace tour start --source panes --loop
+ratspace tour stop
+```
+
+Set the default route in `ratspace.toml` using bookmark or open snapshot names.
+
+```toml
+[tour]
+stops = ["frontend", "tests"]
+hold = 4 # seconds at each stop
+speed = 1.0 # double this to travel twice as fast
+```

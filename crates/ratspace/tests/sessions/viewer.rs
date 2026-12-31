@@ -5385,3 +5385,37 @@ fn bookmarks_can_be_named_recolored_and_removed_in_space() {
     tap(9);
     until(|| list() == json!([]));
 }
+
+#[test]
+fn tours_follow_the_requested_order_without_stealing_focus() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled=false\nbar.command=[]\ntour.stops=['tests','code']");
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    home.run(&["mode", "space"]);
+    home.run(&["bookmark", "save", "code"]);
+    peer.shortcut(114, false); // pan right
+    home.run(&["bookmark", "save", "tests"]);
+    assert_eq!(home.run(&["tour", "list"]), json!(["tests", "code"]));
+    assert_eq!(
+        home.run(&["tour", "list", "--source", "panes"]),
+        json!(["pane-1"])
+    );
+    home.fails(&["tour", "start", "missing"]);
+    home.fails(&["tour", "start", "--speed", "0"]);
+    let status = || home.run(&["tour", "status"]);
+    home.run(&["tour", "start", "code", "tests", "--hold", "0.2"]);
+    assert_eq!(status()["stop"], "code");
+    until(|| status()["stop"] == "tests");
+    until(|| status()["running"] == false);
+    assert_eq!(home.run(&["pane", "inspect"])["id"], "pane-1");
+    home.run(&["tour", "start", "--loop", "--hold", "0.2"]);
+    until(|| status()["stop"] == "code");
+    until(|| status()["stop"] == "tests");
+    peer.key(9, true);
+    peer.key(9, false);
+    until(|| status()["running"] == false);
+    peer.shortcut(42, false); // Super+G
+    until(|| status()["running"] == true);
+    peer.shortcut(42, false);
+    until(|| status()["running"] == false);
+}

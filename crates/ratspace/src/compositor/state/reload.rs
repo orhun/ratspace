@@ -186,6 +186,7 @@ impl State {
         self.leader_pressed_at = None;
         self.bar_animation = bar::BarAnimation::default();
         self.star_interval = config.theme.space.interval();
+        self.tour_settings = config.tour.clone();
         let animations = config.compositor.animations;
         let renderer_changed = renderer.is_some();
         if let Some(renderer) = renderer {
