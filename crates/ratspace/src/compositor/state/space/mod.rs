@@ -13,6 +13,7 @@ mod bookmarks;
 mod camera;
 mod layout;
 pub(in crate::compositor) mod links;
+mod magnets;
 mod marquee;
 mod motion;
 mod navigation;
@@ -155,6 +156,7 @@ pub(in crate::compositor) enum Drag {
         button: u32,
         target: Target,
         alignment: Box<alignment::Alignment>,
+        chain: [Vec<PaneId>; 2],
         original: (u16, u16),
     },
 }

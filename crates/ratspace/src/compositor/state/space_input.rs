@@ -293,6 +293,10 @@ impl State {
                             Some((id, std::time::Instant::now(), location));
                     }
 
+                    let loose = self
+                        .seat
+                        .get_keyboard()
+                        .is_some_and(|k| k.modifier_state().ctrl);
                     if resize
                         && let Some((width, height)) = self
                             .space
@@ -305,13 +309,33 @@ impl State {
                             button: event.button_code(),
                             target,
                             alignment: self.drag_alignment(world, pane.as_slice()),
+                            chain: std::array::from_fn(|axis| {
+                                if loose {
+                                    Vec::new()
+                                } else {
+                                    self.space.magnets(pane, Some(axis))
+                                }
+                            }),
                             original: (width, height),
                         });
                     } else if moving {
+                        let group = if loose {
+                            Vec::new()
+                        } else {
+                            self.space.magnets(pane, None)
+                        };
+                        let alignment = self.drag_alignment(
+                            world,
+                            if group.is_empty() {
+                                pane.as_slice()
+                            } else {
+                                &group
+                            },
+                        );
                         self.space.drag = Some(super::space::Drag::Item {
                             target,
-                            group: Vec::new(),
-                            alignment: self.drag_alignment(world, pane.as_slice()),
+                            group,
+                            alignment,
                         });
                     } else {
                         self.send_pointer_motion(location.into(), time);
@@ -542,6 +566,7 @@ impl State {
                 self.space.last_header_click = None;
             }
             let changed;
+            let mut cascade = false;
             let mut guides_changed = false;
             let bypass = || {
                 self.space.motion.edge.is_some()
@@ -607,25 +632,39 @@ impl State {
                     button,
                     target,
                     mut alignment,
+                    chain,
                     original,
                 } => {
                     let ((dx, dy), redraw) = alignment.update(after, true, bypass());
                     guides_changed = redraw;
-                    changed = self.resize_space_item(
-                        &target,
-                        (f64::from(original.0) + dx).max(8.0) as u16,
-                        (f64::from(original.1) + dy).max(4.0) as u16,
+                    let next = (
+                        (f64::from(original.0) + dx).max(8.) as u16,
+                        (f64::from(original.1) + dy).max(4.) as u16,
                     );
+                    if let Some(item) = self.space.item(&target) {
+                        let step = (
+                            f64::from(next.0) - f64::from(item.width),
+                            f64::from(next.1) - f64::from(item.height),
+                        );
+                        if !chain[0].is_empty() && step.0 != 0. {
+                            cascade |= self.move_space_panes(&chain[0], (step.0, 0.));
+                        }
+                        if !chain[1].is_empty() && step.1 != 0. {
+                            cascade |= self.move_space_panes(&chain[1], (0., step.1));
+                        }
+                    }
+                    changed = self.resize_space_item(&target, next.0, next.1);
                     super::space::Drag::Resize {
                         button,
                         target,
                         alignment,
+                        chain,
                         original,
                     }
                 }
             });
             if changed {
-                if let Some(surface) = self.space.resizing_app() {
+                if !cascade && let Some(surface) = self.space.resizing_app() {
                     // This drag only changes the app's extent. The terminal behind
                     // it stays hidden and the other windows haven't moved.
                     if let Some(size) = self.space_app_size(surface) {

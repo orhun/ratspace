@@ -141,6 +141,11 @@ impl Alignment {
             };
             consider(hi, b);
             consider(hi, a);
+            let gap = [2., 1.][axis];
+            consider(hi, a - gap);
+            if !resizing {
+                consider(lo, b + gap);
+            }
             if !resizing {
                 consider(lo, a);
                 consider(lo, b);

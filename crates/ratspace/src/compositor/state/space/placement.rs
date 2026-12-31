@@ -129,6 +129,25 @@ impl Space {
                 }
             }
         }
+        // Stay near the selected pane even if its direct neighbors are taken.
+        // Bound the search before falling back to the sorted sweep.
+        if parent.is_some() {
+            for ring in 1..=3 {
+                for (i, j) in [
+                    (0, -ring),
+                    (ring, 0),
+                    (ring, ring),
+                    (-ring, ring),
+                    (-ring, -ring),
+                ] {
+                    let u = x + f64::from(i) * (w + 6.);
+                    let v = y + f64::from(j) * (h + 3.);
+                    if free(u, v) {
+                        return (u, v);
+                    }
+                }
+            }
+        }
         // Sweep one row on crowded canvases. Always terminates, even with no
         // free space inside the viewport.
         let mut row: Vec<_> = obstacles
