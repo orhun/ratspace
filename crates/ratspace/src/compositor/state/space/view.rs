@@ -217,6 +217,14 @@ impl State {
                     self.space.items.push(item);
                 }
             }
+            for item in &self.space.items {
+                if let Target::Terminal(id) = item.target
+                    && let Some(pin) = self.space.pins.get_mut(&id)
+                {
+                    pin.last = (item.x, item.y);
+                }
+            }
+            self.raise_pins();
             self.space.visible = true;
             let target = self
                 .app_focus

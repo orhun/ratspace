@@ -20,6 +20,7 @@ mod navigation;
 mod organize;
 mod placement;
 mod snapshot;
+mod tools;
 mod tour;
 mod view;
 
@@ -172,6 +173,7 @@ pub(super) struct CameraAnimation {
 
 #[derive(Default)]
 pub(in crate::compositor) struct Space {
+    pins: FxHashMap<PaneId, tools::Pin>,
     pub(super) motion: motion::Motion,
     pub(super) widget_press: Option<(links::Handle, (f64, f64))>,
     pub(in crate::compositor) widgets: super::api::widgets::Widgets,
@@ -266,6 +268,7 @@ impl Space {
     pub(super) fn forget(&mut self, target: &Target) {
         self.items.retain(|item| &item.target != target);
         if let Target::Terminal(id) = target {
+            self.pins.remove(id);
             self.saved.remove(id);
             self.marquee.panes.retain(|p| p != id);
             if let Some(super::workflows::selection::Selection::Name(editor)) = &self.snapshots
@@ -367,6 +370,18 @@ impl Space {
                     return false;
                 }
                 let (left, top, width, height) = self.geometry(item);
+                if !self.pins.is_empty() && y >= top.floor() + 1. {
+                    let pane = match &item.target {
+                        Target::Terminal(id) => Some(id),
+                        Target::App(s) => windows.iter().find(|(a, _)| a == s).map(|(_, id)| id),
+                    };
+                    if pane
+                        .and_then(|id| self.pins.get(id))
+                        .is_some_and(|pin| pin.through)
+                    {
+                        return false;
+                    }
+                }
                 x >= left.floor()
                     && y >= top.floor()
                     && x < left.floor() + f64::from(width)
@@ -592,6 +607,7 @@ impl State {
         }
         behind.extend(raised);
         self.space.items = behind;
+        self.raise_pins();
     }
 
     pub(super) fn space_focus(&mut self, target: Option<Target>) {

@@ -181,6 +181,9 @@ impl State {
                     event.button() == Some(MouseButton::Right) && self.drag_leader_down();
                 if event.button() == Some(MouseButton::Right) && !right_resize {
                     let world = self.space_point(location);
+                    if self.pane_tools(world) {
+                        return None;
+                    }
                     if let Some(index) = self.bookmark_at(world)
                         && self.snapshot_at(world).is_none()
                         && self

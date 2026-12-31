@@ -20,6 +20,7 @@ use smithay::{
 
 pub(in crate::compositor::state) struct Menu {
     renderer: RatatuiSmithay,
+    actions: Option<super::tools::Actions>,
     carry: Vec<super::PaneId>,
     draft: String,
     selected: usize,
@@ -30,7 +31,11 @@ impl Menu {
     fn draw(&mut self, marks: &[Bookmark], output: (i32, i32)) -> Result<()> {
         let (cw, ch) = self.renderer.cell_pixel_size();
         let width = (output.0 as usize / cw).min(48);
-        let height = (output.1 as usize / ch).min(13).min(marks.len() + 3);
+        let count = self
+            .actions
+            .as_ref()
+            .map_or(marks.len() + 1, |a| a.rows.len());
+        let height = (output.1 as usize / ch).min(13).min(count + 2);
         ensure!(width >= 10 && height >= 3, "display too small");
         let area = Rect::new(0, 0, width as u16, height as u16);
         let mut buf = Buffer::empty(area);
@@ -38,7 +43,9 @@ impl Menu {
         buf.set_stringn(
             0,
             0,
-            if self.carry.is_empty() {
+            if self.actions.is_some() {
+                " ✦ Pane actions"
+            } else if self.carry.is_empty() {
                 " ✦ Camera bookmarks"
             } else {
                 " ✦ Move to bookmark"
@@ -46,10 +53,13 @@ impl Menu {
             width,
             gold,
         );
+        let entries = count;
         let count = height - 2;
         let start = (self.selected + 1).saturating_sub(count);
-        for (row, i) in (start..=marks.len()).take(count).enumerate() {
-            let (title, mut style) = if i == 0 {
+        for (row, i) in (start..entries).take(count).enumerate() {
+            let (title, mut style) = if let Some(a) = &self.actions {
+                (format!(" {}", a.rows[i].1), Style::new().fg(Color::White))
+            } else if i == 0 {
                 let text = if self.draft.is_empty() {
                     "Type a name to save this view"
                 } else {
@@ -65,7 +75,9 @@ impl Menu {
             }
             buf.set_stringn(0, row as u16 + 1, title, width, style);
         }
-        let hint = if self.selected == 0 {
+        let hint = if self.actions.is_some() {
+            " Enter choose   Esc cancel"
+        } else if self.selected == 0 {
             " Enter save   ↓ choose   Esc cancel"
         } else {
             " Enter go   Tab color   Del remove   Esc cancel"
@@ -89,6 +101,28 @@ impl Menu {
 }
 
 impl State {
+    pub(super) fn open_tool_panel(&mut self, actions: super::tools::Actions) {
+        if let Some(renderer) = self
+            .terminal_renderer
+            .as_ref()
+            .and_then(|r| r.overlay_renderer().ok())
+        {
+            let mut menu = Menu {
+                renderer,
+                actions: Some(actions),
+                draft: String::new(),
+                selected: 0,
+                error: None,
+                carry: Vec::new(),
+            };
+            if menu.draw(&[], self.output_size).is_ok() {
+                self.shell_key_repeat = None;
+                self.space.bookmark_menu = Some(menu);
+                self.request_redraw();
+            }
+        }
+    }
+
     pub(in crate::compositor::state) fn open_bookmarks(&mut self) -> Result<()> {
         let carry = match &self.space.drag {
             Some(super::Drag::Item { group, target, .. }) if group.is_empty() => match target {
@@ -113,6 +147,7 @@ impl State {
         self.finish_space_animations()?;
         self.shell_key_repeat = None;
         let mut menu = Menu {
+            actions: None,
             renderer: self
                 .terminal_renderer
                 .as_ref()
@@ -172,12 +207,19 @@ impl State {
         }
         let start = (menu.selected + 1).saturating_sub(visible);
         let selected = start + row - 1;
-        if selected > self.space.bookmarks.len() {
+        if selected
+            >= menu
+                .actions
+                .as_ref()
+                .map_or(self.space.bookmarks.len() + 1, |a| a.rows.len())
+        {
             return;
         }
         menu.selected = selected;
         match button {
-            Some(MouseButton::Left) if selected > 0 => self.bookmark_key(KeyCode::Enter),
+            Some(MouseButton::Left) if selected > 0 || menu.actions.is_some() => {
+                self.bookmark_key(KeyCode::Enter)
+            }
             Some(MouseButton::Right) if selected > 0 => self.bookmark_key(KeyCode::Tab),
             _ => {
                 let _ = menu.draw(&self.space.bookmarks, self.output_size);
@@ -192,6 +234,26 @@ impl State {
         };
         self.request_redraw();
         menu.error = None;
+        if let Some(actions) = &menu.actions {
+            let n = actions.rows.len();
+            match key {
+                KeyCode::Esc => return,
+                KeyCode::Up | KeyCode::Char('k') => menu.selected = (menu.selected + n - 1) % n,
+                KeyCode::Down | KeyCode::Char('j') => menu.selected = (menu.selected + 1) % n,
+                KeyCode::Enter => {
+                    if let Err(e) = self.pane_action(actions.id, actions.rows[menu.selected].0) {
+                        menu.error = Some(e.to_string());
+                    } else {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            if menu.draw(&[], self.output_size).is_ok() {
+                self.space.bookmark_menu = Some(menu);
+            }
+            return;
+        }
         let n = self.space.bookmarks.len();
         match key {
             KeyCode::Esc => return,
