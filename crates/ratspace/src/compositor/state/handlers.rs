@@ -295,6 +295,7 @@ impl XdgShellHandler for State {
             .iter()
             .find_map(|(window, pane)| (window == wl_surface).then_some(*pane));
         if let Some(id) = pane {
+            self.park_closed(id, wl_surface);
             self.api
                 .record(id, "Window closed", &format!("app-{number}"));
         }

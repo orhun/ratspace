@@ -167,7 +167,12 @@ impl State {
         } else {
             None
         };
-        let opener = if surface.parent().is_none() {
+        let reopening = if parent.is_none() && !x11 {
+            self.reopen_target(&wl_surface)
+        } else {
+            None
+        };
+        let opener = if surface.parent().is_none() && reopening.is_none() {
             self.window_opener(&wl_surface, x11, origin)
         } else {
             None
@@ -181,7 +186,9 @@ impl State {
         } else {
             None
         };
-        let group = owner.and_then(|id| Some((id, self.window_group(&surface, id)?)));
+        let group = owner
+            .filter(|_| reopening.is_none())
+            .and_then(|id| Some((id, self.window_group(&surface, id)?)));
         if (parent.is_some() || opener.is_some() || group.is_some())
             && self.space.transition.is_some()
             && let Err(error) = self.finish_space_animations()
@@ -206,15 +213,20 @@ impl State {
             })
         });
         let layout_changed = extra.is_some() || grouped.is_some();
-        let pane_id = extra.or(owner).or(parent).or(opener).or_else(|| {
-            let mux = self.multiplexer.as_ref()?;
-            let pane = mux.active_pane()?;
-            if pane.is_dialog() {
-                pane.source()
-            } else {
-                Some(mux.active_pane_id())
-            }
-        });
+        let pane_id = reopening
+            .or(extra)
+            .or(owner)
+            .or(parent)
+            .or(opener)
+            .or_else(|| {
+                let mux = self.multiplexer.as_ref()?;
+                let pane = mux.active_pane()?;
+                if pane.is_dialog() {
+                    pane.source()
+                } else {
+                    Some(mux.active_pane_id())
+                }
+            });
         let focused = pane_id.is_some_and(|id| {
             self.multiplexer
                 .as_ref()
@@ -235,6 +247,7 @@ impl State {
                 "Window opened",
                 &format!("app-{}", self.api.app_number(&wl_surface)),
             );
+            self.space.parked.remove(&pane_id);
             self.terminal_visible_panes.remove(&pane_id);
             self.window_panes.push((wl_surface.clone(), pane_id));
         }

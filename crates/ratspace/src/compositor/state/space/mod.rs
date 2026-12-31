@@ -19,6 +19,7 @@ mod marquee;
 mod motion;
 mod navigation;
 mod organize;
+mod park;
 mod placement;
 mod snapshot;
 mod tools;
@@ -174,6 +175,7 @@ pub(super) struct CameraAnimation {
 
 #[derive(Default)]
 pub(in crate::compositor) struct Space {
+    pub(in crate::compositor::state) parked: FxHashMap<PaneId, park::Parked>,
     pins: FxHashMap<PaneId, tools::Pin>,
     pub(super) motion: motion::Motion,
     pub(super) widget_press: Option<(links::Handle, (f64, f64))>,
@@ -269,6 +271,7 @@ impl Space {
     pub(super) fn forget(&mut self, target: &Target) {
         self.items.retain(|item| &item.target != target);
         if let Target::Terminal(id) = target {
+            self.parked.remove(id);
             self.pins.remove(id);
             self.saved.remove(id);
             self.marquee.panes.retain(|p| p != id);

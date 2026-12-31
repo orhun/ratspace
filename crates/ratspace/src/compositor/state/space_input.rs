@@ -250,6 +250,15 @@ impl State {
                         super::space::Target::App(surface) => self.window_pane_id(surface),
                     };
                     let resize = right_resize || self.space_resize_hit(&target, world).is_some();
+                    if is_header
+                        && !resize
+                        && !self.drag_leader_down()
+                        && let Some(id) = pane
+                        && self.space.parked_title(id).is_some()
+                    {
+                        self.reopen_parked(id);
+                        return None;
+                    }
                     let moving = is_header || self.drag_leader_down() || self.space_overview();
                     if moving || resize {
                         self.cancel_link();

@@ -14,6 +14,8 @@ pub(super) enum Action {
     Through,
     Privacy,
     Export,
+    Park,
+    Forget,
 }
 
 pub(super) struct Actions {
@@ -69,6 +71,11 @@ impl State {
             },
         ));
         rows.push((Action::Export, "Save workflow screenshot"));
+        if self.space.parked_title(id).is_some() {
+            rows.push((Action::Forget, "Dismiss relaunch shortcut"));
+        } else if self.visible_app(id).is_some() && self.parkable(id) {
+            rows.push((Action::Park, "Park app (close, keep launcher)"));
+        }
         self.cancel_space_camera();
         self.open_tool_panel(Actions { id, rows });
         true
@@ -84,6 +91,10 @@ impl State {
             return Ok(());
         };
         match action {
+            Action::Park => return self.park_window(id),
+            Action::Forget => {
+                self.space.parked.remove(&id);
+            }
             Action::Export => return self.export_workflow(id),
             Action::Privacy => self.toggle_privacy(id),
             Action::Pin => {

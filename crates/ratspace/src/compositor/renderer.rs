@@ -590,7 +590,9 @@ impl TerminalRenderer {
                 );
             }
             self.renderer.cover_edges(x, y, width, height);
-            let title = self.live_title(*id, pane);
+            let title = space
+                .parked_title(*id)
+                .map_or_else(|| self.live_title(*id, pane), Into::into);
             self.draw_header(
                 (x + i32::from(inset_x), y),
                 content_width,
