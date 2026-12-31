@@ -27,6 +27,10 @@ pub(super) struct Universe {
     still: Vec<u8>,
     glyphs: Vec<Glyph>,
     clouds: Vec<Cloud>,
+    routes: Vec<(usize, usize)>,
+    centers: Vec<Point>,
+    wake: [Point; 12],
+    pickup: Option<(Point, f32)>,
     mouse: Point,
     pan: Point,
     zoom: f32,
@@ -73,7 +77,7 @@ impl Universe {
         if (width, height) == (sw, sh) {
             still.copy_from_slice(src);
         } else {
-            for (i, p) in still.chunks_exact_mut(4).enumerate() {
+            for (i, p) in still.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let at = ((i / width * sh / height) * sw + (i % width * sw / width)) * 4;
                 p.copy_from_slice(&src[at..at + 4]);
             }
@@ -90,8 +94,30 @@ impl Universe {
                 ),
             });
         }
-        let cols = usize::from(cells.area.width).clamp(1, (width / 8).max(1));
-        let rows = usize::from(cells.area.height).clamp(1, (height / 11).max(1));
+        let cols = (width / 8).max(1);
+        let rows = (height / 11).max(1);
+        let mut owners = vec![None; cols * rows];
+        let mut centers = Vec::with_capacity(regions.len());
+        // Rasterize the visible stacking order once. App pixels use the full
+        // sampling grid. A large terminal glyph contributes only one letter.
+        for (index, (r, app)) in regions.iter().enumerate() {
+            let project = |x: u16, n: usize, total: u16| {
+                (usize::from(x) * n)
+                    .div_ceil(usize::from(total.max(1)))
+                    .min(n)
+            };
+            let x0 = project(r.x, cols, cells.area.width);
+            let x1 = project(r.right(), cols, cells.area.width);
+            let y0 = project(r.y, rows, cells.area.height);
+            let y1 = project(r.bottom(), rows, cells.area.height);
+            centers.push((
+                ((x0 + x1) * width / cols / 2) as f32,
+                ((y0 + y1) * height / rows / 2) as f32,
+            ));
+            for y in y0..y1 {
+                owners[y * cols + x0..y * cols + x1].fill(Some((index, *app)));
+            }
+        }
         // Sample highlights for contrast and use the actual terminal glyph
         // when there is one. Dim large uniform areas on light pages.
         for j in 0..rows {
@@ -105,7 +131,12 @@ impl Universe {
                 let mut ink = [0, 0, 0, 255];
                 for v in (y..y1).step_by(((y1 - y) / 14).max(1)) {
                     let row = &still[4 * (v * width + x)..4 * (v * width + x1)];
-                    for pixel in row.chunks_exact(4).step_by(((x1 - x) / 10).max(1)) {
+                    for pixel in row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .step_by(((x1 - x) / 10).max(1))
+                    {
                         let l = pixel[0] as u32 + pixel[1] as u32 + pixel[2] as u32;
                         min = min.min(l);
                         if l > max {
@@ -118,19 +149,27 @@ impl Universe {
                     (i * usize::from(cells.area.width) / cols) as u16,
                     (j * usize::from(cells.area.height) / rows) as u16,
                 );
-                let region = regions
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, r)| r.0.contains(cell.into()));
-                let ch = if region.is_none_or(|(_, r)| r.1) {
-                    None
-                } else {
-                    cells
-                        .cell(cell)
-                        .and_then(|c| c.symbol().chars().next())
-                        .filter(char::is_ascii_graphic)
-                };
+                let region = owners[j * cols + i];
+                let duplicate = (i > 0
+                    && (i - 1) * usize::from(cells.area.width) / cols == usize::from(cell.0))
+                    || (j > 0
+                        && (j - 1) * usize::from(cells.area.height) / rows == usize::from(cell.1));
+                let terminal = region
+                    .filter(|(_, app)| !*app)
+                    .and_then(|_| cells.cell(cell));
+                let ch = terminal
+                    .and_then(|c| c.symbol().chars().next())
+                    .filter(char::is_ascii_graphic);
+                if ch.is_some() {
+                    if duplicate {
+                        continue;
+                    }
+                    if let Some(ratatui::style::Color::Rgb(r, g, b)) = terminal.map(|c| c.fg) {
+                        ink = [r, g, b, 255];
+                    } else if max < 150 {
+                        ink = [184, 209, 239, 255];
+                    }
+                }
                 if max < 138 && ch.is_none() && random(&mut seed) > 0.025 {
                     continue;
                 }
@@ -171,6 +210,10 @@ impl Universe {
             still,
             glyphs,
             clouds,
+            centers,
+            wake: [(w as f32 / 2., h as f32 / 2.); 12],
+            pickup: None,
+            routes: Vec::new(),
             cheese,
             seed,
             score: 0,
@@ -189,11 +232,18 @@ impl Universe {
         }
     }
 
+    pub(super) fn route(&mut self, a: usize, b: usize) {
+        self.routes.push((a, b));
+    }
+
     pub(super) fn pointer(&mut self, normalized: (f64, f64)) {
         let next = (
             normalized.0.clamp(0., 1.) as f32 * self.width as f32,
             normalized.1.clamp(0., 1.) as f32 * self.height as f32,
         );
+        if self.age == 0. {
+            self.wake.fill(next);
+        }
         if let Some(i) = self.held {
             let d = (
                 (next.0 - self.mouse.0) / self.zoom,
@@ -274,9 +324,7 @@ impl Universe {
         };
         let bg = [6, 11, 26, 255];
         let first = canvas.w as usize * 4;
-        for p in canvas.buf[..first].chunks_exact_mut(4) {
-            p.copy_from_slice(&bg);
-        }
+        canvas.buf[..first].as_chunks_mut::<4>().0.fill(bg);
         let mut filled = first;
         while filled < canvas.buf.len() {
             let n = filled.min(canvas.buf.len() - filled);
@@ -345,6 +393,7 @@ impl Universe {
                 x = x.rem_euclid(w);
                 y = (y + (self.age * 1.6 + i as f32).sin() * 7.).rem_euclid(h);
                 if (x - self.mouse.0).hypot(y - self.mouse.1) < 26. {
+                    self.pickup = Some(((x, y), self.age));
                     self.score = self.score.saturating_add(1);
                     *c = (
                         mx + (random(&mut self.seed) - 0.5) * w,
@@ -354,7 +403,41 @@ impl Universe {
                     canvas.cheese(x as i32, y as i32);
                 }
             }
-            for i in 0..4 {
+            if let Some(((x, y), when)) = self.pickup {
+                let t = (self.age - when) / 0.42;
+                if t < 1. {
+                    for i in 0..12 {
+                        let angle = std::f32::consts::TAU * i as f32 / 12.;
+                        let radius = 52. * smooth(t);
+                        canvas.put(
+                            (x + radius * angle.cos()) as i32,
+                            (y + radius * angle.sin()) as i32,
+                            [255, 210, 90, 255],
+                        );
+                    }
+                }
+            }
+            self.wake.rotate_right(1);
+            self.wake[0] = self.mouse;
+            for (i, &(x, y)) in self.wake.iter().enumerate() {
+                let b = 230 - i as u8 * 16;
+                canvas.put(x as i32 - 12, y as i32 + 3, [b / 2, b, b, 255]);
+            }
+            for (i, &(a, b)) in self.routes.iter().enumerate() {
+                let center = |n: usize| {
+                    let p = self.centers[n];
+                    let c = self.clouds[n + 1].offset;
+                    screen((p.0 + c.0, p.1 + c.1))
+                };
+                let (x, y) = center(a);
+                let (u, v) = center(b);
+                let t = (self.age * 0.28 + i as f32 * 0.37).fract();
+                canvas.mouse(
+                    (x + t * (u - x)) as i32,
+                    (y + t * (v - y) + 6. * (t * 19.).sin()) as i32,
+                );
+            }
+            for i in 0..4usize.saturating_sub(self.routes.len()) {
                 let x = (self.age * (48. + i as f32 * 7.) + w * i as f32 * 0.31).rem_euclid(w);
                 let y = h * (0.14 + i as f32 * 0.24) + (x * 0.02 + i as f32).sin() * 18.;
                 canvas.mouse(x as i32, y as i32);
@@ -367,9 +450,10 @@ impl Universe {
         if scan < self.height {
             let at = scan * first;
             canvas.buf[at..].copy_from_slice(&self.still[at..]);
-            for p in canvas.buf[at..at + first].chunks_exact_mut(4) {
-                p.copy_from_slice(&[139, 218, 250, 255]);
-            }
+            canvas.buf[at..at + first]
+                .as_chunks_mut::<4>()
+                .0
+                .fill([139, 218, 250, 255]);
         }
         ret >= 0.78
     }
@@ -460,7 +544,12 @@ fn bounded_grid_scatter_and_return() {
     buffer[(2, 3)].set_symbol("R");
     let mut pixels = vec![255; 80 * 60 * 4];
     let mut scene = Universe::new(&pixels, (80, 60), &buffer, &[(rect, false)]);
-    assert_eq!(scene.glyphs[32].rows, BASIC_FONTS.get('R').unwrap());
+    assert!(
+        scene
+            .glyphs
+            .iter()
+            .any(|g| g.rows == BASIC_FONTS.get('R').unwrap())
+    );
     scene.pointer((0.3, 0.6));
     scene.button(false, true);
     let start = scene.last;

@@ -45,7 +45,9 @@ impl State {
         let Some(mut raw) = self.front_region(Rectangle::from_size(size.into())) else {
             return;
         };
-        let regions: Vec<_> = if self.space.visible {
+        let visible = renderer.last_cells().area;
+        let mut ids = Vec::new();
+        let regions: Vec<_> = if self.space.visible && self.fullscreen.is_none() {
             self.space
                 .items
                 .iter()
@@ -62,13 +64,20 @@ impl State {
                         w.saturating_sub((-x).max(0) as u16),
                         h.saturating_sub((-y).max(0) as u16),
                     );
+                    if r.intersection(visible).is_empty() {
+                        return None;
+                    }
+                    ids.push(id);
                     Some((r, self.visible_app(id).is_some()))
                 })
                 .collect()
         } else {
             self.pane_arrangement()
                 .into_iter()
-                .map(|(id, r)| (r, self.visible_app(id).is_some()))
+                .map(|(id, r)| {
+                    ids.push(id);
+                    (r, self.visible_app(id).is_some())
+                })
                 .collect()
         };
         let mut scene = None;
@@ -77,6 +86,22 @@ impl State {
             Ok(Vec::new())
         });
         let Some(mut scene) = scene else { return };
+        if let Some(mux) = &self.multiplexer {
+            let indices: rustc_hash::FxHashMap<_, _> = ids
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(n, id)| (id, n))
+                .collect();
+            for (a, b) in ids
+                .iter()
+                .flat_map(|&id| mux.pane(id).into_iter().flat_map(move |p| p.links(id)))
+                .filter_map(|(a, b)| Some((*indices.get(&a)?, *indices.get(&b)?)))
+                .take(12)
+            {
+                scene.route(a, b);
+            }
+        }
         if let Some((x, y)) = self.pointer_location
             && let Some(s) = self
                 .output
