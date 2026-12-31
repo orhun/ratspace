@@ -818,6 +818,10 @@ impl TerminalRenderer {
     }
 
     /// Returns the output size in terminal cells.
+    pub(super) fn last_cells(&self) -> &RatatuiBuffer {
+        &self.cells
+    }
+
     pub(super) fn cell_size(&self) -> (u16, u16) {
         self.renderer.cell_size()
     }

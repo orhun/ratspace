@@ -45,13 +45,14 @@ where
     R::Error: std::error::Error + Send + Sync + 'static,
 {
     let mut elements = Vec::new();
+    let overlay = state.gravity_frame();
     #[cfg(feature = "lock")]
-    if let Some((pixels, size)) = state.lock_frame() {
+    let overlay = state.lock_frame().or(overlay);
+    if let Some((pixels, size)) = overlay {
         let target = state
             .output_geometry_size(output)
             .context("unmapped lock output")?;
         let source = Rectangle::from_size((f64::from(size.0), f64::from(size.1)).into());
-        // Never compose the session, cursor, or overlays behind a lock frame.
         elements.push(OutputElement::Terminal(
             MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
@@ -62,7 +63,7 @@ where
                 Some(target),
                 Kind::Unspecified,
             )
-            .context("upload lock surface")?,
+            .context("upload fullscreen surface")?,
         ));
         return Ok(elements);
     }

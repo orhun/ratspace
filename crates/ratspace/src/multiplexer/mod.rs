@@ -54,6 +54,7 @@ pub(crate) enum MultiplexerAction {
     ToggleViMode,
     Snapshots,
     WindowJump,
+    ZeroGravity,
     Bookmarks,
     ToggleTour,
     ConnectPane,

@@ -413,6 +413,10 @@ impl State {
             self.forward_pointer(event);
             return None;
         }
+        if self.gravity.is_some() && !matches!(&event, InputEvent::Keyboard { .. }) {
+            self.gravity_input(event);
+            return None;
+        }
         if self.space.tour.is_some()
             && (matches!(&event,InputEvent::PointerButton{event} if event.state()==ButtonState::Pressed)
                 || matches!(
@@ -652,6 +656,26 @@ impl State {
                     vt_switch = Some(vt);
                     return FilterResult::Intercept(());
                 }
+                if state.gravity.is_some() {
+                    let key = sym
+                        .raw_latin_sym_or_raw_current_sym()
+                        .and_then(compositor_input::crossterm_key);
+                    if key == Some(KeyCode::Esc) {
+                        binding_action = Some(MultiplexerAction::ZeroGravity);
+                    } else if let Some(b) = state.bindings.multiplexer.keys.iter().find(|b| {
+                        Some(b.key) == key
+                            && b.modifiers == held
+                            && matches!(
+                                b.action,
+                                MultiplexerAction::ZeroGravity
+                                    | MultiplexerAction::LockScreen
+                                    | MultiplexerAction::Detach
+                            )
+                    }) {
+                        binding_action = Some(b.action);
+                    }
+                    return FilterResult::Intercept(());
+                }
                 // Keep desktop shortcuts available on the splash and in modal tools.
                 if state.attachment.is_some()
                     && let Some(key) = sym
@@ -859,6 +883,10 @@ impl State {
                 self.splash_action(key);
             }
             return vt_switch;
+        }
+        if binding_action == Some(MultiplexerAction::ZeroGravity) {
+            self.toggle_gravity();
+            return None;
         }
         if binding_action == Some(MultiplexerAction::Dictate) {
             if let Err(e) = self.toggle_dictation() {

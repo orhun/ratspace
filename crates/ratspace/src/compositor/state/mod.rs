@@ -60,6 +60,7 @@ mod compose;
 mod floating_exit;
 mod focus;
 mod fullscreen;
+mod gravity;
 mod handlers;
 mod host_keyboard;
 mod hover_focus;
@@ -257,6 +258,7 @@ pub(crate) struct State {
     leader_pressed_at: Option<Instant>,
     bar_key: Option<(smithay::backend::input::Keycode, KeyModifiers)>,
     bar_animation: bar::BarAnimation,
+    gravity: Option<Box<gravity::Gravity>>,
     jump: Option<minimap::jump::Jump>,
     minimap: Option<minimap::Minimap>,
     tab_notice: Option<Instant>,
@@ -583,6 +585,7 @@ impl State {
             leader_pressed_at: None,
             bar_key: None,
             bar_animation: bar::BarAnimation::default(),
+            gravity: None,
             jump: None,
             minimap: None,
             tab_notice: None,
@@ -633,6 +636,7 @@ impl State {
     ) -> Result<()> {
         let old_size = self.output_size;
         if old_size != (width, height) {
+            self.gravity = None;
             self.stop_tour(false);
             self.jump = None;
             self.space.bookmark_menu = None;
@@ -813,7 +817,7 @@ impl State {
     pub(crate) fn pointer_cursor(
         &self,
     ) -> Option<((f64, f64), smithay::input::pointer::CursorImageStatus)> {
-        if self.locked() {
+        if self.locked() || self.gravity.is_some() {
             return Some(((0., 0.), smithay::input::pointer::CursorImageStatus::Hidden));
         }
         let location = self.pointer_location?;

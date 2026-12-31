@@ -32,7 +32,7 @@ use std::{
 
 pub(in crate::compositor::state) struct Attachment {
     socket: Arc<UnixStream>,
-    buttons: HashSet<u32>,
+    pub(in crate::compositor::state) buttons: HashSet<u32>,
     cursor: Option<CursorIcon>,
     pub(in crate::compositor::state) surface: Option<RefCell<ViewSurface>>,
     resize: Option<(i32, i32, f64)>,
@@ -361,6 +361,9 @@ impl State {
                 self.display_handle.flush_clients()?;
             }
             Request::Touch(event) => {
+                if self.gravity.is_some() {
+                    return Ok(());
+                }
                 ensure!(attachment.touch, "touch input was not negotiated");
                 if !attachment.buttons.is_empty() && matches!(event, wire::Touch::Down { .. }) {
                     return Ok(());
@@ -428,6 +431,7 @@ impl State {
             return false;
         }
         self.stop_tour(false);
+        self.gravity = None;
         self.jump = None;
         self.space.bookmark_menu = None;
         self.release_buttons();
@@ -571,7 +575,12 @@ impl State {
             }
         }
         let start = Instant::now();
-        self.prepare_frame()?;
+        if self.gravity.is_some() {
+            self.paint_gravity(start);
+        }
+        if self.gravity.is_none() {
+            self.prepare_frame()?;
+        }
         self.sync_viewer_cursor()?;
         let Some(peer) = &self.attachment else {
             return Ok(());

@@ -298,6 +298,7 @@ keys = [
 
   # Layout and modes
   { key = "Space", action = "ToggleSpace" },
+  { key = "Space", with = "shift", action = "ZeroGravity" },
   { key = "\\", action = "CycleLayout" },
   { key = "f", action = "ToggleFloatingPane" },
   { key = "z", action = "TogglePaneFullscreen" },
