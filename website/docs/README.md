@@ -25,6 +25,14 @@ cargo install ratspace --no-default-features --features p2p
 
 The default `tty` feature needs the development libraries for libinput, libseat and libudev. The default `lock` feature needs PAM headers (`libpam0g-dev` on Debian or Ubuntu).
 
+On Debian or Ubuntu, install the build dependencies with the following command.
+
+```sh
+sudo apt install build-essential pkg-config libdrm-dev libegl-dev \
+  libfontconfig-dev libgbm-dev libgles-dev libinput-dev libpam0g-dev \
+  libpixman-1-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev
+```
+
 To build the latest code from Git, run the following command.
 
 ```sh
@@ -58,6 +66,24 @@ nix run github:orhun/ratspace
 Run `ratspace` in a terminal to try it in a window, or from a Linux console (TTY) to use it as your desktop.
 
 Press <kbd>Enter</kbd> on the welcome screen to open your first terminal.
+
+<details id="display-manager">
+<summary>Launch from a display manager (GDM, SDDM)</summary>
+
+To select Ratspace from your login screen, create `/usr/share/wayland-sessions/ratspace.desktop` with the following contents.
+
+```ini
+[Desktop Entry]
+Name=Ratspace
+Comment=A programmable Wayland desktop
+Exec=/usr/local/bin/ratspace --tty
+Type=Application
+DesktopNames=ratspace
+```
+
+Replace `/usr/local/bin/ratspace` with the full path to your `ratspace` binary (for example, `/home/<user>/.cargo/bin/ratspace` if installed with Cargo, since display managers typically don't include `~/.cargo/bin` in `PATH`).
+
+</details>
 
 <details id="x11-applications">
 <summary>Run X11 applications</summary>
