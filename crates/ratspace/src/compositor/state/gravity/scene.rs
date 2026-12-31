@@ -1,5 +1,5 @@
 //! A single readback becomes a field of independent, colored glyphs. Physics
-//! uses a bounded virtual screen, regardless of the native output resolution.
+//! runs in world space. Only the raster and initial particle count are bounded.
 use font8x8::{BASIC_FONTS, UnicodeFonts};
 use std::time::Instant;
 
@@ -21,6 +21,40 @@ struct Glyph {
     rows: [u8; 8],
 }
 
+struct Camera {
+    origin: Point,
+    zoom: f32,
+    target: f32,
+}
+
+impl Camera {
+    fn world(&self, (x, y): Point) -> Point {
+        (self.origin.0 + x / self.zoom, self.origin.1 + y / self.zoom)
+    }
+
+    fn screen(&self, (x, y): Point) -> Point {
+        (
+            (x - self.origin.0) * self.zoom,
+            (y - self.origin.1) * self.zoom,
+        )
+    }
+
+    fn advance(&mut self, mouse: Point, pan: Point, dt: f32) {
+        // Keep the world point under the astronaut fixed while zooming.
+        let old = self.zoom;
+        self.zoom += (self.target - self.zoom) * (dt * 9.).min(1.);
+        let shift = old.recip() - self.zoom.recip();
+        self.origin.0 += mouse.0 * shift + pan.0 / self.zoom;
+        self.origin.1 += mouse.1 * shift + pan.1 / self.zoom;
+    }
+}
+
+struct Click {
+    origin: Point,
+    when: f32,
+    ripple: Option<f32>,
+}
+
 pub(super) struct Universe {
     width: usize,
     height: usize,
@@ -28,12 +62,11 @@ pub(super) struct Universe {
     glyphs: Vec<Glyph>,
     routes: Vec<(usize, usize)>,
     anchors: Vec<Option<usize>>,
-    wake: [Point; 12],
     mouse: Point,
-    zoom: f32,
-    target: f32,
+    camera: Camera,
+    raster: Raster,
     held: bool,
-    click: Option<(Point, f32, bool)>,
+    click: Option<Click>,
     rat: image::RgbaImage,
     last: Instant,
     age: f32,
@@ -187,14 +220,17 @@ impl Universe {
             theme,
             glyphs,
             anchors,
-            wake: [(w as f32 / 2., h as f32 / 2.); 12],
             routes: Vec::new(),
             rat: image::load_from_memory(include_bytes!("rat.png"))
                 .expect("bundled mascot")
                 .into_rgba8(),
             mouse: (w as f32 / 2., h as f32 / 2.),
-            zoom: 1.,
-            target: 1.,
+            camera: Camera {
+                origin: (0., 0.),
+                zoom: 1.,
+                target: 1.,
+            },
+            raster: Raster::new(8),
             held: false,
             click: None,
             last: Instant::now(),
@@ -209,18 +245,14 @@ impl Universe {
     }
 
     pub(super) fn pointer(&mut self, normalized: (f64, f64)) {
-        let next = (
+        self.mouse = (
             normalized.0.clamp(0., 1.) as f32 * self.width as f32,
             normalized.1.clamp(0., 1.) as f32 * self.height as f32,
         );
-        if self.age == 0. {
-            self.wake.fill(next);
-        }
-        self.mouse = next;
     }
 
     pub(super) fn scroll(&mut self, amount: f64) {
-        self.target = (self.target * (-amount as f32 * 0.009).exp()).clamp(0.45, 2.4);
+        self.camera.target = (self.camera.target * (-amount as f32 * 0.009).exp()).clamp(0.45, 2.4);
     }
 
     pub(super) fn button(&mut self, left: bool, pressed: bool) {
@@ -230,10 +262,15 @@ impl Universe {
         if !pressed {
             return;
         }
-        self.click = Some((self.mouse, self.age, left));
-        let radius = if left { 68. } else { 145. };
+        let origin = self.camera.world(self.mouse);
+        let radius = if left { 68. } else { 145. } / self.camera.zoom;
+        self.click = Some(Click {
+            origin,
+            when: self.age,
+            ripple: (!left).then_some(radius),
+        });
         for glyph in &mut self.glyphs {
-            glyph.push(self.mouse, radius, if left { 1.4 } else { 2.6 });
+            glyph.push(origin, radius, if left { 1.4 } else { 2.6 });
         }
     }
 
@@ -247,9 +284,11 @@ impl Universe {
         let (w, h) = (self.width as f32, self.height as f32);
         let edge = |x: f32| ((x - 0.94).max(0.) + (x - 0.06).min(0.)) * 3100. * dt;
         let pan = (edge(self.mouse.0 / w), edge(self.mouse.1 / h));
-        let previous = self.zoom;
-        self.zoom += (self.target - self.zoom) * (dt * 9.).min(1.);
-        let scale = self.zoom / previous;
+        self.camera.advance(self.mouse, pan, dt);
+        let size = (8. * self.camera.zoom).round() as usize;
+        if self.raster.size != size {
+            self.raster = Raster::new(size);
+        }
         let mut canvas = Canvas {
             buf,
             w: self.width as i32,
@@ -280,33 +319,27 @@ impl Universe {
         );
         let decay = 1. - dt * 1.55;
         let (radius, force) = if self.held { (84., 8.) } else { (46., 3.5) };
-        let offset = (
-            w * 0.5 * (1. - scale) - pan.0,
-            h * 0.5 * (1. - scale) - pan.1,
-        );
+        let mouse = self.camera.world(self.mouse);
+        let radius = radius / self.camera.zoom;
         for g in &mut self.glyphs {
-            g.push(self.mouse, radius, force * dt);
-            // Only the extra impulse fades. There is no spring or home position.
-            g.pos.0 = wrap(
-                g.pos.0 * scale + offset.0 + dt * (g.drift.0 * self.zoom + g.impulse.0),
-                w,
-            );
-            g.pos.1 = wrap(
-                g.pos.1 * scale + offset.1 + dt * (g.drift.1 * self.zoom + g.impulse.1),
-                h,
-            );
+            g.push(mouse, radius, force * dt);
+            // Keep integrating offscreen. Panning back reveals the same particles.
+            g.pos.0 += dt * (g.drift.0 + g.impulse.0);
+            g.pos.1 += dt * (g.drift.1 + g.impulse.1);
             g.impulse.0 *= decay;
             g.impulse.1 *= decay;
+            let (x, y) = self.camera.screen(g.pos);
             canvas.glyph(
-                (g.pos.0 + shake.0) as i32,
-                (g.pos.1 + shake.1) as i32,
+                (x + shake.0) as i32,
+                (y + shake.1) as i32,
                 &g.rows,
                 g.ink,
+                &self.raster,
             );
         }
         for (i, &(a, b)) in self.routes.iter().enumerate() {
-            let (x, y) = self.glyphs[a].pos;
-            let (u, v) = self.glyphs[b].pos;
+            let (x, y) = self.camera.screen(self.glyphs[a].pos);
+            let (u, v) = self.camera.screen(self.glyphs[b].pos);
             let t = (self.age * 0.28 + i as f32 * 0.37).fract();
             canvas.mouse(
                 (x + t * (u - x)) as i32,
@@ -314,24 +347,22 @@ impl Universe {
             );
         }
         for i in 0..4usize.saturating_sub(self.routes.len()) {
-            let x = (self.age * (48. + i as f32 * 7.) + w * i as f32 * 0.31).rem_euclid(w);
+            let x = self.age * (48. + i as f32 * 7.) + w * i as f32 * 0.31;
             let y = h * (0.14 + i as f32 * 0.24) + (x * 0.02 + i as f32).sin() * 18.;
+            let (x, y) = self.camera.screen((x, y));
             canvas.mouse(x as i32, y as i32);
         }
-        self.wake.rotate_right(1);
-        self.wake[0] = self.mouse;
-        for (i, &(x, y)) in self.wake.iter().enumerate() {
-            let b = 230 - i as u8 * 16;
-            canvas.put(x as i32 - 12, y as i32 + 3, [b / 2, b, b, 255]);
-        }
-        let mut kick = 0.;
-        if let Some(((x, y), when, left)) = self.click {
-            let t = ((self.age - when) / 0.34).min(1.);
-            kick = (std::f32::consts::PI * t).sin() * (1. - t) * 1.6;
-            if !left && t < 1. {
+        let mut bounce = 0.;
+        if let Some(click) = &self.click {
+            let t = ((self.age - click.when) / 0.34).min(1.);
+            bounce = (std::f32::consts::PI * t).sin() * (1. - t) * 7.;
+            if let Some(radius) = click.ripple
+                && t < 1.
+            {
+                let (x, y) = self.camera.screen(click.origin);
+                let radius = t * radius * self.camera.zoom;
                 for i in 0..52 {
                     let a = i as f32 * std::f32::consts::TAU / 52.;
-                    let radius = t * 145.;
                     canvas.put(
                         (x + a.cos() * radius) as i32,
                         (y + a.sin() * radius) as i32,
@@ -343,7 +374,7 @@ impl Universe {
                 self.click = None;
             }
         }
-        canvas.astronaut(&self.rat, self.mouse, kick);
+        canvas.astronaut(&self.rat, (self.mouse.0, self.mouse.1 - bounce));
     }
 }
 
@@ -359,12 +390,34 @@ impl Glyph {
     }
 }
 
-// Recycle only after the entire glyph has crossed the edge.
-fn wrap(x: f32, extent: f32) -> f32 {
-    if x < -4. || x >= extent + 4. {
-        (x + 4.).rem_euclid(extent + 8.) - 4.
-    } else {
-        x
+// Scale each possible eight-bit font row once per zoom step. The hot path
+// only needs a lookup per row, regardless of the number of characters.
+struct Raster {
+    size: usize,
+    rows: [u32; 256],
+    samples: [(usize, i32); 32],
+}
+
+impl Raster {
+    fn new(size: usize) -> Self {
+        let mut rows = [0; 256];
+        let steps = size.max(8);
+        let mut samples = [(0, 0); 32];
+        for (i, sample) in samples[..steps].iter_mut().enumerate() {
+            *sample = (i * 8 / steps, (i * size / steps) as i32);
+        }
+        for (mask, row) in rows.iter_mut().enumerate() {
+            for &(source, dest) in &samples[..steps] {
+                if mask & (1 << source) != 0 {
+                    *row |= 1 << dest;
+                }
+            }
+        }
+        Self {
+            size,
+            rows,
+            samples,
+        }
     }
 }
 
@@ -381,16 +434,17 @@ impl Canvas<'_> {
             self.buf[i..i + 4].copy_from_slice(&color);
         }
     }
-    fn glyph(&mut self, x: i32, y: i32, rows: &[u8; 8], color: Ink) {
-        if x < -4 || y < -4 || x > self.w + 4 || y > self.h + 4 {
+    fn glyph(&mut self, x: i32, y: i32, rows: &[u8; 8], color: Ink, raster: &Raster) {
+        let half = raster.size as i32 / 2;
+        if x < -half || y < -half || x >= self.w + half || y >= self.h + half {
             return;
         }
-        for (j, &bits) in rows.iter().enumerate() {
-            let mut line = bits;
+        for &(src, dy) in &raster.samples[..raster.size.max(8)] {
+            let mut line = raster.rows[rows[src] as usize];
             while line != 0 {
                 self.put(
-                    x - 4 + line.trailing_zeros() as i32,
-                    y - 4 + j as i32,
+                    x - half + line.trailing_zeros() as i32,
+                    y - half + dy,
                     color,
                 );
                 line &= line - 1;
@@ -409,25 +463,10 @@ impl Canvas<'_> {
             }
         }
     }
-    fn astronaut(&mut self, rat: &image::RgbaImage, (x, y): Point, kick: f32) {
-        // Fire the jetpack and kick the astronaut up and forward, keeping its
-        // pixel art sharp even at the peak of the jump.
-        let x = x as i32 + (kick * 5.) as i32;
-        let y = y as i32 - (kick * 8.) as i32;
-        for i in 0..(kick * 23.) as i32 {
-            let half = (23 - i) / 5;
-            for dy in -half..=half {
-                let color = if dy.abs() < half && i < 10 {
-                    [255, 240, 159, 255]
-                } else {
-                    [255, 145, 67, 255]
-                };
-                self.put(x - 16 - i, y + 5 + i / 3 + dy, color);
-            }
-        }
+    fn astronaut(&mut self, rat: &image::RgbaImage, (x, y): Point) {
         for (i, j, pixel) in rat.enumerate_pixels() {
             if pixel.0[3] > 127 {
-                self.put(x + i as i32 - 28, y + j as i32 - 24, pixel.0);
+                self.put(x as i32 + i as i32 - 28, y as i32 + j as i32 - 24, pixel.0);
             }
         }
     }
@@ -493,14 +532,46 @@ mod tests {
             scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
         }
         assert!((scene.glyphs[0].pos.0 - start - 80.).abs() < 0.01);
-        assert!(scene.glyphs[1].pos.0 > 290.);
+        assert!(scene.glyphs[1].pos.0 < -4., "offscreen glyph wrapped");
     }
 
     #[test]
-    fn clicking_reacts_locally_and_the_jetpack_stops() {
+    fn zoom_and_pan_change_only_the_camera() {
+        let mut scene = sample();
+        scene.pointer((0.6, 0.8));
+        let anchor = scene.camera.world(scene.mouse);
+        let start = scene.glyphs[0].pos;
+        scene.glyphs[0].drift = (0., 0.);
+        let mut pixels = vec![0; 320 * 220 * 4];
+        scene.scroll(-100.);
+        for _ in 0..24 {
+            scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
+        }
+        assert!(scene.raster.size > 8);
+        let at = scene.camera.world(scene.mouse);
+        assert!((at.0 - anchor.0).abs() < 0.001 && (at.1 - anchor.1).abs() < 0.001);
+        assert!(scene.camera.screen(start).0 < 0.);
+        assert_eq!(scene.glyphs[0].pos, start);
+
+        scene.scroll(100.);
+        for _ in 0..24 {
+            scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
+        }
+        assert!(scene.camera.screen(start).0 > 0.);
+        scene.pointer((1., 0.5));
+        let before = scene.camera.screen(start).0;
+        scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
+        assert!(scene.camera.screen(start).0 < before);
+        assert_eq!(scene.glyphs[0].pos, start);
+    }
+
+    #[test]
+    fn clicking_reacts_locally_after_pan_and_zoom() {
         let mut scene = sample();
         let pos = scene.glyphs[0].pos;
-        scene.mouse = (pos.0 - 10., pos.1);
+        scene.camera.origin = (-60., -20.);
+        scene.camera.zoom = 2.;
+        scene.mouse = scene.camera.screen((pos.0 - 10., pos.1));
         scene.button(true, true);
         scene.button(true, false);
         assert!(scene.glyphs[0].impulse.0 > 0.);
@@ -510,11 +581,10 @@ mod tests {
         for _ in 0..2 {
             scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
         }
-        assert!(pixels.as_chunks::<4>().0.contains(&[255, 145, 67, 255]));
+        assert!(scene.click.is_some());
         for _ in 0..6 {
             scene.draw(scene.last + Duration::from_millis(50), &mut pixels);
         }
         assert!(scene.click.is_none());
-        assert!(!pixels.as_chunks::<4>().0.contains(&[255, 145, 67, 255]));
     }
 }
