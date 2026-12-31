@@ -427,6 +427,7 @@ impl State {
             return false;
         }
         self.jump = None;
+        self.space.bookmark_menu = None;
         self.release_buttons();
         self.host_focus(false);
         self.seat.remove_touch();

@@ -94,6 +94,11 @@ pub(crate) enum Command {
         #[arg(long)]
         remove: bool,
     },
+    /// Save and revisit camera positions in Space.
+    Bookmark {
+        #[command(subcommand)]
+        action: BookmarkCommand,
+    },
     /// Save, restore and share Space workflows.
     Snapshot {
         #[command(subcommand)]
@@ -390,6 +395,22 @@ impl EntityCommand {
     }
 }
 
+#[derive(Subcommand)]
+pub(crate) enum BookmarkCommand {
+    /// List this session's camera bookmarks.
+    List,
+    /// Mark the current view in Space.
+    Save {
+        name: crate::session::Name,
+        #[arg(long,value_parser=["sky","mint","gold","lilac","coral","teal"])]
+        color: Option<String>,
+    },
+    /// Fly to the saved position and zoom.
+    Go { name: crate::session::Name },
+    /// Remove the sign and its saved view.
+    Delete { name: crate::session::Name },
+}
+
 pub(crate) fn run(cli: Cli) -> Result<()> {
     let Cli {
         mut socket,
@@ -443,6 +464,24 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         #[cfg(feature = "p2p")]
         Command::Devices { revoke: Some(host) } => {
             return crate::p2p::manage(json!({"cmd":"revoke","host":host}), json_output);
+        }
+        Command::Bookmark { action } => {
+            let method = match action {
+                BookmarkCommand::List => "bookmark.list",
+                BookmarkCommand::Save { name, color } => {
+                    params = json!({"name":name,"color":color});
+                    "bookmark.save"
+                }
+                BookmarkCommand::Go { name } => {
+                    params = json!({"name":name});
+                    "bookmark.go"
+                }
+                BookmarkCommand::Delete { name } => {
+                    params = json!({"name":name});
+                    "bookmark.delete"
+                }
+            };
+            (method.into(), None)
         }
         Command::Snapshot { action } => match action {
             snapshots::Action::Save { name, panes } => {
@@ -919,6 +958,17 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     }
     if !json_output {
         match method.as_str() {
+            "bookmark.list" => {
+                for b in result.as_array().context("missing bookmarks")? {
+                    println!(
+                        "{}  {}",
+                        b["name"].as_str().unwrap_or_default(),
+                        b["color"].as_str().unwrap_or_default()
+                    );
+                }
+                return Ok(());
+            }
+            "bookmark.save" | "bookmark.go" | "bookmark.delete" => return Ok(()),
             "workspace.retry" => {
                 let key = result["target"]
                     .as_str()

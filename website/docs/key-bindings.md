@@ -45,6 +45,7 @@ Hold <kbd>Super</kbd> with the keys below unless the table shows the full shortc
 | <kbd>Shift</kbd> + <kbd>F</kbd> | Fit the connected workflow or restore the previous view |
 | <kbd>O</kbd> | Arrange panes by tab and workflow, keeping their sizes and connections |
 | <kbd>S</kbd> | [Draw a snapshot](snapshots.md) |
+| <kbd>B</kbd> | [Bookmark the current view or fly to a saved place](snapshots.md#camera-bookmarks) |
 
 ## Components and activity
 

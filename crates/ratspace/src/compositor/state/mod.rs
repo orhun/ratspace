@@ -632,6 +632,7 @@ impl State {
         let old_size = self.output_size;
         if old_size != (width, height) {
             self.jump = None;
+            self.space.bookmark_menu = None;
         }
         if self.space.visible
             && (self.space.transition.is_some() || self.space.camera_animation.is_some())

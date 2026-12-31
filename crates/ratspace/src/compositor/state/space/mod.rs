@@ -9,6 +9,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use std::time::Instant;
 
 mod alignment;
+mod bookmarks;
 mod camera;
 mod layout;
 pub(in crate::compositor) mod links;
@@ -168,6 +169,8 @@ pub(super) struct CameraAnimation {
 pub(in crate::compositor) struct Space {
     pub(super) widget_press: Option<(links::Handle, (f64, f64))>,
     pub(in crate::compositor) widgets: super::api::widgets::Widgets,
+    pub(in crate::compositor) bookmarks: Vec<crate::session::store::Bookmark>,
+    pub(super) bookmark_menu: Option<bookmarks::Menu>,
     pub(super) snapshots: Option<super::workflows::selection::Selection>,
     pub(in crate::compositor) frames: Vec<crate::session::store::SnapshotFrame>,
     pub(in crate::compositor) handle: Option<links::Hover>,

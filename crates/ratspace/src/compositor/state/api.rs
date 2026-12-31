@@ -354,6 +354,7 @@ impl State {
             || self.dragged_pane.is_some()
             || self.terminal_grabbed()
             || self.jump.is_some()
+            || self.space.bookmark_menu.is_some()
             || self.space.snapshots.is_some()
             || self.space.drag.is_some()
             || self
@@ -383,6 +384,9 @@ impl State {
                 | "component.open"
                 | "component.popup"
                 | "snapshot.select"
+                | "bookmark.save"
+                | "bookmark.go"
+                | "bookmark.delete"
                 | "snapshot.save"
                 | "snapshot.close"
                 | "pane.pin"
@@ -482,6 +486,10 @@ impl State {
                 {"method":"session.delete", "description":"Stop this session and discard its checkpoint"},
                 {"method":"session.rename", "description":"Rename this running session and its checkpoint (name, new_name)"},
                 {"method":"session.get", "description":"Inspect this session"},
+                {"method":"bookmark.list","description":"List Space camera bookmarks"},
+                {"method":"bookmark.save","description":"Name the current Space view"},
+                {"method":"bookmark.go","description":"Fly to a saved view"},
+                {"method":"bookmark.delete","description":"Remove a camera bookmark"},
                 {"method":"snapshot.list","description":"List saved workflows"},
                 {"method":"snapshot.select","description":"Start selecting panes in Space"},
                 {"method":"snapshot.duplicate","description":"Copy a saved workflow"},
@@ -561,6 +569,9 @@ impl State {
                 {"method":"app.focus", "description":"Focus a graphical app"},
                 {"method":"events.subscribe", "description":"Subscribe to workspace snapshots"}
             ])),
+            "bookmark.save" | "bookmark.list" | "bookmark.go" | "bookmark.delete" => {
+                self.bookmark_request(request)
+            }
             "snapshot.list" | "snapshot.select" | "snapshot.save" | "snapshot.duplicate"
             | "snapshot.delete" | "snapshot.close" => self.workflow_request(request),
             "workspace.reconnect" => {

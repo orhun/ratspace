@@ -82,6 +82,16 @@ impl State {
         &mut self,
         event: InputEvent<I>,
     ) -> Option<InputEvent<I>> {
+        if self.space.bookmark_menu.is_some() && !matches!(&event, InputEvent::Keyboard { .. }) {
+            if let InputEvent::PointerButton { event } = &event
+                && event.state() == ButtonState::Pressed
+            {
+                self.space.bookmark_menu = None;
+                self.overlay_pointer_buttons.insert(event.button_code());
+                self.request_redraw();
+            }
+            return None;
+        }
         if self.minimap_motion(&event) {
             return None;
         }

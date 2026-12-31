@@ -484,7 +484,7 @@ impl State {
         let mut binding_action = None;
         let mut vt_switch = None;
         let mut splash_key = None;
-        let mut jump_key = None;
+        let mut navigation_key = None;
         let mut snapshot_key = None;
         let before = keyboard.modifier_state();
         let mut link_modifier_changed = false;
@@ -589,8 +589,8 @@ impl State {
                         FilterResult::Intercept(())
                     };
                 }
-                if state.jump.is_some() {
-                    jump_key = sym
+                if state.jump.is_some() || state.space.bookmark_menu.is_some() {
+                    navigation_key = sym
                         .raw_latin_sym_or_raw_current_sym()
                         .and_then(compositor_input::crossterm_key);
                     return FilterResult::Intercept(());
@@ -810,8 +810,12 @@ impl State {
                 self.request_redraw();
             }
         }
-        if let Some(key) = jump_key {
-            self.jump_key(key);
+        if let Some(key) = navigation_key {
+            if self.space.bookmark_menu.is_some() {
+                self.bookmark_key(key);
+            } else {
+                self.jump_key(key);
+            }
             return vt_switch;
         }
         if let Some(key) = snapshot_key {
@@ -960,6 +964,11 @@ impl State {
                     && let Err(error) = self.control_space_camera(action)
                 {
                     self.stop_with_error(error.context("move space camera"));
+                }
+            }
+            Some(MultiplexerAction::Bookmarks) => {
+                if let Err(e) = self.open_bookmarks() {
+                    eprintln!("ratspace: bookmarks: {e}");
                 }
             }
             Some(MultiplexerAction::WindowJump) => {

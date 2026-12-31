@@ -5357,3 +5357,31 @@ fn window_jump_selects_across_tabs_and_cancel_preserves_focus() {
     until(|| active() == second);
     assert_eq!(home.run(&["workspace", "snapshot"])["mode"], "space");
 }
+
+#[test]
+fn bookmarks_can_be_named_recolored_and_removed_in_space() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nbar.command = []");
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    home.run(&["mode", "space"]);
+    let tap = |code| {
+        peer.key(code, true);
+        peer.key(code, false)
+    };
+    peer.shortcut(56, false); // Super+B
+    tap(38); // a
+    tap(36);
+    let list = || home.run(&["bookmark", "list"]);
+    until(|| list()[0]["name"] == "a");
+    let color = list()[0]["color"].clone();
+    peer.shortcut(56, false);
+    tap(116); // Down
+    tap(23); // Tab
+    tap(36);
+    until(|| list()[0]["color"] != color);
+    peer.shortcut(56, false);
+    tap(116);
+    tap(119); // Delete
+    tap(9);
+    until(|| list() == json!([]));
+}

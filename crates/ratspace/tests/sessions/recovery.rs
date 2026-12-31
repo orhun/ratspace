@@ -859,3 +859,24 @@ fn upgrade_empty_session_stays_on_the_splash_and_does_not_reuse_pane_ids() {
     home.run(&["spawn"]);
     assert_eq!(home.run(&["pane", "list"])[0]["id"], "pane-2");
 }
+
+#[test]
+fn bookmarks_restore_the_camera_without_opening_more_panes() {
+    let home = Home::new();
+    home.run(&["open", "work"]);
+    home.fails(&["bookmark", "save", "code"]);
+    home.run(&["mode", "space"]);
+    home.run(&["bookmark", "save", "code", "--color", "mint"]);
+    home.fails(&["bookmark", "save", "code"]);
+    let list = || home.run(&["bookmark", "list"]);
+    let saved = list();
+    assert_eq!(saved[0]["color"], "mint");
+    home.run(&["session", "stop", "work"]);
+    home.run(&["open", "work"]);
+    assert_eq!(list(), saved);
+    home.run(&["bookmark", "go", "code"]);
+    assert_eq!(home.run(&["pane", "list"]).as_array().unwrap().len(), 1);
+    home.run(&["bookmark", "delete", "code"]);
+    assert_eq!(list(), json!([]));
+    home.fails(&["bookmark", "go", "code"]);
+}

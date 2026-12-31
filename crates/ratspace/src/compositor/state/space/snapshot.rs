@@ -46,6 +46,7 @@ impl State {
                 grid_font: None,
                 camera: space.saved_camera,
                 frames: space.frames.clone(),
+                bookmarks: space.bookmarks.clone(),
                 panes,
             };
         }
@@ -74,6 +75,7 @@ impl State {
                 .then_some(space.entry_font_size),
             camera: Some((center, font)),
             frames: space.frames.clone(),
+            bookmarks: space.bookmarks.clone(),
             panes,
         }
     }
@@ -89,6 +91,7 @@ impl State {
         };
         self.space.saved_layout = spaced_tabs(mux, Rect::new(0, 0, cols, rows));
         self.space.saved_camera = saved.camera;
+        self.space.bookmarks = saved.bookmarks;
         if !saved.frames.is_empty() {
             let names = crate::session::snapshots::list().unwrap_or_default();
             for frame in saved.frames {

@@ -406,6 +406,7 @@ keys = [
   # Connections and snapshots
   { key = "c", with = "shift", action = "ConnectPane" },
   { key = "s", action = "Snapshots" },
+  { key = "b", action = "Bookmarks" },
 ]
 
 # In move and resize modes, these keys also work after you release the leader.

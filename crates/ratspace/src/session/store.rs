@@ -45,6 +45,17 @@ pub(crate) struct Space {
     pub panes: Vec<Placement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<SnapshotFrame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<Bookmark>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Bookmark {
+    pub name: Name,
+    pub center: (f64, f64),
+    pub font: f32,
+    pub sign: (f64, f64),
+    pub color: super::profiles::Accent,
 }
 
 /// A live instance of a saved workflow. Its bounds always follow its current panes.
@@ -103,6 +114,13 @@ impl Desktop {
                 "invalid Space camera"
             );
         }
+        ensure!(
+            self.space.bookmarks.len() <= 128
+                && self.space.bookmarks.iter().all(|b| bounded(b.center)
+                    && bounded(b.sign)
+                    && (3.0..=256.).contains(&b.font)),
+            "invalid Space bookmarks"
+        );
         for item in &self.space.panes {
             let (w, h) = item.size;
             ensure!(

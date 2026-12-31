@@ -24,6 +24,7 @@ impl State {
         self.space.guides = Default::default();
         self.space.last_header_click = None;
         self.space.snapshots = None;
+        self.space.bookmark_menu = None;
         self.space.exits.clear();
         self.space.terminal_entrances.clear();
         self.space.last_entrance_frame = None;

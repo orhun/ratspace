@@ -169,6 +169,21 @@ impl State {
                     event.button() == Some(MouseButton::Right) && self.drag_leader_down();
                 if event.button() == Some(MouseButton::Right) && !right_resize {
                     let world = self.space_point(location);
+                    if let Some(index) = self.bookmark_at(world)
+                        && self.snapshot_at(world).is_none()
+                        && self
+                            .space
+                            .at(
+                                world.0,
+                                world.1,
+                                &self.window_panes,
+                                &self.terminal_visible_panes,
+                            )
+                            .is_none()
+                    {
+                        self.cycle_bookmark(index);
+                        return None;
+                    }
                     if let Some(index) = self.snapshot_at(world)
                         && self
                             .space
@@ -298,6 +313,8 @@ impl State {
                     });
                     self.space.pending_zoom = 0.;
                     self.space.last_blank_click = None;
+                } else if let Some(index) = self.bookmark_at(world) {
+                    self.visit_bookmark(index);
                 } else {
                     self.space_focus(None);
                     self.space.selected = None;
