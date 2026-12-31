@@ -5467,3 +5467,44 @@ fn tour_recording_stops_with_the_viewer_and_never_blocks_desktop_requests() {
     stream.read_exact(&mut tag).unwrap();
     assert_ne!(u64::from_le_bytes(tag) & (1 << 63), 0);
 }
+
+#[test]
+fn window_jump_previews_and_focuses_a_wayland_app_on_another_tab() {
+    use std::os::unix::fs::FileExt;
+    let home = Home::new();
+    home.config("compositor.animations.enabled=false\nbar.command=[]\nfont.size=22.0");
+    let info = home.run(&["open", "work"]);
+    let peer = Viewer::connect(&info);
+    assert_eq!(peer.receive().0, json!({"Hello":1}));
+    peer.send(json!({"Resize":{"width":1280,"height":720,"scale":1.0}}));
+    let file = peer.receive().1.unwrap();
+    client::exercise_with_buffer(
+        UnixStream::connect(info["wayland_display"].as_str().unwrap()).unwrap(),
+        (64, 64),
+        |_| {
+            peer.shortcut(28, false);
+            until(|| home.run(&["tab", "list"])[1]["focused"] == true);
+            peer.shortcut(44, false);
+            // Find the black app surface at the center of the first preview.
+            let mut row = [0; 1280 * 4];
+            until(|| {
+                peer.send(json!("Ready"));
+                while !peer.receive().0["Frame"].is_object() {}
+                file.read_exact_at(&mut row, 1280 * 360 * 4).unwrap();
+                row.as_chunks::<4>().0[300..610]
+                    .iter()
+                    .filter(|px| px[..3] == [0, 0, 0])
+                    .count()
+                    > 50
+            });
+            peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.37,0.5]}}}));
+            for pressed in [true, false] {
+                peer.send(
+                    json!({"Pointer":{"Button":{"time":2,"data":{"code":272,"pressed":pressed}}}}),
+                );
+            }
+            until(|| home.run(&["app", "list"])[0]["focused"] == true);
+            peer.shortcut(25, false);
+        },
+    );
+}
