@@ -1213,11 +1213,11 @@ fn voice_selects_a_microphone_and_only_auto_publishes_final_text() {
     home.config(&format!(
         r#"
         font.size = 16
-        env.PATH = "{}:/usr/bin:/bin"
+        env.PATH = "{}"
         [voice]
         provider = ["printf", "spoken words"]
     "#,
-        dir.display()
+        crate::path_with(dir)
     ));
     home.run(&["open", "work"]);
     home.run(&["component", "run", "voice", "--pane", "pane-1"]);

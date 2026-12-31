@@ -17,7 +17,7 @@ fn retry_shortcut_refreshes_a_stalled_link_without_replacing_the_shell() {
     home.run(&["open", "server"]);
     let info = home
         .command(&["open", "viewer"])
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .env("PATH", crate::path_with(dir))
         .env("TEST_RATSPACE", env!("CARGO_BIN_EXE_ratspace"))
         .output()
         .unwrap();
@@ -386,8 +386,8 @@ echo "$RATSPACE_PANE $1" >> "$HOME/opened"
     .unwrap();
     fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
     home.config(&format!(
-        "compositor.animations.enabled = false\nenv.PATH = '{0}:/usr/bin:/bin'",
-        dir.display()
+        "compositor.animations.enabled = false\nenv.PATH = '{0}'",
+        crate::path_with(dir)
     ));
     home.run(&["open", "server"]);
     let viewer = project(&home, true);
@@ -847,7 +847,7 @@ exec "$TEST_RATSPACE" bridge work
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
     let info = desk
         .command(&["open", "viewer"])
-        .env("PATH", format!("{}:/usr/bin:/bin", desk.0.path().display()))
+        .env("PATH", crate::path_with(desk.0.path()))
         .env("TEST_RATSPACE", env!("CARGO_BIN_EXE_ratspace"))
         .env("ALPHA", alpha.0.path())
         .env("BETA", beta.0.path())

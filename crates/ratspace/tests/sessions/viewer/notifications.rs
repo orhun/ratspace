@@ -626,7 +626,7 @@ fn remote_program_status_notifies_on_completion_and_attention_without_replaying_
             "-b",
             "pane-1",
             "--submit",
-            &format!("printf '{events}'"),
+            &format!("printf '{events}\\n'"),
         ]);
     };
     // Switching to an idle /btw thread must not mirror a completion.

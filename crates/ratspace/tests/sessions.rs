@@ -108,6 +108,32 @@ fn until(mut ready: impl FnMut() -> bool) {
     }
 }
 
+/// Resolves a test tool through PATH instead of assuming a distribution layout.
+pub(crate) fn tool(name: &str) -> std::path::PathBuf {
+    let path = std::env::var_os("PATH").expect("test requires PATH");
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|file| {
+            file.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .map(|file| std::path::absolute(file).unwrap())
+        .unwrap_or_else(|| panic!("missing test tool on PATH: {name}"))
+}
+
+/// Prepends a private directory to the current PATH so test scripts can find
+/// both their local stubs and the host's (or sandbox's) standard tools.
+pub(crate) fn path_with(dir: &Path) -> String {
+    let mut entries = vec![dir.to_path_buf()];
+    if let Some(path) = std::env::var_os("PATH") {
+        entries.extend(std::env::split_paths(&path));
+    }
+    std::env::join_paths(entries)
+        .unwrap()
+        .into_string()
+        .unwrap()
+}
+
 #[test]
 fn bare_launch_without_a_display_suggests_the_next_terminal_command() {
     let home = Home::new();

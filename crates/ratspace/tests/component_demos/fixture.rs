@@ -134,7 +134,13 @@ fi
         // Give the real process inspector a single private socket to discover.
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();
-        std::os::unix::fs::symlink("/bin/sleep", home.join("orbit-server")).unwrap();
+        let path = std::env::var_os("PATH").expect("test requires PATH");
+        let sleep = std::env::split_paths(&path)
+            .map(|dir| dir.join("sleep"))
+            .find(|file| file.is_file())
+            .map(|file| std::path::absolute(file).unwrap())
+            .expect("missing test tool on PATH: sleep");
+        std::os::unix::fs::symlink(sleep, home.join("orbit-server")).unwrap();
         let service = Command::new(home.join("orbit-server"))
             .arg("120")
             .stdin(Stdio::from(OwnedFd::from(socket)))
@@ -189,7 +195,14 @@ fi
                 std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default(),
             )
             .env("HOME", home)
-            .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    home.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
             .env(
                 "RATSPACE_COMPONENT_PROTOCOL",
                 ratspace_component::protocol::VERSION,

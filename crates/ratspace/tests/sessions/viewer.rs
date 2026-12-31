@@ -3096,8 +3096,8 @@ printf '%s %s %s %s\n' "$#" "$1" "$RATSPACE_PANE" "$WAYLAND_DISPLAY" >> "$HOME/o
     .unwrap();
     fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
     home.config(&format!(
-        "compositor.animations.enabled = false\nenv.PATH = '{0}:/usr/bin:/bin'",
-        dir.display()
+        "compositor.animations.enabled = false\nenv.PATH = '{0}'",
+        crate::path_with(dir)
     ));
     let info = home.run(&["open", "work"]);
     let peer = Viewer::attach(&info);

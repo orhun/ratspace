@@ -1,26 +1,34 @@
 use super::{Home, UnixStream, fs, json, request, until};
 use std::os::unix::fs::PermissionsExt;
 
-const POLICY: &str = r#"
+fn policy() -> String {
+    let cat_path = crate::tool("cat");
+    let sh_path = crate::tool("sh");
+    let cat = cat_path.display();
+    let sh = sh_path.display();
+    format!(
+        r#"
 [components]
 remote_reads = ["git-status", "read-file", "read-dir", "git-diff"]
 [[components.commands]]
 name = "cat"
-executable = "/usr/bin/cat"
+executable = "{cat}"
 args = ["only-here"]
 [[components.commands]]
 name = "cat"
-executable = "/usr/bin/cat"
+executable = "{cat}"
 args = ["large", "absent"]
 [[components.commands]]
 name = "slow"
-executable = "/usr/bin/sh"
+executable = "{sh}"
 args = ["-c", "echo $$; exec sleep 30"]
 [[components.commands]]
 name = "report"
-executable = "/usr/bin/sh"
+executable = "{sh}"
 args = ["-c", "head -c 8388609 /dev/zero; head -c 1048577 /dev/zero >&2; exit 7"]
-"#;
+"#
+    )
+}
 
 // The test executable doubles as a real third-party component process so the
 // host can check SO_PEERCRED without exposing a test-only API.
@@ -171,7 +179,7 @@ fn same_sdk_reads_local_and_imported_inputs_with_owner_permission() {
     assert_eq!(probe("local-result", "pane-1"), "desk");
     let denied = probe("denied-result", "pane-2");
     assert!(denied.contains("remote_reads"), "{denied}");
-    fs::write(&config, POLICY).unwrap();
+    fs::write(&config, policy()).unwrap();
     home.run(&["-s", "work", "reload"]);
     local(&["reload"]);
     assert_eq!(probe("local-allowed", "pane-1"), "desk");
@@ -280,7 +288,7 @@ fn paired_component_can_read_a_bounded_file_then_keep_using_the_session() {
     let dir = server.0.path();
     let config = dir.join("ratspace/ratspace.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, POLICY).unwrap();
+    fs::write(&config, policy()).unwrap();
     server.run(&["session", "create", "work"]);
     server.run(&[
         "send",
@@ -312,7 +320,7 @@ fn streamed_queries_cross_the_ssh_stdio_bridge() {
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
     let config = dir.join("ratspace/ratspace.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, POLICY).unwrap();
+    fs::write(&config, policy()).unwrap();
     home.run(&["session", "create", "work"]);
     home.run(&["send", "-b", "pane-1", "--submit",
         "mkdir repo && cd repo && git init -q && echo old >tracked && git add tracked && echo new >tracked && printf ssh >only-here"]);
@@ -324,7 +332,7 @@ fn streamed_queries_cross_the_ssh_stdio_bridge() {
     .unwrap();
     let desk = home
         .command(&["open", "desk"])
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .env("PATH", crate::path_with(dir))
         .env("TEST_RATSPACE", env!("CARGO_BIN_EXE_ratspace"))
         .output()
         .unwrap();

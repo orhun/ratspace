@@ -240,7 +240,7 @@ fn import_shows_the_ssh_failure_instead_of_a_short_read() {
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
     let desk = home
         .command(&["session", "create", "desk"])
-        .env("PATH", format!("{}:/usr/bin:/bin", home.0.path().display()))
+        .env("PATH", crate::path_with(home.0.path()))
         .output()
         .unwrap();
     assert!(
@@ -919,7 +919,7 @@ fn imported_costs_follow_codex_resume_all_outside_the_launch_directory() {
         ],
     )
     .unwrap();
-    std::os::unix::fs::symlink("/bin/sh", root.join("codex")).unwrap();
+    std::os::unix::fs::symlink(crate::tool("sh"), root.join("codex")).unwrap();
     home.run(&["open", "work"]);
     home.run(&["open", "desk"]);
     // Keep the shell alive as "codex" instead of letting it exec sleep.
