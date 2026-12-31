@@ -383,10 +383,41 @@ impl State {
 
     /// Follow keyboard pane navigation.
     pub(in crate::compositor::state) fn follow_space_pane(&mut self) {
+        if let Some(item) = self
+            .space
+            .selected
+            .as_ref()
+            .or(self.space.focus.as_ref())
+            .and_then(|t| self.space.item(t))
+        {
+            let (cols, rows) = self.terminal_size();
+            let (x, y, w, h) = (item.x, item.y, item.width, item.height);
+            let visible = x >= self.space.x.floor()
+                && y >= self.space.y.floor()
+                && x + f64::from(w) <= self.space.x.floor() + f64::from(cols)
+                && y + f64::from(h) <= self.space.y.floor() + f64::from(rows);
+            if visible && !self.space_overview() {
+                self.cancel_space_camera();
+                return;
+            }
+            if !self.space_overview()
+                && x < self.space.x + f64::from(cols)
+                && y < self.space.y + f64::from(rows)
+                && x + f64::from(w) > self.space.x
+                && y + f64::from(h) > self.space.y
+            {
+                self.cancel_space_camera();
+                self.reveal_placement(x, y, w, h);
+                return;
+            }
+        }
         let size = self.space.camera_animation.as_ref().map_or_else(
             || self.terminal_renderer.as_ref().unwrap().font_size(),
             |animation| animation.to_font,
         );
+        if self.space_overview() && self.reset_space_camera(false).is_ok() {
+            return;
+        }
         self.center_space_pane(size);
     }
 

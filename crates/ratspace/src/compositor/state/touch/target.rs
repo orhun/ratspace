@@ -22,7 +22,8 @@ impl State {
         }
         let pointer = Gesture::Pending { start, cell: None };
         self.stop_tour(false);
-        if self.jump.is_some()
+        if self.space_overview()
+            || self.jump.is_some()
             || self.space.bookmark_menu.is_some()
             || self.cast.picker_cursor().is_some()
             || self.over_minimap(start)

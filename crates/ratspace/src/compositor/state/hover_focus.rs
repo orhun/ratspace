@@ -165,7 +165,8 @@ impl State {
     }
 
     fn hover_focus_suppressed(&self) -> bool {
-        self.fullscreen.is_some()
+        self.space_overview()
+            || self.fullscreen.is_some()
             || self.jump.is_some()
             || self.space.bookmark_menu.is_some()
             || self.space.tour.is_some()

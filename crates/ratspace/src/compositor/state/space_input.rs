@@ -124,7 +124,13 @@ impl State {
                                 alignment,
                                 group,
                             }) => {
-                                if alignment.offset() != (0., 0.) {
+                                if alignment.offset() == (0., 0.) && self.space_overview() {
+                                    self.raise_space_pane(&target);
+                                    self.space_focus(Some(target));
+                                    if let Err(error) = self.reset_space_camera(false) {
+                                        self.stop_with_error(error);
+                                    }
+                                } else if alignment.offset() != (0., 0.) {
                                     if group.is_empty() {
                                         self.reorder_space_pane(&target);
                                     } else {
@@ -203,7 +209,9 @@ impl State {
                     }
                 }
                 if event.button() != Some(MouseButton::Left) && !right_resize {
-                    if matches!(self.space.focus, Some(super::space::Target::App(_))) {
+                    if !self.space_overview()
+                        && matches!(self.space.focus, Some(super::space::Target::App(_)))
+                    {
                         self.send_pointer_motion(location.into(), time);
                         self.send_pointer_button(event.button_code(), event.state(), time);
                         self.space.pointer_to_app.insert(event.button_code());
@@ -233,7 +241,7 @@ impl State {
                         super::space::Target::App(surface) => self.window_pane_id(surface),
                     };
                     let resize = right_resize || self.space_resize_hit(&target, world).is_some();
-                    let moving = is_header || self.drag_leader_down();
+                    let moving = is_header || self.drag_leader_down() || self.space_overview();
                     if moving || resize {
                         self.cancel_link();
                         self.space.pending_zoom = 0.;
@@ -260,6 +268,7 @@ impl State {
                         self.space.terminal_entrances.remove(id);
                     }
                     if is_header
+                        && !self.space_overview()
                         && !resize
                         && let super::space::Target::Terminal(id) = target
                     {
@@ -406,7 +415,8 @@ impl State {
                     ),
                     Some(super::space::Target::Terminal(_))
                 );
-                let can_swipe = over_terminal
+                let can_swipe = !self.space_overview()
+                    && over_terminal
                     && self.space.transition.is_none()
                     && !modifiers.ctrl
                     && !modifiers.alt
@@ -438,12 +448,14 @@ impl State {
                     self.space.wheel_zoom_remainder -= step;
                     self.space.pending_zoom += step as f32;
                     return None;
-                } else if matches!(self.space.focus, Some(super::space::Target::Terminal(_)))
+                } else if !self.space_overview()
+                    && matches!(self.space.focus, Some(super::space::Target::Terminal(_)))
                     && vertical != 0.0
                     && self.scroll_terminal::<I>(location, &event)
                 {
                     return None;
-                } else if matches!(self.space.focus, Some(super::space::Target::App(_)))
+                } else if !self.space_overview()
+                    && matches!(self.space.focus, Some(super::space::Target::App(_)))
                     && self
                         .surface_at_pointer(self.pointer_location.unwrap_or((0.0, 0.0)))
                         .is_some()
@@ -617,7 +629,7 @@ impl State {
             } else if guides_changed {
                 self.request_redraw();
             }
-        } else {
+        } else if !self.space_overview() || !self.space.pointer_to_app.is_empty() {
             self.send_pointer_motion(location.into(), time);
         }
     }

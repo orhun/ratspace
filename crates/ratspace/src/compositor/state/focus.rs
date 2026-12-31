@@ -226,12 +226,15 @@ impl State {
         Ok(())
     }
 
-    /// Focus the pane across the layout's edge in a direction (`delta`'s sign). Space has no
-    /// grid to follow, so there it cycles like [`Self::cycle_pane_focus`]: left and up back,
-    /// right and down forward.
+    /// Follow the layout in tiled mode and the actual pane geometry in Space.
     fn focus_pane_in_direction(&mut self, axis: SplitAxis, delta: i16) -> Result<()> {
         if self.space.visible {
-            return self.cycle_pane_focus(delta.signum().into());
+            if let Some(id) = self.space_neighbor(axis, delta) {
+                let app = self.visible_app(id).cloned();
+                self.api_focus_target(id, app)
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+            }
+            return Ok(());
         }
         let Some(mux) = &self.multiplexer else {
             return Ok(());

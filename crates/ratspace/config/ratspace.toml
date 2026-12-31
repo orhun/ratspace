@@ -401,6 +401,12 @@ keys = [
   { key = "Home", with = "ctrl", action = "ResetView" },
   { key = "f", with = "shift", action = "ToggleFullscreen" },
 
+  # Focus the closest pane in a direction
+  { key = "Left", with = "ctrl", action = "FocusLeft" },
+  { key = "Right", with = "ctrl", action = "FocusRight" },
+  { key = "Up", with = "ctrl", action = "FocusUp" },
+  { key = "Down", with = "ctrl", action = "FocusDown" },
+
   # Move panes
   { key = "o", action = "OrganizeSpace" },
   { key = "h", with = "shift", action = "MoveLeft" },
