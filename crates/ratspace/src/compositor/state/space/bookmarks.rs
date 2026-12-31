@@ -20,6 +20,7 @@ use smithay::{
 
 pub(in crate::compositor::state) struct Menu {
     renderer: RatatuiSmithay,
+    carry: Vec<super::PaneId>,
     draft: String,
     selected: usize,
     error: Option<String>,
@@ -34,7 +35,17 @@ impl Menu {
         let area = Rect::new(0, 0, width as u16, height as u16);
         let mut buf = Buffer::empty(area);
         let gold = Style::new().fg(Accent::Gold.fg());
-        buf.set_stringn(0, 0, " ✦ Camera bookmarks", width, gold);
+        buf.set_stringn(
+            0,
+            0,
+            if self.carry.is_empty() {
+                " ✦ Camera bookmarks"
+            } else {
+                " ✦ Move to bookmark"
+            },
+            width,
+            gold,
+        );
         let count = height - 2;
         let start = (self.selected + 1).saturating_sub(count);
         for (row, i) in (start..=marks.len()).take(count).enumerate() {
@@ -79,6 +90,19 @@ impl Menu {
 
 impl State {
     pub(in crate::compositor::state) fn open_bookmarks(&mut self) -> Result<()> {
+        let carry = match &self.space.drag {
+            Some(super::Drag::Item { group, target, .. }) if group.is_empty() => match target {
+                super::Target::Terminal(id) => vec![*id],
+                super::Target::App(s) => self.window_pane_id(s).into_iter().collect(),
+            },
+            Some(super::Drag::Item { group, .. })
+            | Some(super::Drag::Snapshot { panes: group, .. }) => group.clone(),
+            _ => Vec::new(),
+        };
+        if !carry.is_empty() && !self.space.bookmarks.is_empty() {
+            self.space.drag = None;
+            self.schedule_save();
+        }
         if !self.space.visible
             || self.workspace_focus_blocked()
             || self.space.wire.is_some()
@@ -95,7 +119,8 @@ impl State {
                 .context("missing renderer")?
                 .overlay_renderer()?,
             draft: String::new(),
-            selected: 0,
+            selected: usize::from(!carry.is_empty()),
+            carry,
             error: None,
         };
         menu.draw(&self.space.bookmarks, self.output_size)?;
@@ -191,6 +216,23 @@ impl State {
                 self.cycle_bookmark(menu.selected - 1);
             }
             KeyCode::Enter if menu.selected > 0 => {
+                if !menu.carry.is_empty()
+                    && let Some(bounds) = self.space.snapshot_bounds(menu.carry.iter().copied())
+                {
+                    let center = self.space.bookmarks[menu.selected - 1].center;
+                    let delta = (
+                        (center.0
+                            - self.space.x.floor()
+                            - (bounds.left + bounds.right + 1) as f64 / 2.)
+                            .round(),
+                        (center.1
+                            - self.space.y.floor()
+                            - (bounds.top + bounds.bottom + 1) as f64 / 2.)
+                            .round(),
+                    );
+                    self.move_space_panes(&menu.carry, delta);
+                    self.schedule_save();
+                }
                 self.visit_bookmark(menu.selected - 1);
                 return;
             }
