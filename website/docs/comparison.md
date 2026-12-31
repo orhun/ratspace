@@ -11,6 +11,7 @@ See the [frequently asked questions](faq.md).
 | Tool | Where you work | What you can do |
 | --- | --- | --- |
 | [Ratspace](components.md) | Terminals, apps and components | Connect panes to run tests on save and review changes in [Diff](components.md#diff) |
+| [T3 Code](https://t3.codes/) | Agent threads with built-in terminals | Manage Claude Code and Codex across machines and review changes from your phone |
 | [Terminal Graph](https://terminalgraph.com/) | A canvas on macOS | Connect terminal and browser nodes and let an agent control them over MCP |
 | [cmux](https://cmux.com/) | Split panes and vertical tabs | Keep an agent chat beside Chromium and see which tab needs attention |
 | [Warp](https://www.warp.dev/terminal) | A terminal with a code editor | Review the agent's changes and send comments back for another pass |
