@@ -24,6 +24,34 @@ impl Clipboard {
         self.saving_screenshot
     }
 
+    pub(in crate::compositor::state) fn save_workflow(
+        &mut self,
+        render: impl FnOnce() -> Result<image::RgbaImage> + Send + 'static,
+    ) -> Result<()> {
+        let sender = self.sender.clone();
+        let generation = self.generation;
+        thread::Builder::new()
+            .name("ratspace-workflow".into())
+            .spawn(move || {
+                let result = render().and_then(|rgba| {
+                    let mut png = Vec::new();
+                    PngEncoder::new(&mut png).write_image(
+                        &rgba,
+                        rgba.width(),
+                        rgba.height(),
+                        ExtendedColorType::Rgba8,
+                    )?;
+                    Ok(Encoded {
+                        path: save(&png),
+                        png: png.into(),
+                    })
+                });
+                let _ = sender.send(Message::Screenshot(generation, result));
+            })?;
+        self.saving_screenshot = true;
+        Ok(())
+    }
+
     pub(in crate::compositor::state) fn save_screenshot(
         &mut self,
         pixels: MemoryRenderBuffer,

@@ -26,7 +26,10 @@ pub(super) struct TemporaryView {
 
 // Both upstream inputs and downstream consumers belong to the same workflow.
 // Construct adjacency only on demand, never while rendering.
-fn connected(root: PaneId, edges: impl Iterator<Item = (PaneId, PaneId)>) -> FxHashSet<PaneId> {
+pub(super) fn connected(
+    root: PaneId,
+    edges: impl Iterator<Item = (PaneId, PaneId)>,
+) -> FxHashSet<PaneId> {
     let mut neighbors = FxHashMap::<_, Vec<_>>::default();
     for (a, b) in edges {
         neighbors.entry(a).or_default().push(b);

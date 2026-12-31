@@ -13,6 +13,7 @@ pub(super) enum Action {
     Pin,
     Through,
     Privacy,
+    Export,
 }
 
 pub(super) struct Actions {
@@ -67,6 +68,7 @@ impl State {
                 "Hide from captures"
             },
         ));
+        rows.push((Action::Export, "Save workflow screenshot"));
         self.cancel_space_camera();
         self.open_tool_panel(Actions { id, rows });
         true
@@ -82,6 +84,7 @@ impl State {
             return Ok(());
         };
         match action {
+            Action::Export => return self.export_workflow(id),
             Action::Privacy => self.toggle_privacy(id),
             Action::Pin => {
                 if self.space.pins.remove(&id).is_none() {

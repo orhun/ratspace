@@ -18,7 +18,7 @@ pub(crate) enum Frame {
 }
 
 impl Frame {
-    pub(super) fn image(self) -> Result<image::RgbaImage> {
+    pub(crate) fn image(self) -> Result<image::RgbaImage> {
         let (cells, overlay, font, size, fg, bg) = match self {
             Self::Window(image) => return Ok(image),
             Self::Pane {

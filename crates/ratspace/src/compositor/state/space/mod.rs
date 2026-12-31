@@ -11,6 +11,7 @@ use std::time::Instant;
 mod alignment;
 mod bookmarks;
 mod camera;
+mod export;
 mod layout;
 pub(in crate::compositor) mod links;
 mod magnets;

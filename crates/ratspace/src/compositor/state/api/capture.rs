@@ -103,6 +103,25 @@ impl State {
         }
     }
 
+    pub(in crate::compositor::state) fn export_window(
+        &mut self,
+        surface: &WlSurface,
+    ) -> Result<image::RgbaImage> {
+        if let Some(gpu) = &self.session_gpu {
+            return self.capture_window::<_, GlesRenderbuffer>(
+                &mut *gpu.renderer.try_borrow_mut()?,
+                surface,
+            );
+        }
+        if self.pixman.is_none() {
+            self.pixman = Some(RefCell::new(PixmanRenderer::new()?));
+        }
+        self.capture_window(
+            &mut *self.pixman.as_ref().unwrap().try_borrow_mut()?,
+            surface,
+        )
+    }
+
     pub(crate) fn capture_session(&mut self) {
         if self.api.capture.is_none() {
             return;
