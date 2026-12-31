@@ -144,3 +144,35 @@ impl Minimap {
         });
     }
 }
+
+pub(super) fn jump_previews(
+    pixels: &mut super::MemoryRenderBuffer,
+    state: &State,
+    frame: Pixels,
+    tiles: &[super::Tile],
+    cell: (i32, i32),
+) {
+    let _ = pixels.render().draw(|bytes| {
+        let mut canvas = Canvas {
+            bytes,
+            width: frame.size.w,
+            height: frame.size.h,
+        };
+        for tile in tiles {
+            if tile.preview != Preview::Window
+                && let Some(pane) = state.multiplexer.as_ref().and_then(|m| m.pane(tile.pane))
+                && let Some(renderer) = &state.terminal_renderer
+            {
+                let mut inner = tile.rect;
+                inner.loc.x += cell.0;
+                inner.loc.y += cell.1;
+                inner.size.w -= 2 * cell.0;
+                inner.size.h -= 2 * cell.1;
+                canvas.preview(inner, pane, &renderer.palette);
+            }
+        }
+        Ok::<_, std::convert::Infallible>(vec![Rectangle::from_size(
+            (frame.size.w, frame.size.h).into(),
+        )])
+    });
+}

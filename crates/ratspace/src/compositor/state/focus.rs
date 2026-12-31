@@ -484,6 +484,7 @@ impl State {
         let mut binding_action = None;
         let mut vt_switch = None;
         let mut splash_key = None;
+        let mut jump_key = None;
         let mut snapshot_key = None;
         let before = keyboard.modifier_state();
         let mut link_modifier_changed = false;
@@ -587,6 +588,12 @@ impl State {
                         }
                         FilterResult::Intercept(())
                     };
+                }
+                if state.jump.is_some() {
+                    jump_key = sym
+                        .raw_latin_sym_or_raw_current_sym()
+                        .and_then(compositor_input::crossterm_key);
+                    return FilterResult::Intercept(());
                 }
                 if (held.is_empty() && state.wire_key(symbol))
                     || (symbol == smithay::input::keyboard::Keysym::Escape
@@ -803,6 +810,10 @@ impl State {
                 self.request_redraw();
             }
         }
+        if let Some(key) = jump_key {
+            self.jump_key(key);
+            return vt_switch;
+        }
         if let Some(key) = snapshot_key {
             self.snapshot_key(key);
             return vt_switch;
@@ -949,6 +960,11 @@ impl State {
                     && let Err(error) = self.control_space_camera(action)
                 {
                     self.stop_with_error(error.context("move space camera"));
+                }
+            }
+            Some(MultiplexerAction::WindowJump) => {
+                if let Err(e) = self.open_jump() {
+                    eprintln!("ratspace: window jump: {e}");
                 }
             }
             Some(MultiplexerAction::ConnectPane) => self.start_keyboard_link(),

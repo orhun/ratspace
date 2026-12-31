@@ -426,6 +426,7 @@ impl State {
         if self.attachment.is_none() {
             return false;
         }
+        self.jump = None;
         self.release_buttons();
         self.host_focus(false);
         self.seat.remove_touch();

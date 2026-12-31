@@ -121,15 +121,16 @@ impl State {
         &mut self,
         event: &InputEvent<I>,
     ) -> bool {
-        if self.minimap.is_none()
-            || self.space.drag.is_some()
-            || self.dragged_pane.is_some()
-            || self.resize_drag.is_some()
-            || self.terminal_grabbed()
-            || !self.space.pointer_to_app.is_empty()
-            || !self.layer_pointer_buttons.is_empty()
-            || self.space.wire.is_some()
-            || self.seat.get_pointer().is_some_and(|p| p.is_grabbed())
+        if self.jump.is_none()
+            && (self.minimap.is_none()
+                || self.space.drag.is_some()
+                || self.dragged_pane.is_some()
+                || self.resize_drag.is_some()
+                || self.terminal_grabbed()
+                || !self.space.pointer_to_app.is_empty()
+                || !self.layer_pointer_buttons.is_empty()
+                || self.space.wire.is_some()
+                || self.seat.get_pointer().is_some_and(|p| p.is_grabbed()))
         {
             return false;
         }
@@ -155,6 +156,10 @@ impl State {
             }
             _ => return false,
         };
+        if self.jump.is_some() {
+            self.set_pointer_location(location);
+            return true;
+        }
         let Some(point) = self.map_point(location) else {
             return false;
         };

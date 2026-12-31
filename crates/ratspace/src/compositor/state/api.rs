@@ -353,6 +353,7 @@ impl State {
             || self.resize_drag.is_some()
             || self.dragged_pane.is_some()
             || self.terminal_grabbed()
+            || self.jump.is_some()
             || self.space.snapshots.is_some()
             || self.space.drag.is_some()
             || self

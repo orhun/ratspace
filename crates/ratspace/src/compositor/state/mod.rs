@@ -257,6 +257,7 @@ pub(crate) struct State {
     leader_pressed_at: Option<Instant>,
     bar_key: Option<(smithay::backend::input::Keycode, KeyModifiers)>,
     bar_animation: bar::BarAnimation,
+    jump: Option<minimap::jump::Jump>,
     minimap: Option<minimap::Minimap>,
     tab_notice: Option<Instant>,
     notice: Option<(Instant, &'static str)>,
@@ -581,6 +582,7 @@ impl State {
             leader_pressed_at: None,
             bar_key: None,
             bar_animation: bar::BarAnimation::default(),
+            jump: None,
             minimap: None,
             tab_notice: None,
             notice: None,
@@ -628,6 +630,9 @@ impl State {
         scale_factor: f64,
     ) -> Result<()> {
         let old_size = self.output_size;
+        if old_size != (width, height) {
+            self.jump = None;
+        }
         if self.space.visible
             && (self.space.transition.is_some() || self.space.camera_animation.is_some())
         {
@@ -952,6 +957,7 @@ impl State {
     }
 
     fn return_to_splash(&mut self) -> Result<()> {
+        self.jump = None;
         self.cancel_dictation();
         self.fullscreen = None;
         self.set_app_focus(None);

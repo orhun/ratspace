@@ -247,9 +247,20 @@ where
         .cast_outline()
         .or_else(|| state.marquee_outline(scale))
         .or_else(|| state.snapshot_outline(scale));
-    let map = state.minimap_overlay();
-    let opacity = map.map_or(1., |_| state.minimap_opacity());
-    if let Some(rect) = outline.or_else(|| state.minimap_outline()) {
+    let jump = state.jump_overlay();
+    let map = jump.or_else(|| state.minimap_overlay());
+    let opacity = if jump.is_some() {
+        1.
+    } else {
+        map.map_or(1., |_| state.minimap_opacity())
+    };
+    if let Some(rect) = outline.or_else(|| {
+        if jump.is_none() {
+            state.minimap_outline()
+        } else {
+            None
+        }
+    }) {
         let alpha = if outline.is_some() { 1. } else { opacity };
         let (x, y) = (rect.loc.x, rect.loc.y);
         let (w, h) = (rect.size.w, rect.size.h);

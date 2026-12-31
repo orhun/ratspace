@@ -85,6 +85,14 @@ impl State {
         if self.minimap_motion(&event) {
             return None;
         }
+        if self.jump.is_some()
+            && !matches!(
+                &event,
+                InputEvent::Keyboard { .. } | InputEvent::PointerButton { .. }
+            )
+        {
+            return None;
+        }
         match event {
             InputEvent::PointerButton { event } => {
                 let code = event.button_code();
@@ -94,6 +102,11 @@ impl State {
                     if event.button() == Some(MouseButton::Left) {
                         self.minimap_release();
                     }
+                    return None;
+                }
+                if self.jump.is_some() && event.state() == ButtonState::Pressed {
+                    self.overlay_pointer_buttons.insert(code);
+                    self.jump_click(event.button() == Some(MouseButton::Left));
                     return None;
                 }
                 let point = self.pointer_location.unwrap_or((0.0, 0.0));

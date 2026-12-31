@@ -5330,3 +5330,30 @@ fn voice_edits_in_a_real_tty_and_returns_to_review_without_publishing() {
     key("Enter");
     until(|| state()["text"] == "ct");
 }
+
+#[test]
+fn window_jump_selects_across_tabs_and_cancel_preserves_focus() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false\nbar.command = []");
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    let active = || home.run(&["pane", "inspect"])["id"].clone();
+    let first = active();
+    peer.shortcut(28, false); // Super+T
+    until(|| active() != first);
+    let second = active();
+    let tap = |key| {
+        peer.key(key, true);
+        peer.key(key, false)
+    };
+    peer.shortcut(44, false); // Super+J
+    tap(9); // Escape
+    assert_eq!(active(), second);
+    peer.shortcut(44, false);
+    tap(38); // A
+    until(|| active() == first);
+    home.run(&["mode", "space", "--fit"]);
+    peer.shortcut(44, false);
+    tap(39); // S
+    until(|| active() == second);
+    assert_eq!(home.run(&["workspace", "snapshot"])["mode"], "space");
+}

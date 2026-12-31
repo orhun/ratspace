@@ -2,6 +2,7 @@
 //! geometry so dragging doesn't need workspace snapshots or a round trip over IPC.
 mod draw;
 mod input;
+pub(super) mod jump;
 mod layout;
 mod windows;
 
@@ -23,6 +24,7 @@ type Point = (f64, f64);
 #[derive(Clone, Copy, PartialEq)]
 enum Preview {
     Window,
+    Still,
     Terminal { revision: u64, scroll: usize },
     Component(u64),
 }

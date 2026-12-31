@@ -283,6 +283,7 @@ keys = [
   { key = "q", with = "shift", action = "ClosePane" },
 
   # Focus
+  { key = "j", action = "WindowJump" },
   { key = "h", action = "FocusPreviousPane" },
   { key = "l", action = "FocusNextPane" },
   { key = "Left", action = "FocusLeft" },

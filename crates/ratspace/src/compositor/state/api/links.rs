@@ -92,7 +92,7 @@ impl State {
         Some(names.join(" · "))
     }
 
-    pub(super) fn surface_title(
+    pub(in crate::compositor::state) fn surface_title(
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     ) -> Option<String> {
         use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};

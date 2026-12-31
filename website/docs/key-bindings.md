@@ -11,6 +11,7 @@ Hold <kbd>Super</kbd> with the keys below unless the table shows the full shortc
 | <kbd>Ctrl</kbd> + <kbd>N</kbd> | Open a shell in the [focused remote pane's directory](remotes.md#import-into-your-current-desktop) |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> | Open a shell in your home directory on that remote |
 | <kbd>Q</kbd> or <kbd>Shift</kbd> + <kbd>Q</kbd> | Close the pane |
+| <kbd>J</kbd> | Window Jump across all tabs. Press a letter or click a preview. Use arrows to change pages and <kbd>Esc</kbd> to cancel. |
 | <kbd>H</kbd> / <kbd>L</kbd> | Previous or next pane. In Space, cycle across tabs. |
 | <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Focus the pane in that direction. In Space, pan the view. |
 | <kbd>M</kbd> / <kbd>R</kbd> | Move or resize with arrows. <kbd>Enter</kbd> finishes. |

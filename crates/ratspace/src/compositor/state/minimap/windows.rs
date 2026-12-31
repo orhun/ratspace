@@ -30,12 +30,19 @@ impl State {
         Window: AsRenderElements<R, RenderElement = WaylandSurfaceRenderElement<R>>,
     {
         let mut elements = Vec::new();
-        let Some(map) = &self.minimap else {
+        let (tiles, frame, unit) = if let Some(jump) = &self.jump {
+            (
+                &jump.tiles,
+                jump.frame,
+                jump.renderer.cell_pixel_size().1 as i32,
+            )
+        } else if let Some(map) = &self.minimap {
+            (&map.scene.tiles, map.scene.frame, map.scene.unit)
+        } else {
             return elements;
         };
-        let scene = &map.scene;
         let scale = Scale::from(output_scale);
-        for (i, tile) in scene.tiles.iter().enumerate().rev() {
+        for (i, tile) in tiles.iter().enumerate().rev() {
             if tile.preview != Preview::Window {
                 continue;
             }
@@ -46,11 +53,11 @@ impl State {
                 continue;
             };
             let bounds = window.geometry().to_physical_precise_round(scale);
-            let Some(mut target) = tile.interior(scene.unit) else {
+            let Some(mut target) = tile.interior(unit) else {
                 continue;
             };
-            target.loc += scene.frame.loc;
-            let Some(clip) = target.intersection(scene.frame) else {
+            target.loc += frame.loc;
+            let Some(clip) = target.intersection(frame) else {
                 continue;
             };
             if bounds.is_empty() {
@@ -58,9 +65,9 @@ impl State {
             }
             // App elements sit above the map texture. Cut out every tile
             // in front of this one, including its border.
-            let above = scene.tiles[i + 1..]
+            let above = tiles[i + 1..]
                 .iter()
-                .map(|t| Pixels::new(t.rect.loc + scene.frame.loc, t.rect.size));
+                .map(|t| Pixels::new(t.rect.loc + frame.loc, t.rect.size));
             for region in Pixels::subtract_rects_many_in_place(vec![clip], above) {
                 let surfaces = constrain_as_render_elements::<R, Window, CropRenderElement<_>>(
                     window,
