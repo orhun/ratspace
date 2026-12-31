@@ -5565,3 +5565,43 @@ fn zero_gravity_intercepts_shortcuts_and_restores_the_same_workspace() {
     peer.shortcut(57, false);
     until(|| list() == 2);
 }
+
+#[test]
+fn space_header_pins_a_pane_and_can_exclude_it_from_capture() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled=false\nbar.command=[]\nfont.size=22.0");
+    let info = home.run(&["open", "work", "--size", "1024x600"]);
+    let peer = Viewer::connect(&info);
+    assert_eq!(peer.receive().0, json!({"Hello":1}));
+    peer.send(json!({"Resize":{"width":1024,"height":600,"scale":1.0}}));
+    let _frame = peer.receive().1.unwrap();
+    home.run(&["component", "run", "explorer", "--pane", "pane-1"]);
+    home.run(&["mode", "space", "--fit"]);
+    let x = || {
+        home.run(&["pane", "inspect", "pane-1"])["space"]["x"]
+            .as_f64()
+            .unwrap()
+    };
+    let action = |row: usize| {
+        peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.21,0.125]}}}));
+        for pressed in [true, false] {
+            peer.send(
+                json!({"Pointer":{"Button":{"time":2,"data":{"code":273,"pressed":pressed}}}}),
+            );
+        }
+        for _ in 0..row {
+            peer.key(116, true);
+            peer.key(116, false);
+        }
+        peer.key(36, true);
+        peer.key(36, false);
+    };
+    action(0);
+    let initial = x();
+    peer.shortcut(114, false);
+    until(|| x() >= initial + 7.);
+    action(2);
+    home.fails(&["screenshot", "pane-1"]);
+    action(2);
+    assert!(home.run(&["screenshot", "pane-1"])["path"].is_string());
+}
