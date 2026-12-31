@@ -19,13 +19,18 @@ pub(super) fn draw(
             && x + w > 0
             && x < i64::from(cells.area.width)
         {
-            let style=Style::new().fg(mark.color.fg());
-            if x>=0 {
-                cells.set_string(x as u16,y as u16,"◆ ",style);
+            let style = Style::new().fg(mark.color.fg());
+            if x >= 0 {
+                cells.set_string(x as u16, y as u16, "◆ ", style);
             }
-            let start=x+2;
-            if start<i64::from(cells.area.width) {
-                cells.set_string(start.max(0) as u16,y as u16,&mark.name.as_str()[(-start).max(0) as usize..],style);
+            let start = x + 2;
+            if start < i64::from(cells.area.width) {
+                cells.set_string(
+                    start.max(0) as u16,
+                    y as u16,
+                    &mark.name.as_str()[(-start).max(0) as usize..],
+                    style,
+                );
             }
         }
     }

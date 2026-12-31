@@ -978,7 +978,9 @@ impl State {
         {
             renderer.set_font_size(self.space.mux_font_size)?;
         }
+        let bookmarks = std::mem::take(&mut self.space.bookmarks);
         self.space = Default::default();
+        self.space.bookmarks = bookmarks;
         self.start_splash()
     }
 

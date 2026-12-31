@@ -194,11 +194,19 @@ impl State {
         );
         // Keep the sign above the nearest visible pane, including a
         // full-screen terminal that covers the top of the viewport.
-        let top=self.space.items.iter().filter(|item| {
-            item.x <= center.0 && center.0 < item.x+f64::from(item.width) &&
-            item.y+f64::from(item.height)>self.space.y && item.y<self.space.y+8.
-        }).map(|i|i.y-7.).fold(self.space.y+2.,f64::min);
-        let sign=(center.0,top);
+        let top = self
+            .space
+            .items
+            .iter()
+            .filter(|item| {
+                item.x <= center.0
+                    && center.0 < item.x + f64::from(item.width)
+                    && item.y + f64::from(item.height) > self.space.y
+                    && item.y < self.space.y + 8.
+            })
+            .map(|i| i.y - 7.)
+            .fold(self.space.y + 2., f64::min);
+        let sign = (center.0, top);
         let color = color.unwrap_or_else(|| Accent::for_label(name.as_str()));
         self.space.bookmarks.push(Bookmark {
             name,

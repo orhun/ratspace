@@ -590,9 +590,12 @@ impl State {
                     };
                 }
                 if state.jump.is_some() || state.space.bookmark_menu.is_some() {
-                    navigation_key = sym
-                        .raw_latin_sym_or_raw_current_sym()
-                        .and_then(compositor_input::crossterm_key);
+                    navigation_key = if state.space.bookmark_menu.is_some() {
+                        compositor_input::crossterm_key(symbol)
+                    } else {
+                        sym.raw_latin_sym_or_raw_current_sym()
+                            .and_then(compositor_input::crossterm_key)
+                    };
                     return FilterResult::Intercept(());
                 }
                 if (held.is_empty() && state.wire_key(symbol))
