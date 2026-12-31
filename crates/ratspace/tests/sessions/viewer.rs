@@ -3755,7 +3755,8 @@ fn dragging_the_snapshot_title_translates_only_the_copy_and_keeps_its_tab() {
     home.run(&["snapshot", "restore", "check"]);
     let state = || home.run(&["workspace", "snapshot"]);
     let before = state();
-    // Hit the actual gold title in the viewer, independent of the chosen font.
+    // "check" uses the sky accent. Hit the rightmost copy's title in the
+    // rendered frame, independent of the chosen font.
     let mut pixels = vec![0; 800 * 480 * 4];
     let mut point = None;
     for _ in 0..5 {
@@ -3768,7 +3769,9 @@ fn dragging_the_snapshot_title_translates_only_the_copy_and_keeps_its_tab() {
             .iter()
             .take(800 * 180)
             .enumerate()
-            .filter(|(_, p)| p[0] > 220 && p[1] > 155 && p[2] < 105)
+            .filter(|(_, p)| {
+                p[0].abs_diff(147) < 8 && p[1].abs_diff(193) < 8 && p[2].abs_diff(240) < 8
+            })
             .max_by_key(|(i, _)| i % 800)
             .map(|(i, _)| ((i % 800) as f64, (i / 800) as f64));
         if point.is_some() {
