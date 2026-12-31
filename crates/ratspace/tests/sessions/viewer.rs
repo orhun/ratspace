@@ -5508,3 +5508,22 @@ fn window_jump_previews_and_focuses_a_wayland_app_on_another_tab() {
         },
     );
 }
+
+#[test]
+fn bookmark_save_during_flight_uses_the_destination() {
+    let home = Home::new();
+    home.config(
+        "compositor.animations.space_ms=0\ncompositor.animations.camera_ms=1200\nbar.command=[]",
+    );
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    home.run(&["mode", "space"]);
+    home.run(&["bookmark", "save", "first"]);
+    peer.shortcut(114, false);
+    home.run(&["bookmark", "save", "east"]);
+    home.run(&["bookmark", "go", "first"]);
+    home.run(&["bookmark", "save", "again"]);
+    let list = home.run(&["bookmark", "list"]);
+    assert_ne!(list[0]["center"], list[1]["center"]);
+    assert_eq!(list[0]["center"], list[2]["center"]);
+    assert_eq!(list[0]["font"], list[2]["font"]);
+}

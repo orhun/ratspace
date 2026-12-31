@@ -225,6 +225,11 @@ impl State {
             !self.space.bookmarks.iter().any(|b| b.name == name),
             "Name in use. Choose another name."
         );
+        // Scripted go/save can arrive in the same frame. Use the landing grid
+        // for the center, zoom and sign instead of sampling a flight in progress.
+        if self.space.camera_animation.is_some() {
+            self.finish_space_animations()?;
+        }
         let (cols, rows) = self.terminal_size();
         let font = self
             .terminal_renderer

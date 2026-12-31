@@ -73,7 +73,7 @@ impl State {
             visible: true,
             grid_font: (space.entry_font_size != space.mux_font_size)
                 .then_some(space.entry_font_size),
-            camera: Some((center, font)),
+            camera: Some(space.tour.as_ref().map_or((center, font), |t| t.origin)),
             frames: space.frames.clone(),
             bookmarks: space.bookmarks.clone(),
             panes,

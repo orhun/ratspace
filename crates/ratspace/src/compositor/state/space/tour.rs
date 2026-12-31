@@ -49,7 +49,7 @@ pub(in crate::compositor::state) struct Tour {
     recorder: Option<Box<Recorder>>,
     stops: Vec<Stop>,
     index: usize,
-    origin: ((f64, f64), f32),
+    pub(super) origin: ((f64, f64), f32),
     repeat: bool,
     hold: Duration,
     flight: Duration,
