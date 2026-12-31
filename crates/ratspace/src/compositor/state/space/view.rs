@@ -354,23 +354,7 @@ impl State {
             };
             let t = progress * progress * (3.0 - 2.0 * progress);
             let lerp = |a: f64, b: f64| a + (b - a) * t;
-            let size = if progress >= 1.0 {
-                animation.to_font
-            } else if animation.from_font == animation.to_font {
-                animation.from_font
-            } else {
-                // Limit font rasterization to a small set of reusable zoom levels.
-                let zoom_t = (t * 8.0).round() / 8.0;
-                if zoom_t == 0.0 {
-                    animation.from_font
-                } else if zoom_t == 1.0 {
-                    animation.to_font
-                } else {
-                    let size = f64::from(animation.from_font)
-                        + f64::from(animation.to_font - animation.from_font) * zoom_t;
-                    (size * 2.0).round() as f32 / 2.0
-                }
-            };
+            let size = animation.font_at(t);
             let font_changed = self
                 .terminal_renderer
                 .as_mut()

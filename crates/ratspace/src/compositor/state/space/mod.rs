@@ -159,6 +159,7 @@ pub(super) struct CameraAnimation {
     clock: Animation,
     from_center: (f64, f64),
     to_center: (f64, f64),
+    pullback: f32,
     from_font: f32,
     to_font: f32,
 }

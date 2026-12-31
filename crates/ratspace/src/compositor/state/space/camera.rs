@@ -90,6 +90,30 @@ fn fit_grid(renderer: &mut TerminalRenderer, font: f32, width: f64, height: f64)
     }
 }
 
+impl CameraAnimation {
+    /// Measure travel in screens so a distant jump on a small display gets
+    /// more context. Moving within a viewport should never change the zoom.
+    fn pullback(screens: f64, start: f32, end: f32) -> f32 {
+        let smaller = start.min(end);
+        let distance = ((screens - 0.85) / 3.).clamp(0., 1.) as f32;
+        (smaller * 0.55 * distance).min((smaller - 3.).max(0.))
+    }
+
+    pub(super) fn font_at(&self, eased: f64) -> f32 {
+        // Keep the rasterization budget bounded, including the return trip.
+        let t = (eased * 8.).round() as f32 / 8.;
+        if t == 0. || (self.pullback == 0. && self.from_font == self.to_font) {
+            return self.from_font;
+        }
+        if t == 1. {
+            return self.to_font;
+        }
+        let direct = self.from_font + (self.to_font - self.from_font) * t;
+        let size = direct - self.pullback * 4. * t * (1. - t);
+        (size * 2.).round() / 2.
+    }
+}
+
 impl State {
     pub(in crate::compositor::state) fn control_space_camera(
         &mut self,
@@ -340,11 +364,15 @@ impl State {
         );
         let to_center = ((bounds.0 + bounds.2) / 2.0, (bounds.1 + bounds.3) / 2.0);
         let from_font = self.terminal_renderer.as_ref().unwrap().font_size();
-        if from_font != font {
+        let screens = ((to_center.0 - from_center.0) / f64::from(cols.max(1)))
+            .hypot((to_center.1 - from_center.1) / f64::from(rows.max(1)));
+        let pullback = CameraAnimation::pullback(screens, from_font, font);
+        if from_font != font || pullback > 0. {
             self.space.resize_anchor = None;
         }
         self.space.camera_animation = Some(CameraAnimation {
             clock: Animation::new(Instant::now(), duration),
+            pullback,
             from_center,
             to_center,
             from_font,
@@ -440,6 +468,25 @@ impl State {
 mod tests {
     use super::*;
     use crate::{Config, compositor::pane_style::PaneStyle};
+
+    #[test]
+    fn long_flights_pull_back_then_land_at_the_exact_zoom() {
+        let mut flight = CameraAnimation {
+            clock: Animation::new(Instant::now(), Duration::ZERO),
+            from_center: (0., 0.),
+            to_center: (300., -200.),
+            from_font: 23.7,
+            to_font: 23.7,
+            pullback: CameraAnimation::pullback(0.8, 23.7, 23.7),
+        };
+        assert_eq!(flight.font_at(0.5), 23.7);
+        flight.pullback = CameraAnimation::pullback(3., 23.7, 23.7);
+        assert!(flight.font_at(0.5) < flight.font_at(0.25));
+        assert_eq!(flight.font_at(0.25), flight.font_at(0.75));
+        assert_eq!(flight.font_at(0.), 23.7);
+        assert_eq!(flight.font_at(1.), 23.7);
+        assert_eq!(CameraAnimation::pullback(999., 3., 20.), 0.);
+    }
 
     #[test]
     fn fit_follows_both_directions_without_crossing_workflows() {
