@@ -12,6 +12,7 @@ pub(super) struct Pin {
 pub(super) enum Action {
     Pin,
     Through,
+    Privacy,
 }
 
 pub(super) struct Actions {
@@ -58,6 +59,14 @@ impl State {
         } else {
             rows.push((Action::Pin, "Pin to screen"));
         }
+        rows.push((
+            Action::Privacy,
+            if self.private_pane(id) {
+                "Show in captures"
+            } else {
+                "Hide from captures"
+            },
+        ));
         self.cancel_space_camera();
         self.open_tool_panel(Actions { id, rows });
         true
@@ -73,6 +82,7 @@ impl State {
             return Ok(());
         };
         match action {
+            Action::Privacy => self.toggle_privacy(id),
             Action::Pin => {
                 if self.space.pins.remove(&id).is_none() {
                     let (w, h) = self.terminal_size();

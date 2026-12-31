@@ -4,6 +4,7 @@ mod copy;
 mod cursor;
 mod picker;
 mod portal;
+mod privacy;
 mod protocol;
 mod screenshot;
 mod source;
@@ -31,6 +32,8 @@ type Rect = Rectangle<i32, Physical>;
 
 #[derive(Default)]
 pub(super) struct Capture {
+    private: std::collections::HashSet<crate::multiplexer::PaneId>,
+    masks: Vec<Rect>,
     cursors: cursor::Theme,
     managers: Vec<(i32, protocol::Manager)>,
     picker: Option<Box<Picker>>,

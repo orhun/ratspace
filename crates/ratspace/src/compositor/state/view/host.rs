@@ -592,6 +592,7 @@ impl State {
             peer.stats.render_us += start.elapsed().as_micros() as u64;
             if pending {
                 peer.stats.sent += 1;
+                self.presented_masks();
                 self.mark_tour_damage();
             } else {
                 peer.stats.unchanged += 1;

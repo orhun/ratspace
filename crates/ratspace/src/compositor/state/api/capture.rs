@@ -53,7 +53,11 @@ impl State {
         reply: crate::api::server::CaptureReply,
     ) -> Result<serde_json::Value, RpcError> {
         if req.method == "pane.screenshot" {
-            let pane = super::PaneId::from_external(req.numeric_id("pane")?)
+            let id = super::PaneId::from_external(req.numeric_id("pane")?);
+            if id.is_some_and(|id| self.private_pane(id)) {
+                return Err(RpcError::invalid("pane hidden from capture"));
+            }
+            let pane = id
                 .and_then(|id| self.multiplexer.as_ref()?.pane(id))
                 .filter(|p| {
                     p.is_open() && (p.terminal().is_some() || p.component_frame().is_some())
@@ -75,6 +79,12 @@ impl State {
             return Ok(serde_json::Value::Null);
         }
         let (_, surface) = self.app_target(req)?;
+        if self
+            .window_pane_id(&surface)
+            .is_some_and(|id| self.private_pane(id))
+        {
+            return Err(RpcError::invalid("window hidden from capture"));
+        }
         if self.api.capture.is_some() {
             return Err(RpcError::new(-32000, "another window capture is pending"));
         }

@@ -73,6 +73,19 @@ impl State {
             Rect::from_size(self.output_size.into()).contains_rect(rect),
             "invalid capture area"
         );
+        if !self.cast.masks.is_empty() && get_dmabuf(buffer).is_err() {
+            let mut snapshot = self.snapshot_region(rect).context("capture unavailable")?;
+            return snapshot.render().draw::<_, anyhow::Error>(|bytes| {
+                copy_shm(
+                    buffer,
+                    Rect::from_size(rect.size),
+                    bytes,
+                    rect.size.w as usize * 4,
+                    sprite,
+                )?;
+                Ok(Vec::new())
+            });
+        }
         let mut view = self
             .attachment
             .as_ref()
@@ -89,7 +102,14 @@ impl State {
                 if let Ok(dmabuf) = get_dmabuf(buffer) {
                     check_dmabuf(dmabuf, rect)?;
                     let mut dst = dmabuf.clone();
-                    return copy_dmabuf(&mut renderer, src, &mut dst, rect, sprite.as_ref());
+                    return copy_dmabuf(
+                        &mut renderer,
+                        src,
+                        &mut dst,
+                        rect,
+                        sprite.as_ref(),
+                        &self.cast.masks,
+                    );
                 }
                 // Compatibility path for consumers which cannot import DMA-BUF.
                 let src_target = renderer.bind(src)?;
@@ -119,6 +139,7 @@ fn copy_dmabuf(
     dst: &mut Dmabuf,
     rect: Rect,
     sprite: Option<&Sprite>,
+    masks: &[Rect],
 ) -> Result<()> {
     // Sample the front DMA-BUF as a texture instead of glBlitFramebuffer:
     // Smithay's copy_framebuffer leaves GL_READ_BUFFER = GL_NONE on cached
@@ -146,6 +167,9 @@ fn copy_dmabuf(
         None,
         &[],
     )?;
+    for mask in super::privacy::clips(rect, masks) {
+        frame.clear(Color32F::BLACK, &[mask])?;
+    }
     if let (Some(cursor), Some(element)) = (sprite, cursor_elem) {
         cursor.draw_into(&mut frame, &element)?;
     }
@@ -293,7 +317,7 @@ mod tests {
             let _ = frame.finish().unwrap();
         }
         let crop = Rect::new((16, 12).into(), (32, 24).into());
-        copy_dmabuf(&mut renderer, &src, &mut dst, crop, None).unwrap();
+        copy_dmabuf(&mut renderer, &src, &mut dst, crop, None, &[]).unwrap();
 
         let dst_target = renderer.bind(&mut dst).unwrap();
         let mapping = renderer

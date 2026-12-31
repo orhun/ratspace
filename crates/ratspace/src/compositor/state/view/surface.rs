@@ -35,7 +35,7 @@ impl ViewSurface {
 }
 
 impl State {
-    pub(in crate::compositor::state) fn snapshot_region(
+    pub(in crate::compositor::state) fn front_region(
         &self,
         rect: smithay::utils::Rectangle<i32, smithay::utils::Physical>,
     ) -> Option<super::super::MemoryRenderBuffer> {

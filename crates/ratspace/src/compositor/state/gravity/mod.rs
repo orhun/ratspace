@@ -42,7 +42,7 @@ impl State {
             return;
         };
         let size = self.output_size;
-        let Some(mut raw) = self.snapshot_region(Rectangle::from_size(size.into())) else {
+        let Some(mut raw) = self.front_region(Rectangle::from_size(size.into())) else {
             return;
         };
         let regions: Vec<_> = if self.space.visible {
