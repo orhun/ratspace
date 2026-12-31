@@ -477,6 +477,7 @@ impl State {
     }
 
     pub(super) fn update_space_placements(&mut self, resize_apps: bool) -> Result<()> {
+        self.schedule_density();
         self.anchor_pins();
         if self.fullscreen.is_some() {
             return if resize_apps {

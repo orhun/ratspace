@@ -252,6 +252,7 @@ impl State {
             self.window_panes.push((wl_surface.clone(), pane_id));
         }
         self.finish_mapping(wl_surface, pane_id, focused, layout_changed);
+        self.schedule_density();
         if let Some(surface) = fullscreen {
             self.app_fullscreen_request(surface, true);
         }

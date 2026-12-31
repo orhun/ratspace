@@ -57,6 +57,7 @@ mod checkpoint;
 pub(crate) mod clipboard;
 mod close;
 mod compose;
+mod density;
 mod floating_exit;
 mod focus;
 mod fullscreen;
@@ -165,6 +166,8 @@ pub(crate) struct State {
     overlay_pointer_buttons: HashSet<u32>,
     /// Keeps the wp_viewporter global alive for the display lifetime.
     _viewporter_state: ViewporterState,
+    _scale_manager: smithay::wayland::fractional_scale::FractionalScaleManagerState,
+    density: density::Density,
     _cursor_shape_state: CursorShapeManagerState,
     /// Surface space containing application windows above the terminal.
     desktop: Space<Window>,
@@ -410,6 +413,9 @@ impl State {
         let xdg_shell_state = XdgShellState::new::<Self>(&display_handle);
         let xdg_foreign_state = XdgForeignState::new::<Self>(&display_handle);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&display_handle);
+        let scale_manager = smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<
+            Self,
+        >(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
 
@@ -519,6 +525,8 @@ impl State {
             layer_pointer_buttons: HashSet::new(),
             overlay_pointer_buttons: HashSet::new(),
             _viewporter_state: viewporter_state,
+            _scale_manager: scale_manager,
+            density: Default::default(),
             _cursor_shape_state: cursor_shape_state,
             desktop: Space::default(),
             window_panes: Vec::new(),
@@ -700,6 +708,7 @@ impl State {
                 None,
             );
         }
+        self.reset_density(scale_factor);
         self.arrange_layers();
         if let Some(renderer) = &mut self.terminal_renderer {
             if self.space.visible && old_size != self.output_size {
