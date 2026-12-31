@@ -12,7 +12,7 @@ A snapshot saves a group of panes you can recreate in a new tab. To keep program
 
 </div>
 
-Drag the dashed top edge to move the group. Click its name to fit it on screen. Moving panes leaves the saved copy unchanged.
+Drag the dashed top edge to move the group. Click its name to fit it on screen. Zoom out to see larger signs above wide groups. Right-click a sign or the dashed top edge to change its color. Moving panes leaves the saved copy unchanged.
 
 To **add panes or components**, press <kbd>Super</kbd>+<kbd>S</kbd> and draw around the whole group plus the new panes. Press <kbd>Enter</kbd> to update it, or type a new name to keep the original saved copy.
 

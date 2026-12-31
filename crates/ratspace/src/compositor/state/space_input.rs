@@ -8,6 +8,11 @@ use smithay::backend::input::{
 use super::State;
 
 impl State {
+    pub(super) fn snapshot_at(&self, world: (f64, f64)) -> Option<usize> {
+        self.space
+            .snapshot_header(world, self.terminal_renderer.as_ref()?.cell_pixel_size().1)
+    }
+
     /// Keep the corner easy to grab even when the space is zoomed out.
     pub(super) fn space_resize_hit(
         &self,
@@ -162,6 +167,26 @@ impl State {
                 }
                 let right_resize =
                     event.button() == Some(MouseButton::Right) && self.drag_leader_down();
+                if event.button() == Some(MouseButton::Right) && !right_resize {
+                    let world = self.space_point(location);
+                    if let Some(index) = self.snapshot_at(world)
+                        && self
+                            .space
+                            .at(
+                                world.0,
+                                world.1,
+                                &self.window_panes,
+                                &self.terminal_visible_panes,
+                            )
+                            .is_none()
+                    {
+                        let frame = &mut self.space.frames[index];
+                        frame.color = frame.color.next();
+                        self.queue_terminal_redraw();
+                        self.schedule_save();
+                        return None;
+                    }
+                }
                 if event.button() != Some(MouseButton::Left) && !right_resize {
                     if matches!(self.space.focus, Some(super::space::Target::App(_))) {
                         self.send_pointer_motion(location.into(), time);
@@ -263,8 +288,8 @@ impl State {
                         self.send_pointer_button(event.button_code(), event.state(), time);
                         self.space.pointer_to_app.insert(event.button_code());
                     }
-                } else if let Some(panes) = self.space.snapshot_header(world) {
-                    let panes = panes.to_vec();
+                } else if let Some(index) = self.snapshot_at(world) {
+                    let panes = self.space.frames[index].panes.clone();
                     self.clear_marquee();
                     self.space.drag = Some(super::space::Drag::Snapshot {
                         panes,

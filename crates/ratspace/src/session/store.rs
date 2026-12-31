@@ -54,6 +54,8 @@ pub(crate) struct SnapshotFrame {
     /// Only restored groups own a tab. A selection can span multiple tabs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_tab: Option<PaneId>,
+    #[serde(default)]
+    pub color: super::profiles::Accent,
     pub panes: Vec<PaneId>,
 }
 

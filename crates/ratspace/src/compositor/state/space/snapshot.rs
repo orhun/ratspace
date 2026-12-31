@@ -93,10 +93,11 @@ impl State {
             let names = crate::session::snapshots::list().unwrap_or_default();
             for frame in saved.frames {
                 if names.contains(&frame.name) {
-                    self.space.track_snapshot(
+                    self.space.insert_snapshot(
                         frame.name,
                         frame.restored_tab,
                         frame.panes.into_iter().filter(|&id| mux.pane(id).is_some()),
+                        Some(frame.color),
                     );
                 }
             }
@@ -132,6 +133,26 @@ pub(in crate::compositor) struct Bounds {
     pub bottom: i64,
 }
 
+impl Bounds {
+    pub(in crate::compositor) fn sign(
+        self,
+        name: &crate::session::Name,
+        cell_height: usize,
+    ) -> Option<(i64, i64)> {
+        let len = name.as_str().len() as i64 * 8;
+        (self.top >= 4
+            && crate::compositor::renderer::signs::large(
+                name,
+                cell_height,
+                self.right - self.left + 1,
+            ))
+        .then_some((
+            self.left + (self.right - self.left + 1 - len) / 2,
+            self.top - 4,
+        ))
+    }
+}
+
 impl super::Space {
     // Use the panes that will actually be saved. Transient pickers are excluded.
     pub(in crate::compositor::state) fn expansion(
@@ -150,8 +171,18 @@ impl super::Space {
     pub(in crate::compositor::state) fn track_snapshot(
         &mut self,
         name: crate::session::Name,
+        restored_tab: Option<crate::multiplexer::PaneId>,
+        ids: impl Iterator<Item = crate::multiplexer::PaneId>,
+    ) {
+        self.insert_snapshot(name, restored_tab, ids, None);
+    }
+
+    fn insert_snapshot(
+        &mut self,
+        name: crate::session::Name,
         mut restored_tab: Option<crate::multiplexer::PaneId>,
         ids: impl Iterator<Item = crate::multiplexer::PaneId>,
+        color: Option<crate::session::profiles::Accent>,
     ) {
         let mut panes: Vec<_> = ids.collect();
         panes.sort_unstable();
@@ -159,6 +190,16 @@ impl super::Space {
         if panes.is_empty() {
             return;
         }
+        let color = color.unwrap_or_else(|| {
+            self.frames
+                .iter()
+                .rev()
+                .find(|f| f.name == name)
+                .map_or_else(
+                    || crate::session::profiles::Accent::for_label(name.as_str()),
+                    |f| f.color,
+                )
+        });
         // Only retire fully enclosed live frames. Partial overlaps stay independent.
         self.frames.retain(|frame| {
             let enclosed = frame.panes.iter().all(|id| panes.binary_search(id).is_ok());
@@ -170,6 +211,7 @@ impl super::Space {
         self.frames.push(crate::session::store::SnapshotFrame {
             name,
             restored_tab,
+            color,
             panes,
         });
     }
@@ -179,14 +221,25 @@ impl super::Space {
     pub(in crate::compositor::state) fn snapshot_header(
         &self,
         world: (f64, f64),
-    ) -> Option<&[crate::multiplexer::PaneId]> {
+        cell_height: usize,
+    ) -> Option<usize> {
         let x = (world.0.floor() - self.x.floor()) as i64;
         let y = (world.1.floor() - self.y.floor()) as i64;
-        self.frames.iter().rev().find_map(|frame| {
-            let bounds = self.snapshot_bounds(frame.panes.iter().copied())?;
-            (y == bounds.top && (bounds.left..=bounds.right).contains(&x))
-                .then_some(frame.panes.as_slice())
-        })
+        self.frames
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, frame)| {
+                let bounds = self.snapshot_bounds(frame.panes.iter().copied())?;
+                let sign = bounds
+                    .sign(&frame.name, cell_height)
+                    .is_some_and(|(left, top)| {
+                        (top..bounds.top).contains(&y)
+                            && (left..left + 8 * frame.name.as_str().len() as i64).contains(&x)
+                    });
+                (sign || (y == bounds.top && (bounds.left..=bounds.right).contains(&x)))
+                    .then_some(index)
+            })
     }
 
     pub(in crate::compositor) fn pending_snapshot(
@@ -292,9 +345,9 @@ mod tests {
         space.track_snapshot("again".parse().unwrap(), None, [b, a].into_iter());
         assert_eq!(space.frames.len(), 1);
         assert_eq!(space.frames[0].name.as_str(), "again");
-        assert_eq!(space.snapshot_header((-4.5, 4.9)), Some([a, b].as_slice()));
-        assert!(space.snapshot_header((-4.5, 5.)).is_none());
-        assert!(space.snapshot_header((-7., 4.)).is_none());
+        assert_eq!(space.snapshot_header((-4.5, 4.9), 20), Some(0));
+        assert!(space.snapshot_header((-4.5, 5.), 20).is_none());
+        assert!(space.snapshot_header((-7., 4.), 20).is_none());
         space.forget(&Target::Terminal(b));
         assert_eq!(
             bounds(&space),

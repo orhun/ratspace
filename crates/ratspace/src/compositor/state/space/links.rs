@@ -564,8 +564,7 @@ impl State {
         }
         // The extra hit area above a pane's top port can overlap the
         // dashed group handle. Keep the handle draggable along its full width.
-        if hover.handle.point.1 != y.floor() as i64 && self.space.snapshot_header((x, y)).is_some()
-        {
+        if hover.handle.point.1 != y.floor() as i64 && self.snapshot_at((x, y)).is_some() {
             return false;
         }
         self.begin_wire(hover, location);

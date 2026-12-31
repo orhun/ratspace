@@ -3,6 +3,7 @@ mod effects;
 mod header;
 pub(super) mod intro;
 mod pane_fonts;
+pub(super) mod signs;
 mod snapshots;
 pub(super) mod toast;
 pub(super) use pane_fonts::FontLayer;
@@ -496,7 +497,12 @@ impl TerminalRenderer {
             }
         };
         let now = std::time::Instant::now();
-        snapshots::draw(&mut self.cells, space, mux, &self.ui);
+        snapshots::draw(
+            &mut self.cells,
+            space,
+            mux,
+            self.renderer.cell_pixel_size().1,
+        );
         let ports = connectors::draw_space(self, space, mux, hidden, now, transfer_style);
         for exit in &space.exits {
             let scale = exit.scale(now);

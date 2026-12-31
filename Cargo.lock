@@ -4762,6 +4762,7 @@ dependencies = [
  "emojis",
  "enumflags2",
  "fastrand",
+ "font8x8",
  "fux-vt",
  "globset",
  "ignore",

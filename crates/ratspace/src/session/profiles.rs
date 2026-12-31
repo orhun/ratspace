@@ -27,6 +27,18 @@ pub(crate) struct Planet {
 }
 
 impl Accent {
+    pub fn for_label(label: &str) -> Self {
+        let hash = label
+            .bytes()
+            .fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b.into()));
+        Self::ALL[hash % Self::ALL.len()]
+    }
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|c| *c == self).unwrap();
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
     // Use the existing profile color as the stable planet ID.
     pub fn planet(self) -> Planet {
         let (name, symbol) = match self {

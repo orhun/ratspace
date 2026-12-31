@@ -1,12 +1,12 @@
 //! Saved workflow outlines sit behind the live panes and their connectors.
-use super::{RatatuiBuffer, Space, Style, UiPalette, draw_space_frame};
+use super::{RatatuiBuffer, Space, Style, draw_space_frame};
 use ratatui::symbols::border;
 
 pub(super) fn draw(
     cells: &mut RatatuiBuffer,
     space: &Space,
     mux: &crate::multiplexer::Multiplexer,
-    ui: &UiPalette,
+    cell_height: usize,
 ) {
     if space.transition.is_some() {
         return;
@@ -38,7 +38,7 @@ pub(super) fn draw(
         .and_then(|workflow| space.snapshot_bounds(workflow.pane_ids()))
         .map(|bounds| (bounds, None));
     for (bounds, frame) in saved.chain(pending) {
-        let style = Style::new().fg(if frame.is_some() { ui.muted } else { gold });
+        let style = Style::new().fg(frame.map_or(gold, |f| f.color.fg()));
         let (left, top, right, bottom) = (bounds.left, bounds.top, bounds.right, bounds.bottom);
         if left >= i64::from(cells.area.width)
             || top >= i64::from(cells.area.height)
@@ -46,6 +46,11 @@ pub(super) fn draw(
             || bottom < 0
         {
             continue;
+        }
+        if let Some(frame) = frame
+            && let Some((x, y)) = bounds.sign(&frame.name, cell_height)
+        {
+            super::signs::draw(cells, x, y, &frame.name, frame.color);
         }
         draw_space_frame(cells, left, top, right, bottom, dashed, style);
         // Pane frames reserve their top edge for a title strip. Snapshots get
@@ -66,7 +71,7 @@ pub(super) fn draw(
                     top as u16,
                     format!(" ✦ {} ", frame.name),
                     (end - x - 1) as usize,
-                    Style::new().fg(gold),
+                    style,
                 );
                 if let Some(report) = frame
                     .panes
