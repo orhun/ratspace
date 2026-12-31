@@ -317,7 +317,8 @@ mod tests {
             let _ = frame.finish().unwrap();
         }
         let crop = Rect::new((16, 12).into(), (32, 24).into());
-        copy_dmabuf(&mut renderer, &src, &mut dst, crop, None, &[]).unwrap();
+        let mask = Rect::new((10, 15).into(), (11, 7).into());
+        copy_dmabuf(&mut renderer, &src, &mut dst, crop, None, &[mask]).unwrap();
 
         let dst_target = renderer.bind(&mut dst).unwrap();
         let mapping = renderer
@@ -330,7 +331,9 @@ mod tests {
         let pixels = renderer.map_texture(&mapping).unwrap();
         for y in 0..24 {
             for x in 0..32 {
-                let expected = if x + 16 >= 30 {
+                let expected = if x < 5 && (3..10).contains(&y) {
+                    [0, 0, 0, 255]
+                } else if x + 16 >= 30 {
                     [0, 0, 255, 255]
                 } else if y + 12 >= 24 {
                     [0, 255, 0, 255]
