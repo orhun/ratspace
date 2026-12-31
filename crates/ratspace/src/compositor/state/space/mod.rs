@@ -177,6 +177,7 @@ pub(super) struct CameraAnimation {
 pub(in crate::compositor) struct Space {
     pub(in crate::compositor::state) parked: FxHashMap<PaneId, park::Parked>,
     pins: FxHashMap<PaneId, tools::Pin>,
+    magnet: Option<magnets::Hint>,
     pub(super) motion: motion::Motion,
     pub(super) widget_press: Option<(links::Handle, (f64, f64))>,
     pub(in crate::compositor) widgets: super::api::widgets::Widgets,

@@ -1,6 +1,18 @@
 //! Two columns or one row form a deliberate seam. The ordinary six-by-three
 //! workflow gutter stays loose. Compute membership once, on pointer down.
-use super::{PaneId, Space, Target};
+use super::{PaneId, Space, SpaceItem, Target};
+
+mod badge;
+
+fn bounds(item: &SpaceItem) -> Rect {
+    let (x, y) = (item.x.floor() as i64, item.y.floor() as i64);
+    [
+        (x, x + i64::from(item.width)),
+        (y, y + i64::from(item.height)),
+    ]
+}
+
+pub(super) use badge::Hint;
 
 type Rect = [(i64, i64); 2];
 
@@ -24,11 +36,7 @@ impl Space {
                 let Target::Terminal(p) = i.target else {
                     return None;
                 };
-                let (x, y) = (i.x.floor() as i64, i.y.floor() as i64);
-                Some((
-                    p,
-                    [(x, x + i64::from(i.width)), (y, y + i64::from(i.height))],
-                ))
+                Some((p, bounds(i)))
             })
             .collect();
         let Some(index) = panes.iter().position(|p| p.0 == id) else {

@@ -19,6 +19,7 @@ impl State {
         self.tab_transition = None;
         self.fullscreen_zoom = None;
         self.space.drag = None;
+        self.space.magnet = None;
         self.space.marquee = Default::default();
         self.space.handle = None;
         self.space.widget_press = None;

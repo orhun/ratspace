@@ -679,6 +679,9 @@ impl State {
                     }
                 }
             });
+            if changed {
+                self.drag_magnet();
+            }
             if changed && !camera_dirty {
                 if !cascade && let Some(surface) = self.space.resizing_app() {
                     // This drag only changes the app's extent. The terminal behind

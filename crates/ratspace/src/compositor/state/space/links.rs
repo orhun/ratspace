@@ -52,6 +52,7 @@ pub(in crate::compositor) struct Connection {
 
 #[derive(Default)]
 struct LinkHit {
+    header: Option<PaneId>,
     handle: Option<Hover>,
     line: Option<Connection>,
 }
@@ -285,7 +286,14 @@ impl State {
             return LinkHit::default();
         };
         let point = (x.floor() as i64, y.floor() as i64);
-        let mut hit = LinkHit::default();
+        let mut hit = LinkHit {
+            header: over.filter(|&id| {
+                self.space
+                    .item(&Target::Terminal(id))
+                    .is_some_and(|item| y.floor() == item.y.floor())
+            }),
+            ..LinkHit::default()
+        };
         let mut nearest = f64::INFINITY;
         // Test the stroke and its ends in one pass. Never inspect strokes
         // through a pane. At crossings, prefer the last line drawn.
@@ -460,10 +468,12 @@ impl State {
             return true;
         }
         let LinkHit {
+            header,
             handle: next,
             line: connection,
         } = if let Some(handle) = self.panel_handle(location) {
             LinkHit {
+                header: None,
                 handle: Some(Hover {
                     handle,
                     connection: None,
@@ -473,6 +483,7 @@ impl State {
         } else {
             self.link_hover(x, y)
         };
+        self.hover_magnet(header);
         let changed = self.space.guides.hover.as_ref().map(|(c, ..)| *c) != connection;
         if changed {
             self.space.guides.hover = connection.map(|c| {

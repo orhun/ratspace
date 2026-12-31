@@ -234,6 +234,20 @@ where
             ));
         }
     }
+    if let Some((pixels, rect, alpha)) = state.magnet_badge() {
+        elements.push(OutputElement::Terminal(
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                rect.loc.to_f64(),
+                pixels,
+                Some(alpha),
+                None,
+                Some(rect.size.to_f64().to_logical(scale).to_i32_ceil()),
+                Kind::Unspecified,
+            )
+            .context("upload magnetic pane hint")?,
+        ));
+    }
     let mut guide = |id: Id, rect| {
         elements.push(OutputElement::Beam(SolidColorRenderElement::new(
             id,
