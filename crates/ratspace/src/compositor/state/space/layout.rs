@@ -138,22 +138,20 @@ impl State {
         let target = Target::Terminal(id);
         let (side, _, _, _) = self.pane_style.space_content(WIDTH, HEIGHT);
         let (w, h) = (WIDTH + side * 2, HEIGHT + 1 + side);
-        let (x, y) = self
-            .space
-            .vacant_slot(id, (x, y), (f64::from(w), f64::from(h)), None);
+        // A double-click explicitly places the top-left cell. Keep the camera
+        // still even if the new pane overlaps a neighbor or extends offscreen.
         if let Some(item) = self
             .space
             .items
             .iter_mut()
             .find(|item| item.target == target)
         {
-            item.x = x;
-            item.y = y;
+            item.x = x.floor();
+            item.y = y.floor();
             item.width = w;
             item.height = h;
             item.moved = true;
         }
-        self.reveal_placement(x, y, w, h);
         if reorder {
             self.reorder_space_pane(&target);
         }

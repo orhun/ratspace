@@ -213,7 +213,16 @@ fn double_click_in_an_attached_space_creates_a_remote_shell() {
     }
     let panes = || home.run(&["-s", "viewer", "pane", "list"]);
     until(|| panes().as_array().unwrap().len() == 2);
-    assert_eq!(panes()[1]["remote"]["target"], "local:server");
+    let panes = panes();
+    assert_eq!(panes[1]["remote"]["target"], "local:server");
+    // The click is above and to the left of the original pane. Its new
+    // neighbor may overlap it, but must not jump to a free slot on the right.
+    for axis in ["x", "y"] {
+        assert!(
+            panes[1]["space"][axis].as_f64().unwrap() < panes[0]["space"][axis].as_f64().unwrap(),
+            "{panes}"
+        );
+    }
     assert_eq!(
         home.run(&["-s", "server", "pane", "list"])
             .as_array()
