@@ -469,12 +469,22 @@ impl TerminalRenderer {
         self.renderer.set_background_alpha(255);
         self.renderer.set_transparent_reset_background(!sky);
         self.pane_fonts.begin(false);
-        let area = self.clear_cells();
+        // Zooming out increases the grid area quadratically. Reset and paint
+        // the sky in one pass, without resolving a style for every cell.
+        let area = Self::area(&self.renderer);
+        self.cells.resize(area);
+        let background = if sky {
+            self.ui.background()
+        } else {
+            Color::Reset
+        };
+        for cell in &mut self.cells.content {
+            cell.reset();
+            cell.bg = background;
+        }
         let world_x = space.x.floor() as i32;
         let world_y = space.y.floor() as i32;
         if sky {
-            self.cells
-                .set_style(area, Style::default().bg(self.ui.background()));
             draw_space_stars(
                 &mut self.cells,
                 world_x,
@@ -490,9 +500,15 @@ impl TerminalRenderer {
         let [r, g, b] = self.palette.background_rgb();
         let pane_background = |cells: &mut RatatuiBuffer, x: i32, y: i32, w: u16, h: u16| {
             if !sky {
+                let left = x.max(0);
+                let right = (x + i32::from(w)).min(i32::from(area.width));
+                if left >= right {
+                    return;
+                }
                 for row in y.max(0)..(y + i32::from(h)).min(i32::from(area.height)) {
-                    for col in x.max(0)..(x + i32::from(w)).min(i32::from(area.width)) {
-                        let cell = &mut cells[(col as u16, row as u16)];
+                    let offset = row as usize * area.width as usize;
+                    for cell in &mut cells.content[offset + left as usize..offset + right as usize]
+                    {
                         if cell.bg == Color::Reset {
                             cell.set_bg(Color::Rgb(r, g, b));
                         }
@@ -570,8 +586,9 @@ impl TerminalRenderer {
             let top = y.max(0);
             let bottom = (y + i32::from(height)).min(i32::from(area.height));
             for sy in top..bottom {
-                for sx in left..right {
-                    let cell = &mut self.cells[(sx as u16, sy as u16)];
+                let offset = sy as usize * area.width as usize;
+                for cell in &mut self.cells.content[offset + left as usize..offset + right as usize]
+                {
                     cell.reset();
                 }
             }
