@@ -48,7 +48,7 @@ impl State {
                     } else {
                         ensure!(
                             pane.terminal().is_some(),
-                            "drop onto a terminal or graphical app"
+                            "Drop onto Explorer, a terminal or a graphical app"
                         );
                         self.stream_input(id, crossterm::event::Event::Paste(path));
                     }
@@ -116,6 +116,7 @@ impl State {
             .and_then(|m| m.pane(id))
             .filter(|p| p.is_open() && !self.closing_panes.contains(&id))
             .context("pane closed")?;
+        let explorer = pane.component_name() == Some("explorer");
         if let Some(remote) = pane.remote() {
             ensure!(!inbound && !remote.dimmed(), "remote pane unavailable");
             let link = self
@@ -128,6 +129,7 @@ impl State {
                 generation: remote.generation.clone(),
                 pane: remote.id,
                 paired: link.paired,
+                explorer,
             }));
         }
         if inbound && request.selection.is_some() {
@@ -145,10 +147,7 @@ impl State {
                     .context("pane has no working directory")?,
             ),
             Some(Selection::Explorer { row }) => {
-                ensure!(
-                    pane.component_name() == Some("explorer"),
-                    "select a file in Explorer"
-                );
+                ensure!(explorer, "select a file in Explorer");
                 let state = self.api.ports.state(id);
                 let drag = &state["drag-file"];
                 ensure!(
@@ -168,6 +167,7 @@ impl State {
         Ok(Target::Local {
             id,
             source,
+            explorer,
             app: self.visible_app(id).map(|s| self.api.app_number(s)),
         })
     }

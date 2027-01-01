@@ -40,6 +40,7 @@ pub(crate) struct Host {
     pub generation: String,
     pub pane: u64,
     pub paired: bool,
+    pub explorer: bool,
 }
 
 pub(crate) enum Target {
@@ -47,6 +48,7 @@ pub(crate) enum Target {
     Local {
         id: PaneId,
         source: Option<PathBuf>,
+        explorer: bool,
         app: Option<u64>,
     },
 }
@@ -225,6 +227,16 @@ pub(crate) fn start(
 fn copy(tx: &Sender<Dispatch>, target: Target, payload: Payload) -> Result<PathBuf> {
     use std::io::Write;
     let path = match payload {
+        // Remote downloads and images already land in the inbox. A local
+        // Explorer drop needs its own copy, even on the same machine.
+        Payload::Path(path) if matches!(target, Target::Local { explorer: true, .. }) => {
+            use std::io::Read;
+            let file = open(&path)?;
+            let size = file.metadata()?.len();
+            let mut sink = Inbox::new(&filename(&path)?, size)?;
+            std::io::copy(&mut file.take(size + 1), &mut sink.file)?;
+            return sink.finish();
+        }
         Payload::Path(path) => path,
         Payload::Explorer(host, row) => host.get(Selection::Explorer { row })?,
         Payload::Image(bytes) => {
@@ -240,7 +252,7 @@ fn copy(tx: &Sender<Dispatch>, target: Target, payload: Payload) -> Result<PathB
             };
             let size = bytes.len() as u64;
             if let Target::Remote(host) = target {
-                return host.put(name.into(), size, &bytes[..], true);
+                return host.put(name.into(), size, &bytes[..], !host.explorer);
             }
             let mut sink = Inbox::new(name, size)?;
             sink.file.write_all(&bytes)?;
@@ -248,13 +260,19 @@ fn copy(tx: &Sender<Dispatch>, target: Target, payload: Payload) -> Result<PathB
         }
     };
     match target {
+        Target::Local { explorer: true, .. } => Ok(path),
         Target::Local { id, app, .. } => {
             deliver(tx, id, app, &path)?;
             Ok(path)
         }
         Target::Remote(host) => {
             let file = open(&path)?;
-            host.put(filename(&path)?, file.metadata()?.len(), file, true)
+            host.put(
+                filename(&path)?,
+                file.metadata()?.len(),
+                file,
+                !host.explorer,
+            )
         }
     }
 }

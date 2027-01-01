@@ -214,7 +214,13 @@ fn serve_one(socket: &mut UnixStream, tx: &Sender<Dispatch>) -> Result<()> {
             reply,
         )
     })?;
-    let Target::Local { id, source, app } = target else {
+    let Target::Local {
+        id,
+        source,
+        app,
+        explorer,
+    } = target
+    else {
         anyhow::bail!("invalid destination")
     };
     match operation {
@@ -222,7 +228,8 @@ fn serve_one(socket: &mut UnixStream, tx: &Sender<Dispatch>) -> Result<()> {
             ensure!(header.size <= LIMIT, "file exceeds 256 MiB");
             control(socket, ())?;
             let path = receive(socket, &header)?;
-            if paste {
+            // Older viewers always request a paste, including into Explorer.
+            if paste && !explorer {
                 super::deliver(tx, id, app, &path)?;
             }
             control(socket, path)

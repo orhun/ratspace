@@ -432,7 +432,7 @@ echo "$RATSPACE_PANE $1" >> "$HOME/opened"
 #[test]
 fn explorer_drop_copies_the_pressed_file_between_hosts_in_either_direction() {
     use std::fs;
-    for reverse in [false, true] {
+    for (reverse, to_explorer) in [(false, true), (true, true), (false, false), (true, false)] {
         let home = Home::new();
         home.config("compositor.animations.enabled = false\nfont.size = 16.0\n[components]\nremote_reads = [\"read-file\"]");
         let dir = home.0.path();
@@ -461,15 +461,38 @@ fn explorer_drop_copies_the_pressed_file_between_hosts_in_either_direction() {
             source,
             &["component", "run", "explorer", "--pane", "pane-1"],
         );
+        let receiver = if reverse { "desk" } else { "work" };
+        if to_explorer {
+            session(
+                receiver,
+                &["component", "run", "explorer", "--pane", "pane-1"],
+            );
+        }
         desk(&[
             "workspace",
             "import",
             "local:work",
             "--pane",
-            if reverse { "pane-2" } else { "pane-1" },
+            if reverse || to_explorer {
+                "pane-2"
+            } else {
+                "pane-1"
+            },
         ]);
+        let source_id = if reverse && to_explorer {
+            "pane-3"
+        } else {
+            "pane-2"
+        };
+        let destination_id = if !reverse {
+            "pane-3"
+        } else if to_explorer {
+            "pane-2"
+        } else {
+            "pane-1"
+        };
         until(|| {
-            desk(&["component", "inspect", "pane-2"])["text"]
+            desk(&["component", "inspect", source_id])["text"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("a.txt")
@@ -496,20 +519,29 @@ fn explorer_drop_copies_the_pressed_file_between_hosts_in_either_direction() {
                 json!({"Pointer":{"Button":{"time":2,"data":{"pressed":pressed,"code":272}}}}),
             );
         };
-        pointer("pane-2", true);
+        pointer(source_id, true);
         until(|| {
             session(source, &["component", "ports", "pane-2"])["state"]["drag-file"]["path"]
                 == json!(dir.join("drop/a.txt"))
         });
-        pointer(if reverse { "pane-1" } else { "pane-3" }, false);
-        let copy = dir.join("Downloads/Ratspace/a.txt");
-        until(|| copy.is_file());
-        assert_eq!(fs::read(copy).unwrap(), b"selected");
+        pointer(destination_id, false);
         until(|| {
-            session(
-                if reverse { "desk" } else { "work" },
-                &["capture", "-b", "pane-1"],
-            )["text"]
+            let notices = super::notifications::list(&info);
+            let notices = notices.as_array().unwrap();
+            assert!(
+                !notices.iter().any(|n| n["summary"] == "Transfer failed"),
+                "{notices:?}"
+            );
+            notices.iter().any(|n| n["summary"] == "File transferred")
+        });
+        let copy = dir.join("Downloads/Ratspace/a.txt");
+
+        assert_eq!(fs::read(copy).unwrap(), b"selected");
+        if to_explorer {
+            continue;
+        }
+        until(|| {
+            session(receiver, &["capture", "-b", "pane-1"])["text"]
                 .as_str()
                 .unwrap()
                 .trim_end()
