@@ -5633,3 +5633,29 @@ fn overview_keeps_splits_edge_to_edge_and_follows_group_edits() {
             .all(|p| p["space"].is_object())
     );
 }
+
+#[test]
+fn continuous_zoom_and_numbered_shortcuts_restore_working_tiles() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    let mode = || home.run(&["workspace", "snapshot"])["mode"].clone();
+    let zoom = |code| {
+        viewer.key(37, true);
+        viewer.shortcut(code, false);
+        viewer.key(37, false);
+    };
+    zoom(20);
+    until(|| mode() == "space");
+    zoom(21);
+    until(|| mode() == "multiplexer");
+    viewer.shortcut(65, false);
+    until(|| mode() == "space");
+    viewer.shortcut(10, false);
+    until(|| mode() == "multiplexer");
+    home.run(&["component", "run", "explorer", "--pane", "pane-1"]);
+    viewer.shortcut(54, true);
+    viewer.key(119, true);
+    viewer.key(119, false);
+    until(|| home.run(&["pane", "inspect", "pane-2"])["source_panes"] == json!([]));
+}

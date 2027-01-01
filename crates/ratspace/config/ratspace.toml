@@ -389,7 +389,8 @@ keys = [
   { key = "r", with = "shift", action = "ReconnectRemote" },
 ]
 
-# In Space, these shortcuts take precedence over multiplexer shortcuts.
+# Camera and canvas tools. ZoomOut, ConnectPane, OrganizeSpace and Snapshots
+# also work from tiles unless a workspace shortcut already uses the same keys.
 [bindings.space]
 leader = "super"
 keys = [

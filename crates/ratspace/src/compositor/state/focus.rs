@@ -754,13 +754,25 @@ impl State {
                 let action = key_event.as_ref().and_then(|event| {
                     let binding_sym = sym.raw_latin_sym_or_raw_current_sym()?;
                     let binding_key = compositor_input::crossterm_key(binding_sym)?;
-                    let bindings = state
-                        .bindings
-                        .space
-                        .keys
-                        .iter()
-                        .filter(|_| state.space.visible)
-                        .chain(&state.bindings.multiplexer.keys);
+                    let (canvas, shortcuts) =
+                        state.bindings.space.keys.split_at(if state.space.visible {
+                            state.bindings.space.keys.len()
+                        } else {
+                            0
+                        });
+                    // A custom tile shortcut (e.g. Super+S to split) wins
+                    // before falling back to commands that open the overview.
+                    let bindings = canvas.iter().chain(&state.bindings.multiplexer.keys).chain(
+                        shortcuts.iter().filter(|b| {
+                            matches!(
+                                b.action,
+                                MultiplexerAction::ZoomOut
+                                    | MultiplexerAction::ConnectPane
+                                    | MultiplexerAction::OrganizeSpace
+                                    | MultiplexerAction::Snapshots
+                            )
+                        }),
+                    );
                     if let Some(mode) = state.pane_mode {
                         let modal = match mode {
                             PaneMode::Move => &state.bindings.movement,
@@ -1020,9 +1032,7 @@ impl State {
                 | MultiplexerAction::ZoomIn
                 | MultiplexerAction::ZoomOut),
             ) => {
-                if self.space.visible
-                    && let Err(error) = self.control_space_camera(action)
-                {
+                if let Err(error) = self.control_space_camera(action) {
                     self.stop_with_error(error.context("move space camera"));
                 }
             }
@@ -1037,9 +1047,13 @@ impl State {
                     eprintln!("ratspace: window jump: {e}");
                 }
             }
-            Some(MultiplexerAction::ConnectPane) => self.start_keyboard_link(),
+            Some(MultiplexerAction::ConnectPane) => {
+                if self.ensure_overview() {
+                    self.start_keyboard_link();
+                }
+            }
             Some(MultiplexerAction::Snapshots) => {
-                if self.space.visible
+                if self.ensure_overview()
                     && let Err(e) = self.open_snapshots()
                 {
                     eprintln!("ratspace: snapshots: {e:#}");
@@ -1082,7 +1096,9 @@ impl State {
                 }
             }
             Some(MultiplexerAction::OrganizeSpace) => {
-                if let Err(error) = self.organize_space() {
+                if self.ensure_overview()
+                    && let Err(error) = self.organize_space()
+                {
                     self.stop_with_error(error.context("organize space"));
                 }
             }
@@ -1332,6 +1348,26 @@ impl State {
                 self.stop_with_error(error.context("sync space focus"));
             }
             self.request_redraw();
+        }
+        // A numbered shortcut explicitly chooses a working group, even if
+        // the camera was already over one of its panes.
+        if self.space.visible
+            && binding_action.is_some_and(|a| a.tab_number().is_some())
+            && self
+                .multiplexer
+                .as_ref()
+                .is_some_and(|m| !m.active_tab_empty())
+        {
+            if let Err(e) = self.finish_space_animations().and_then(|_| {
+                if self.space.visible {
+                    self.toggle_space(false)
+                } else {
+                    Ok(())
+                }
+            }) {
+                self.stop_with_error(e.context("focus group"));
+            }
+            return vt_switch;
         }
         if self.space.visible
             && matches!(

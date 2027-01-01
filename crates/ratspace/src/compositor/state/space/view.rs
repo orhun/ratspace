@@ -7,7 +7,30 @@ use super::super::{Animation, State};
 use super::{SpaceItem, Target, spaced_tabs, tab_grid_position};
 
 impl State {
+    pub(in crate::compositor::state) fn ensure_overview(&mut self) -> bool {
+        if self.idle() || self.space.transition.is_some_and(|(_, exiting)| exiting) {
+            return false;
+        }
+        if !self.space.visible
+            && let Err(e) = self.toggle_space(false)
+        {
+            self.stop_with_error(e);
+            return false;
+        }
+        if self.space.transition.is_some()
+            && let Err(e) = self.finish_space_animations()
+        {
+            self.stop_with_error(e);
+            return false;
+        }
+        self.space.visible
+    }
+
     pub(in crate::compositor::state) fn toggle_space(&mut self, fit_tab: bool) -> Result<()> {
+        self.change_projection(fit_tab, false)
+    }
+
+    pub(super) fn change_projection(&mut self, fit_tab: bool, step: bool) -> Result<()> {
         self.space.motion = Default::default();
         if self.space.transition.is_some() {
             return Ok(());
@@ -128,25 +151,23 @@ impl State {
             self.space.mux_font_size = font;
             self.space.entry_font_size = font;
             let view_bounds = active_bounds.unwrap_or(bounds);
-            let (mut center, size) = if fit_tab {
+            let (mut center, size) = if step {
+                (
+                    ((bounds.0 + bounds.2) * 0.5, (bounds.1 + bounds.3) * 0.5),
+                    (font - 1.5).max(3.),
+                )
+            } else if fit_tab {
                 (
                     ((bounds.0 + bounds.2) / 2., (bounds.1 + bounds.3) / 2.),
                     self.fit_space_bounds(bounds, font)?,
                 )
             } else if let Some(saved) = self.space.saved_camera {
                 saved
-            } else if let Some(all) = overview.filter(|_| tab_count > 1) {
+            } else {
+                let all = overview.unwrap_or(bounds);
                 (
                     ((all.0 + all.2) * 0.5, (all.1 + all.3) * 0.5),
-                    self.fit_space_bounds(all, font)?,
-                )
-            } else {
-                (
-                    (
-                        (view_bounds.0 + view_bounds.2) / 2.0,
-                        (view_bounds.1 + view_bounds.3) / 2.0,
-                    ),
-                    self.space_default_font(bounds, view_bounds, font)?,
+                    self.fit_space_bounds(all, font * 0.9)?,
                 )
             };
             self.terminal_renderer
@@ -156,7 +177,7 @@ impl State {
             let (space_cols, space_rows) = self.terminal_size();
             // A saved camera can now point at an empty patch after a split,
             // closed tab, output resize or a long pan away from all panes.
-            if !fit_tab && self.space.saved_camera.is_some() {
+            if !step && !fit_tab && self.space.saved_camera.is_some() {
                 let (x, y, r, b) = view_bounds;
                 let visible_w = (r.min(center.0 + f64::from(space_cols) / 2.)
                     - x.max(center.0 - f64::from(space_cols) / 2.))

@@ -123,6 +123,13 @@ impl State {
         action: crate::multiplexer::MultiplexerAction,
     ) -> Result<()> {
         use crate::multiplexer::MultiplexerAction::*;
+        if !self.space.visible {
+            return if action == ZoomOut && !self.idle() {
+                self.change_projection(false, true)
+            } else {
+                Ok(())
+            };
+        }
         self.cancel_space_camera();
         match action {
             PanLeft => self.space.x -= 8.0,

@@ -199,6 +199,22 @@ impl State {
                 None
             }
             InputEvent::PointerAxis { event } => {
+                if !self.space.visible
+                    && self.fullscreen.is_none()
+                    && event
+                        .amount(Axis::Vertical)
+                        .or_else(|| event.amount_v120(Axis::Vertical))
+                        .is_some_and(|dy| dy > 0.)
+                    && self.drag_leader_down()
+                    && self.seat.get_keyboard().unwrap().modifier_state().ctrl
+                {
+                    if let Err(e) =
+                        self.control_space_camera(crate::multiplexer::MultiplexerAction::ZoomOut)
+                    {
+                        self.stop_with_error(e);
+                    }
+                    return None;
+                }
                 let point =
                     Point::<f64, Logical>::from(self.pointer_location.unwrap_or((0.0, 0.0)));
                 let modifiers = self

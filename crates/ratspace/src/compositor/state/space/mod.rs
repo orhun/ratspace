@@ -492,6 +492,28 @@ impl State {
         if ready && self.space.pending_zoom != 0.0 {
             let amount = self.space.pending_zoom.clamp(-1.5, 1.5);
             self.space.pending_zoom -= amount;
+            // Snap an intact group back to the native working grid at 1:1.
+            // Detached panes and explicit workflows remain freely zoomable.
+            if amount > 0.
+                && self.space.transition.is_none()
+                && self.space.drag.is_none()
+                && self.space.wire.is_none()
+                && self.space.snapshots.is_none()
+                && self.terminal_renderer.as_ref().is_some_and(|r| {
+                    r.font_size() < self.space.mux_font_size
+                        && r.font_size() + amount >= self.space.mux_font_size
+                })
+                && let Some(mux) = &self.multiplexer
+                && !mux.active_tab_empty()
+                && mux.active_tab_pane_ids().iter().all(|id| {
+                    self.space
+                        .item(&Target::Terminal(*id))
+                        .is_some_and(|i| !i.moved)
+                })
+                && self.space_pane_in_view(mux.active_pane_id())
+            {
+                return self.toggle_space(false);
+            }
             let anchor = self.space.zoom_anchor;
             let before = self.space_point(anchor);
             let changed = self

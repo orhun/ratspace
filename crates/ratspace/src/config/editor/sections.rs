@@ -53,8 +53,8 @@ pub(super) const TABS: &[(&str, &[(&str, &str)])] = &[
     (
         "Shortcuts",
         &[
-            ("Multiplexer", "bindings.multiplexer"),
-            ("Space", "bindings.space"),
+            ("Workspace", "bindings.multiplexer"),
+            ("Canvas", "bindings.space"),
             ("Terminal", "bindings.terminal"),
             ("Move", "bindings.move"),
             ("Resize", "bindings.resize"),
