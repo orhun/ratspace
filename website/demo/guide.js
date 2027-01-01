@@ -35,10 +35,10 @@
       ['preview', 'p', 'Preview README.md', reader, 2200]
     ],
     [
-      ['space', 'Super+Space', 'Enter Space', reader, 1900],
+      ['space', 'Super+Space', 'Zoom out from this tab', reader, 1900],
       ['grab', 'Drag', 'Grab the title bar', reader, 850],
       ['drag', 'Drag', 'Move the pane', reader, 1900],
-      ['tile', 'Super+Space', 'Tile the panes', reader]
+      ['tile', 'Super+Space', 'Focus the tab again', reader]
     ]
   ]
   let chapter = 0
@@ -54,7 +54,7 @@
 
   function setTiled(tiled) {
     desktop.classList.toggle('tiled', tiled)
-    desktop.querySelector('.view-name').textContent = tiled ? 'Multiplexer' : 'Space'
+    desktop.querySelector('.view-name').textContent = tiled ? 'Focused' : 'Overview'
     drawLinks()
   }
 
@@ -66,8 +66,8 @@
     keycap.hidden = true
     setTiled(tiled)
     desktop.inert = tiled
-    view.textContent = tiled ? 'Try Space' : 'Tile panes'
-    hint.textContent = tiled ? 'Move panes yourself' : 'Drag or use arrow keys'
+    view.textContent = tiled ? 'Zoom out' : 'Focus tab'
+    hint.textContent = tiled ? 'Try moving a pane' : 'Drag or use arrow keys'
   }
   view.addEventListener('click', () => practice(!desktop.classList.contains('tiled')))
 

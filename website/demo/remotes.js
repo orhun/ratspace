@@ -197,7 +197,7 @@ async function demo(el) {
     choose('pane')
   } else if (type === 'ssh') {
     await terminal(scene)
-    caption.textContent = 'SSH into the server, attach to work and switch to Space.'
+    caption.textContent = 'SSH into the server, attach to work and zoom out.'
   } else if (type === 'pair') {
     pairing(el)
   } else if (type === 'attach') {

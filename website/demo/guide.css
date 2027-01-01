@@ -52,12 +52,16 @@ body { min-height: 100svh; display: grid; grid-template-columns: minmax(0, 1fr);
 .site { display: flex; align-items: center; justify-content: center; gap: .6em; font: 650 1.2em/1.1 'Space Grotesk', sans-serif; letter-spacing: -.05em }
 .site img { width: 18% }
 [data-action=launch] .client .prompt span { --length: 7ch; animation: type .55s steps(7) .2s both }
-.pointer { position: absolute; width: 3cqw; top: 50%; left: 39%; opacity: 0; z-index: 2; transition: opacity .2s }
+.pointer { position: absolute; width: 3cqw; top: 48%; left: 69%; opacity: 0; z-index: 2; transition: opacity .2s }
 [data-action=grab] .pointer, [data-action=drag] .pointer { opacity: 1 }
-.desktop[data-action=drag] .reader { --x: 4%; --y: 52%; transition-duration: .9s }
-[data-action=drag] .pointer { left: 31%; top: 54%; --drag: .9s cubic-bezier(.22,.74,.2,1); transition: left var(--drag), top var(--drag) }
+[data-action=drag] .pointer { left: 78%; top: 58%; --drag: .9s cubic-bezier(.22,.74,.2,1); transition: left var(--drag), top var(--drag) }
 /* Opening a file replaces the tree inside the same pane. */
 .desktop.tiled .reader { --x: 50% }
 .desktop.tiled .client { --h: 93% }
 .desktop.tiled .shell:has(~ .reader[aria-hidden=false]) { --h: 46% }
-.desktop:not(.tiled):not([data-action=drag]) .reader { --x: 54%; --y: 52%; --w: 42% }
+.desktop:not(.tiled) :is(.client, .shell, .reader) {
+  --x: 12%; --y: 11%; --w: 50%; --h: 93%; transform: scale(.76);
+}
+.desktop:not(.tiled) :is(.shell, .reader) { --x: 50%; --h: 46.5% }
+.desktop:not(.tiled) .reader { --y: 46.34%; font-size: 2.7cqw }
+.desktop[data-action=drag]:not(.tiled) .reader { --x: 59%; --y: 56%; transition-duration: .9s }

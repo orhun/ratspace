@@ -9,7 +9,6 @@
   const meter = desktop.querySelector('.costs')
   const tabs = [...desktop.querySelectorAll('.deck-bar [aria-controls]')]
   const workspaces = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')))
-  const allPanes = desktop.querySelector('.all-panes')
   const files = [...explorer.querySelectorAll('button')]
   const view = demo.querySelector('.view-switch')
   const action = demo.querySelector('.demo-action')
@@ -21,7 +20,7 @@
     ['terminal', 2000, "You're in a terminal multiplexer"],
     ['split', 1800, 'Split your terminal into panes'],
     ['browser', 2050, 'Run graphical applications'],
-    ['space', 1800, 'Zoom out into endless space'],
+    ['space', 1800, 'Zoom out from your tab into Space'],
     ['explore', 1200, 'Build your own workflows via <em>components</em>'],
     ['patch', 1500, 'Review changes as you work'],
     ['arrange', 1500, 'Arrange your workspace'],
@@ -40,7 +39,6 @@
   let deadline
   let remaining = 0
   let activeTab = 0
-  let overview = false
 
   function costs(price, input, output) {
     return `<strong>Codex</strong><div class="cost" style="--value:${100 * output / (input + output)}%">≈ $${price}</div>Input   ${input} tokens\nOutput  ${output} tokens`
@@ -66,10 +64,10 @@
 
   function showTabs() {
     const tiled = desktop.classList.contains('tiled')
-    const showAll = overview && !tiled
+    const showAll = step >= startsAt('overview') && !tiled
     desktop.classList.toggle('overview', showAll)
-    allPanes.hidden = tiled || step < startsAt('overview')
-    allPanes.setAttribute('aria-pressed', showAll)
+    desktop.querySelector('.view-name').textContent = tiled || step < startsAt('space') ? 'Focused' : 'Overview'
+    view.textContent = tiled ? 'Zoom out' : 'Focus tab'
     tabs.forEach((tab, i) => {
       tab.setAttribute('aria-pressed', !showAll && i === activeTab)
       workspaces[i].inert = !showAll && i !== activeTab
@@ -77,16 +75,9 @@
     drawLinks()
   }
 
-  function toggleOverview() {
-    overview = !overview
-    showTabs()
-  }
-
-  function toggleView() {
-    const tiled = desktop.classList.toggle('tiled')
-    desktop.querySelector('.view-name').textContent = tiled ? 'Multiplexer' : 'Space'
-    view.textContent = tiled ? 'Enter Space' : 'Tile panes'
-    hint.textContent = tiled ? 'Pick a tab to switch workspaces.' : steps[end][2]
+  function focusTab(focused) {
+    desktop.classList.toggle('tiled', focused)
+    hint.textContent = focused ? 'Pick another tab or zoom out to see both.' : steps[end][2]
     showTabs()
   }
 
@@ -96,14 +87,12 @@
     step = index
     desktop.dataset.stage = stage
     desktop.inert = !ready
-    desktop.querySelector('.view-name').textContent = index < startsAt('space') ? 'Multiplexer' : 'Space'
     explorer.setAttribute('aria-hidden', index < startsAt('explore'))
     reader.setAttribute('aria-hidden', index < startsAt('patch'))
     client.classList.toggle('can-toggle', ready)
     showBrowser(index >= startsAt('browser'))
     tabs[1].hidden = index < startsAt('agent')
     activeTab = !tabs[1].hidden && index < startsAt('return') ? 1 : 0
-    overview = index >= startsAt('overview')
     meter.setAttribute('aria-hidden', index < startsAt('costs'))
     if (stage === 'costs' || stage === 'tested' || ready) {
       meter.querySelector('.body').innerHTML = stage === 'costs'
@@ -146,11 +135,6 @@
   })
   desktop.onkeydown = event => {
     if (!event.metaKey) return
-    if (event.key === 'f' && !allPanes.hidden) {
-      event.preventDefault()
-      if (!event.repeat) toggleOverview()
-      return
-    }
     if (['1', '2'].includes(event.key)) {
       event.preventDefault()
       tabs[Number(event.key) - 1].click()
@@ -159,7 +143,7 @@
     if (event.key === ' ' || (event.key === 'Enter' && client.contains(event.target))) {
       event.preventDefault()
       if (event.repeat) return
-      if (event.key === ' ') toggleView()
+      if (event.key === ' ') view.click()
       else showBrowser(!client.classList.contains('show-app'))
       return
     }
@@ -168,8 +152,7 @@
   tabs.forEach((tab, i) => {
     tab.onclick = () => {
       activeTab = i
-      overview = false
-      showTabs()
+      focusTab(true)
       tab.focus({ preventScroll: true })
     }
   })
@@ -179,11 +162,10 @@
     tabs[0].click()
   }
   client.querySelector('button').onclick = () => showBrowser(!client.classList.contains('show-app'))
-  allPanes.onclick = toggleOverview
-  view.onclick = toggleView
+  view.onclick = () => focusTab(!desktop.classList.contains('tiled'))
   action.onclick = () => {
     if (step < end) return advance(end)
-    if (desktop.classList.contains('tiled')) toggleView()
+    desktop.classList.remove('tiled')
     for (const pane of desktop.querySelectorAll('.pane')) {
       pane.removeAttribute('style')
       pane.classList.remove('front')

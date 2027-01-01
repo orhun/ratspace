@@ -16,7 +16,7 @@
   const stories = {
     overlay: {
       title: 'Two views.',
-      text: 'Switch to Space to arrange your tiled panes on an endless canvas. The pointer and tab bar float above them.',
+      text: 'Zoom out from a tab to arrange panes on an endless canvas. The pointer and tab bar float above them.',
       pin: [894, 18], depth: -148, delay: 1,
       guides: [[1, 36], [899, 36]], target: 'display'
     },

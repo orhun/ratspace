@@ -95,8 +95,10 @@
 .desktop[data-stage=terminal] .output { animation: reveal .2s .9s backwards }
 .desktop[data-stage=split] .client .prompt span { --length: 22ch; animation: type 1s steps(22) .52s both }
 @keyframes type { from { max-width: 0 } to { max-width: var(--length) } }
-.desktop[data-stage=space] .server { --x: 4%; --y: 10% }
-.desktop[data-stage=space] .client { --x: 55%; --y: 50% }
+.desktop[data-stage=space] :is(.server, .client) {
+  --x: 9%; --y: 8.4%; --w: 50%; --h: 93%; transform: scale(.82);
+}
+.desktop[data-stage=space] .client { --x: 50% }
 .desktop[data-stage=explore] .explorer { --x: 23%; --y: 49% }
 .desktop[data-stage=patch] .explorer { --x: 6%; --y: 52% }
 .desktop[data-stage=patch] .reader { --x: 50%; --y: 38% }
@@ -140,13 +142,13 @@ button.window-switch { display: flex; flex-direction: column; overflow: hidden }
 /* Pull back from Orbit to show both tabs on the same starfield. */
 .desktop[data-stage=return] #codex { transform: translateX(100%) }
 .desktop.overview .workspace { transition: opacity .32s .12s, transform .64s cubic-bezier(.22,.74,.2,1) }
-.desktop.overview .pane { transform: scale(.65) }
-.desktop.overview .server { --x: 2.5%; --y: 14% }
-.desktop.overview .client { --x: 35.5%; --y: 14% }
-.desktop.overview .explorer { --x: 2.5%; --y: 52% }
-.desktop.overview .reader { --x: 31%; --y: 52% }
-.desktop.overview .agent { --x: 65%; --y: 6% }
-.desktop.overview .costs { --x: 70%; --y: 54% }
+.desktop.overview .pane { --w: 50%; --h: 46.5%; transform: scale(.54) }
+.desktop.overview .server { --x: 2%; --y: 20% }
+.desktop.overview .client { --x: 31%; --y: 20% }
+.desktop.overview .explorer { --x: 2%; --y: 48% }
+.desktop.overview .reader { --x: 31%; --y: 48% }
+.desktop.overview :is(.agent, .costs) { --x: 62%; --y: 20%; --w: 66%; transform: scale(.54) }
+.desktop.overview .costs { --y: 48% }
 
 /* Preserve the positions in each view when zooming or tiling. */
 .desktop[data-stage=play]:not(.tiled) .pane {
@@ -161,8 +163,8 @@ button.window-switch { display: flex; flex-direction: column; overflow: hidden }
 .desktop.tiled .client, .desktop.tiled .reader { --x: 50% }
 .desktop.tiled .server, .desktop.tiled .client { --y: 0% }
 .desktop.tiled .explorer, .desktop.tiled .reader { --y: 46.5% }
-.desktop.tiled :is(.agent, .costs) { --x: 0%; --y: 0%; --h: 93% }
-.desktop.tiled .costs { --x: 50% }
+.desktop.tiled :is(.agent, .costs) { --x: 0%; --y: 0%; --w: 100% }
+.desktop.tiled .costs { --y: 46.5% }
 .desktop.tiled .cables { display: none }
 .demo-controls {
   display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 12px; min-height: 40px;
