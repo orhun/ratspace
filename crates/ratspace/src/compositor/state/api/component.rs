@@ -58,7 +58,17 @@ impl State {
         source: Option<PaneId>,
         popup: bool,
     ) -> Result<()> {
-        let size = popup.then(|| PopupSize::DEFAULT.cells(self.popup_grid(), false));
+        let size = popup.then(|| {
+            let cells = PopupSize::DEFAULT.cells(self.popup_grid(), false);
+            let name = self
+                .multiplexer
+                .as_ref()
+                .and_then(|m| m.pane(id))
+                .and_then(Pane::component_name);
+            name.map_or(cells, |name| {
+                super::super::space::sizing::popup(name, cells)
+            })
+        });
         self.begin_pane_animation();
         let mux = self
             .multiplexer

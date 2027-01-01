@@ -268,6 +268,9 @@ impl State {
                         }
                     }
                     OutputPoll::Redraw => {
+                        if component && self.space.visible && self.fit_component_output(pane_id) {
+                            self.update_space_placements(true)?;
+                        }
                         changed |= visible;
                         break;
                     }

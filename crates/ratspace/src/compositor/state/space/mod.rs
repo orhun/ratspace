@@ -22,6 +22,7 @@ mod navigation;
 mod organize;
 mod park;
 mod placement;
+pub(super) mod sizing;
 mod snapshot;
 mod tools;
 mod tour;
@@ -153,6 +154,7 @@ pub(in crate::compositor) struct Space {
     pub(in crate::compositor::state) parked: FxHashMap<PaneId, park::Parked>,
     pins: FxHashMap<PaneId, tools::Pin>,
     magnet: Option<magnets::Hint>,
+    fit: FxHashMap<PaneId, sizing::Fit>,
     pub(super) history: history::Trail,
     pub(super) motion: motion::Motion,
     pub(super) widget_press: Option<(links::Handle, (f64, f64))>,
@@ -444,6 +446,9 @@ impl State {
             Target::Terminal(id) => Some(*id),
             Target::App(surface) => self.window_pane_id(surface),
         };
+        if let Some(id) = pane {
+            self.space.fit.remove(&id);
+        }
         let mut changed = false;
         for item in &mut self.space.items {
             let belongs = match &item.target {

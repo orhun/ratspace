@@ -5676,3 +5676,23 @@ fn navigation_revisits_live_panes_across_groups() {
     viewer.shortcut(22, true);
     until(|| focused("pane-2"));
 }
+
+#[test]
+fn canvas_tools_fit_their_output_without_resizing_the_source() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let _viewer = Viewer::attach(&home.run(&["open", "work"]));
+    home.run(&["mode", "space"]);
+    let geometry = |id: &str| home.run(&["pane", "inspect", id])["space"].clone();
+    let before = geometry("pane-1");
+    home.run(&["component", "run", "runner", "--pane", "pane-1"]);
+    until(|| {
+        geometry("pane-2")["height"]
+            .as_u64()
+            .is_some_and(|h| h <= 12)
+    });
+    let after = geometry("pane-1");
+    for key in ["x", "y", "width", "height"] {
+        assert_eq!(before[key], after[key]);
+    }
+}

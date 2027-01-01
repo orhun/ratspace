@@ -289,6 +289,7 @@ impl State {
     /// space next to its source, even when the source has been moved by hand.
     fn place_split(&mut self, parent: PaneId, id: PaneId) {
         let (cols, rows) = self.terminal_size();
+        self.space.fit.remove(&id);
         if let Some((width, height)) = self.multiplexer.as_ref().and_then(|mux| mux.popup_size(id))
         {
             if let Some(item) = self
@@ -305,8 +306,28 @@ impl State {
             }
             return;
         }
-        let width = WIDTH.min(cols.saturating_sub(4)).max(1);
-        let height = HEIGHT.min(rows.saturating_sub(2)).max(1);
+        let name = self
+            .multiplexer
+            .as_ref()
+            .and_then(|m| m.pane(id))
+            .and_then(Pane::component_name);
+        let (mut width, mut height) = name.map_or((WIDTH, HEIGHT), super::sizing::preferred);
+        width = width.min(cols.saturating_sub(4)).max(1);
+        height = height.min(rows.saturating_sub(2)).max(1);
+        if matches!(
+            name,
+            Some(
+                "watcher"
+                    | "runner"
+                    | "worktrees"
+                    | "ports"
+                    | "processes"
+                    | "explorer"
+                    | "clipboard"
+            )
+        ) {
+            self.space.fit.insert(id, super::sizing::Fit::new(height));
+        }
         let (w, h) = (f64::from(width), f64::from(height));
         let (left, top) = (self.space.x.ceil(), self.space.y.ceil());
         let right = left + f64::from(cols.saturating_sub(width + 1));
@@ -471,6 +492,7 @@ impl State {
         }
         items.sort_by_key(|item| order.get(&item.target).copied().unwrap_or(usize::MAX));
         self.space.items = items;
+        self.space.fit.retain(|id, _| mux.pane(*id).is_some());
         if let Some((parent, id)) = self.space.pending_split.take() {
             self.place_split(parent, id);
         }

@@ -546,10 +546,16 @@ impl State {
                 launch,
                 popup: Some(size),
                 ..
-            } => Some(size.cells(
-                (area.width, area.height),
-                matches!(launch.name, "picker" | "emoji"),
-            )),
+            } => {
+                let mut cells = size.cells(
+                    (area.width, area.height),
+                    matches!(launch.name, "picker" | "emoji"),
+                );
+                if size == PopupSize::DEFAULT {
+                    cells = super::space::sizing::popup(launch.name, cells);
+                }
+                Some(cells)
+            }
             _ => None,
         };
         let dimension = match axis {
