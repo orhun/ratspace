@@ -31,35 +31,9 @@ fn spaced_tabs(mux: &Multiplexer, area: Rect) -> Vec<(usize, Vec<(PaneId, Rect)>
     mux.space_tabs(area)
         .into_iter()
         .map(|(tab, mut panes)| {
-            if imported_layout(mux, &mut panes) || placement::workflow(mux, tab, &mut panes) {
-                return (tab, panes);
-            }
-            let mut xs: Vec<_> = panes
-                .iter()
-                .map(|(_, rect)| rect.x)
-                .filter(|x| *x > 0)
-                .collect();
-            let mut ys: Vec<_> = panes
-                .iter()
-                .map(|(_, rect)| rect.y)
-                .filter(|y| *y > 0)
-                .collect();
-            xs.sort_unstable();
-            xs.dedup();
-            ys.sort_unstable();
-            ys.dedup();
-            let panes = panes
-                .into_iter()
-                .map(|(id, mut rect)| {
-                    rect.x = rect.x.saturating_add(
-                        (xs.partition_point(|x| *x <= rect.x) as u16).saturating_mul(6),
-                    );
-                    rect.y = rect.y.saturating_add(
-                        (ys.partition_point(|y| *y <= rect.y) as u16).saturating_mul(3),
-                    );
-                    (id, rect)
-                })
-                .collect();
+            // The same split tree owns both the focused and zoomed-out rectangles.
+            // A fully imported group keeps the host's explicit canvas positions.
+            imported_layout(mux, &mut panes);
             (tab, panes)
         })
         .collect()

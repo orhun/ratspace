@@ -5605,3 +5605,31 @@ fn space_header_pins_a_pane_and_can_exclude_it_from_capture() {
     action(2);
     assert!(home.run(&["screenshot", "pane-1"])["path"].is_string());
 }
+
+#[test]
+fn overview_keeps_splits_edge_to_edge_and_follows_group_edits() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    viewer.shortcut(57, false);
+    until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 2);
+    let panes = home.run(&["pane", "list"]);
+    viewer.shortcut(65, false);
+    until(|| home.run(&["workspace", "snapshot"])["mode"] == "space");
+    let world = home.run(&["pane", "list"]);
+    for i in 0..2 {
+        for extent in ["width", "height"] {
+            assert_eq!(panes[i]["geometry"][extent], world[i]["space"][extent]);
+        }
+    }
+    viewer.shortcut(57, false);
+    until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 3);
+    let panes = home.run(&["pane", "list"]);
+    assert!(
+        panes
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["space"].is_object())
+    );
+}

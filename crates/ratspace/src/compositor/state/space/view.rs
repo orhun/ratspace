@@ -81,14 +81,12 @@ impl State {
             let active_pane = mux.active_pane_id();
             let empty = mux.active_tab_empty();
             let mut active_bounds = None;
+            let mut overview: Option<(f64, f64, f64, f64)> = None;
             let mut tab_bounds: Option<(f64, f64, f64, f64)> = None;
             for (tab, panes) in &tabs {
                 let (base, base_y) =
                     tab_grid_position(*tab, tab_count, grid_columns, stride_x, stride_y);
                 for (id, rect) in panes {
-                    if !visible.contains(id) {
-                        continue;
-                    }
                     let (x, y, width, height) = self.space.saved.get(id).copied().unwrap_or((
                         base + f64::from(rect.x),
                         base_y + f64::from(rect.y),
@@ -96,6 +94,17 @@ impl State {
                         rect.height.max(1),
                     ));
                     let bounds = (x, y, x + f64::from(width), y + f64::from(height));
+                    overview = Some(overview.map_or(bounds, |o| {
+                        (
+                            o.0.min(bounds.0),
+                            o.1.min(bounds.1),
+                            o.2.max(bounds.2),
+                            o.3.max(bounds.3),
+                        )
+                    }));
+                    if !visible.contains(id) {
+                        continue;
+                    }
                     tab_bounds = Some(tab_bounds.map_or(bounds, |old| {
                         (
                             old.0.min(bounds.0),
@@ -126,6 +135,11 @@ impl State {
                 )
             } else if let Some(saved) = self.space.saved_camera {
                 saved
+            } else if let Some(all) = overview.filter(|_| tab_count > 1) {
+                (
+                    ((all.0 + all.2) * 0.5, (all.1 + all.3) * 0.5),
+                    self.fit_space_bounds(all, font)?,
+                )
             } else {
                 (
                     (
@@ -269,7 +283,8 @@ impl State {
                     let Target::Terminal(id) = item.target else {
                         return None;
                     };
-                    Some((id, (item.x, item.y, item.width, item.height)))
+                    item.moved
+                        .then_some((id, (item.x, item.y, item.width, item.height)))
                 })
                 .collect();
             let (layout_cols, layout_rows) = self.space.layout_size;
@@ -310,10 +325,6 @@ impl State {
         if self.detached() {
             return self.animate_space();
         }
-        self.notice = Some((
-            Instant::now(),
-            if entering { "Space" } else { "Multiplexer" },
-        ));
         if self.animations.space.is_zero() {
             return self.animate_space();
         }

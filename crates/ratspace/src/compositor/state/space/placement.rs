@@ -3,29 +3,6 @@ use super::{PaneId, Space, SpaceItem, State, Target};
 use ratatui::layout::Rect;
 use rustc_hash::FxHashMap;
 
-/// Lay out a workflow from the multiplexer in reading order. An unrelated
-/// split or popup keeps the user's existing arrangement. This runs on
-/// layout changes only, and saved Space positions still win.
-pub(super) fn workflow(mux: &super::Multiplexer, tab: usize, panes: &mut [(PaneId, Rect)]) -> bool {
-    if panes.len() < 2
-        || !panes
-            .iter()
-            .any(|(id, _)| mux.pane(*id).is_some_and(|p| p.data_scope().is_some()))
-        || mux.tab_has_floating(tab)
-    {
-        return false;
-    }
-    let edges = panes
-        .iter()
-        .flat_map(|(id, _)| {
-            mux.pane(*id)
-                .into_iter()
-                .flat_map(move |p| p.sources.iter().map(move |&s| (s, *id)))
-        })
-        .collect::<Vec<_>>();
-    columns(panes, &edges)
-}
-
 pub(super) fn columns(panes: &mut [(PaneId, Rect)], edges: &[(PaneId, PaneId)]) -> bool {
     if edges.is_empty() {
         return false;

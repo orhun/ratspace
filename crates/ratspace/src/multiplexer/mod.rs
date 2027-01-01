@@ -607,12 +607,6 @@ impl Multiplexer {
         true
     }
 
-    pub(crate) fn tab_has_floating(&self, index: usize) -> bool {
-        self.tabs
-            .get(index)
-            .is_some_and(|tab| !tab.floating.is_empty())
-    }
-
     pub(crate) fn pane_is_floating(&self, pane: PaneId) -> bool {
         self.active_tab().floating.contains(&pane)
     }

@@ -319,6 +319,18 @@ impl State {
                 .iter()
                 .flat_map(|(_, panes)| panes)
                 .all(|(id, _)| order.contains_key(&Target::Terminal(*id)));
+        // Split in the live group unless the user has left the grid or is
+        // opening a tool with its own preferred dimensions.
+        if let Some((parent, id)) = self.space.pending_split
+            && mux.pane(id).is_some_and(|p| p.component_name().is_none())
+            && mux.popup_size(id).is_none()
+            && !self
+                .space
+                .item(&Target::Terminal(parent))
+                .is_some_and(|item| item.moved)
+        {
+            self.space.pending_split = None;
+        }
         let placing = self.space.pending_split.is_some();
         let mut items = Vec::new();
         for (tab, panes) in tabs {
