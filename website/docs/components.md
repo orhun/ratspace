@@ -220,6 +220,8 @@ Press <kbd>Enter</kbd> to review a message or [approval](api.md#ask-for-approval
 
 ### Remotes
 
+Press <kbd>Super</kbd>+<kbd>U</kbd>. Select a session, tab or pane and press <kbd>o</kbd> to launch an app there. Type `firefox` or use ↑ and ↓ for frequently used programs on that session. Press Enter to bring the new pane here.
+
 Press <kbd>n</kbd> to add a [remote machine](remotes.md) or <kbd>S</kbd> to show SSH aliases. Select a pane and press <kbd>Enter</kbd> to import or focus it.
 
 Select a session, tab or pane and press <kbd>Shift</kbd>+<kbd>N</kbd> to open a new terminal there. Press <kbd>?</kbd> for shortcuts.

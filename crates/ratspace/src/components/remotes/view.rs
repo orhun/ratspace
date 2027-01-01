@@ -131,6 +131,7 @@ impl Remotes {
                 footer
             };
             let label = match key {
+                'o' => &format!("{} · Run ↑↓", self.launcher.target()),
                 'n' if footer.width < 26 => "Host",
                 'n' => "Host or host:session",
                 'f' => "Local:remote port",
@@ -295,6 +296,7 @@ impl Remotes {
         }
         if self.can_spawn() {
             keys.insert(1, ("N", "New pane"));
+            keys.insert(1, ("o", "Run app"));
         }
         if current.is_some() {
             keys.push(("e", "Edit"));

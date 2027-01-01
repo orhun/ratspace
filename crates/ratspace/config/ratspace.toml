@@ -309,6 +309,7 @@ keys = [
   # Components and tools
   { key = "v", action = "Dictate" },
   { key = "c", action = "ToggleComponent", component = "picker", popup = true },
+  { key = "u", action = "ToggleComponent", component = "remotes", popup = true },
   { key = "y", action = "ToggleComponent", component = "clipboard" },
   { key = ".", action = "ToggleComponent", component = "emoji", popup = true },
   { key = "e", action = "EditScrollback" },

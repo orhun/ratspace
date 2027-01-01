@@ -36,7 +36,11 @@ If the server needs Ratspace, press <kbd>y</kbd> to copy your local build to `~/
 
 </details>
 
-### Pair devices
+### Launch an app
+
+Open [Remotes](components.md#remotes) with <kbd>Super</kbd>+<kbd>U</kbd>. Choose a session, press <kbd>o</kbd>, type `firefox` and press Enter. The browser runs on the server and opens alongside your local panes. To return to a running app, expand its tab and press Enter on the pane.
+
+## Pair devices
 
 For P2P, [install Ratspace](./#install-ratspace) on both machines.
 

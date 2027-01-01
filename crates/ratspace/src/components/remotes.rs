@@ -3,6 +3,7 @@ mod bookmarks;
 mod browser;
 mod connect;
 mod edit;
+mod launcher;
 mod view;
 use crate::session::{
     discovery,
@@ -37,6 +38,7 @@ struct Remotes {
     new_pane_pressed: bool,
     ssh_button: Rect,
     show_ssh: bool,
+    launcher: launcher::Launcher,
     editing: Option<(char, String)>,
     pending: bool,
     message: String,
@@ -170,6 +172,7 @@ impl Remotes {
         let host = target.split(':').next().unwrap().to_owned();
         let current = connection(&self.imports, &target);
         match key {
+            'o' => return self.launch(&text),
             'n' => return self.add_remote(&text),
             'N' => {
                 let params = self.spawn_params()?;
@@ -354,12 +357,13 @@ impl Remotes {
             return Ok(());
         }
         self.message.clear();
-        if let Some((_, text)) = &mut self.editing {
+        if let Some((k, text)) = &mut self.editing {
             match key {
                 Enter => {
                     let (k, text) = self.editing.take().unwrap();
                     self.act(k, text)?;
                 }
+                Up | Down if *k == 'o' => self.launcher.cycle(text, key == Up),
                 Backspace => {
                     text.pop();
                 }
@@ -392,6 +396,11 @@ impl Remotes {
             },
             Char('?') | F(1) => self.help_offset = Some(0),
             Delete => self.forget_remote()?,
+            Char('o') => {
+                let params = self.spawn_params()?;
+                self.launcher = launcher::Launcher::new(params);
+                self.editing = Some(('o', String::new()));
+            }
             Char('c') => super::collapse(),
             Char('S') => self.toggle_ssh()?,
             Char('e') | F(2) => self.edit_profile(),

@@ -52,6 +52,7 @@ Hold <kbd>Super</kbd> with the keys below unless the table shows the full shortc
 
 | Key | Action |
 | --- | --- |
+| <kbd>U</kbd> | Open [Remotes](components.md#remotes) in a popup |
 | <kbd>C</kbd> | Open the [component picker](components.md#open-a-component) |
 | <kbd>V</kbd> | Start or stop [dictation](components.md#voice) |
 | <kbd>Y</kbd> | Open the [clipboard history](components.md#clipboard) |
