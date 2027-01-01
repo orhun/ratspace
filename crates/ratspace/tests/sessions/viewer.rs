@@ -5661,6 +5661,26 @@ fn continuous_zoom_and_numbered_shortcuts_restore_working_tiles() {
 }
 
 #[test]
+fn zooming_into_a_neighboring_tab_follows_the_pointer() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    viewer.shortcut(28, false);
+    let workspace = || home.run(&["workspace", "snapshot"]);
+    until(|| workspace()["tabs"].as_array().unwrap().len() == 2);
+    viewer.shortcut(65, false);
+    until(|| workspace()["mode"] == "space");
+    viewer.send(json!({"Pointer":{"Motion":{"time":1,"data":[0.25,0.5]}}}));
+    viewer.key(37, true);
+    viewer.send(json!({"Pointer":{"Scroll":{"time":2,"data":{
+        "source":"Wheel","amount":[-480.,null],"v120":[-2400.,null],"inverted":[false,false]
+    }}}}));
+    viewer.key(37, false);
+    until(|| workspace()["mode"] == "multiplexer");
+    assert_eq!(workspace()["tabs"][0]["focused"], true);
+}
+
+#[test]
 fn navigation_revisits_live_panes_across_groups() {
     let home = Home::new();
     home.config("compositor.animations.enabled = false");

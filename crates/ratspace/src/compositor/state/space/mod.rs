@@ -508,6 +508,39 @@ impl State {
             && y.floor() + f64::from(height) > top
     }
 
+    /// Resolve the group under the zoom anchor only when crossing working
+    /// size. Keep keyboard focus within the same tab, even on a split edge.
+    fn zoom_destination(&self) -> Option<Target> {
+        let mux = self.multiplexer.as_ref()?;
+        let (x, y) = self.space_point(self.space.zoom_anchor);
+        let target = self
+            .space
+            .at(x, y, &self.window_panes, &self.terminal_visible_panes)
+            .or_else(|| {
+                self.space
+                    .focus
+                    .clone()
+                    .filter(|_| self.space_pane_in_view(mux.active_pane_id()))
+            })?;
+        let id = match &target {
+            Target::Terminal(id) => *id,
+            Target::App(surface) => self.window_pane_id(surface)?,
+        };
+        let tab = mux.tab_for_pane(id)?;
+        if self.closing_panes.contains(&id) || self.space.items.iter().any(|item| {
+            item.moved
+                && matches!(item.target, Target::Terminal(p) if mux.tab_for_pane(p) == Some(tab))
+        }) {
+            return None;
+        }
+        if tab == mux.active_tab_index()
+            && let Some(focus) = &self.space.focus
+        {
+            return Some(focus.clone());
+        }
+        Some(target)
+    }
+
     /// Ease accumulated zoom input in small steps without rendering every input event.
     pub(super) fn update_space_zoom(&mut self) -> Result<()> {
         let now = Instant::now();
@@ -529,16 +562,15 @@ impl State {
                     r.font_size() < self.space.mux_font_size
                         && r.font_size() + amount >= self.space.mux_font_size
                 })
-                && let Some(mux) = &self.multiplexer
-                && !mux.active_tab_empty()
-                && mux.active_tab_pane_ids().iter().all(|id| {
-                    self.space
-                        .item(&Target::Terminal(*id))
-                        .is_some_and(|i| !i.moved)
-                })
-                && self.space_pane_in_view(mux.active_pane_id())
+                && let Some(target) = self.zoom_destination()
             {
-                return self.toggle_space(false);
+                self.space.selected = Some(target.clone());
+                self.space_focus(Some(target));
+                // Don't replace a useful overview with the last near-1:1 frame.
+                let overview = self.space.saved_camera;
+                self.toggle_space(false)?;
+                self.space.saved_camera = overview;
+                return Ok(());
             }
             let anchor = self.space.zoom_anchor;
             let before = self.space_point(anchor);
