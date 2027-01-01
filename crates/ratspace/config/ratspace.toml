@@ -288,6 +288,8 @@ keys = [
   { key = "q", with = "shift", action = "ClosePane" },
 
   # Focus
+  { key = "Backspace", action = "NavigateBack" },
+  { key = "Backspace", with = "shift", action = "NavigateForward" },
   { key = "j", action = "WindowJump" },
   { key = "h", action = "FocusPreviousPane" },
   { key = "l", action = "FocusNextPane" },

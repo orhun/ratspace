@@ -1000,6 +1000,9 @@ impl State {
             }
             Some(MultiplexerAction::Copy) => self.copy_selection(),
             Some(MultiplexerAction::Paste) => self.paste_selection(),
+            Some(
+                action @ (MultiplexerAction::NavigateBack | MultiplexerAction::NavigateForward),
+            ) => self.revisit(action == MultiplexerAction::NavigateForward),
             Some(MultiplexerAction::ToggleSpace) => {
                 if let Err(error) = self.toggle_space(false) {
                     self.stop_with_error(error.context("switch space"));

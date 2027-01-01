@@ -5659,3 +5659,20 @@ fn continuous_zoom_and_numbered_shortcuts_restore_working_tiles() {
     viewer.key(119, false);
     until(|| home.run(&["pane", "inspect", "pane-2"])["source_panes"] == json!([]));
 }
+
+#[test]
+fn navigation_revisits_live_panes_across_groups() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled = false");
+    let viewer = Viewer::attach(&home.run(&["open", "work"]));
+    let focused = |id: &str| home.run(&["pane", "inspect", id])["focused"] == true;
+    until(|| focused("pane-1"));
+    viewer.shortcut(28, false);
+    until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 2);
+    viewer.shortcut(65, false);
+    until(|| home.run(&["workspace", "snapshot"])["mode"] == "space");
+    viewer.shortcut(22, false);
+    until(|| focused("pane-1"));
+    viewer.shortcut(22, true);
+    until(|| focused("pane-2"));
+}

@@ -49,6 +49,8 @@ pub(crate) enum MultiplexerAction {
     ReconnectRemote,
     /// Switch between the multiplexer and the space overview.
     ToggleSpace,
+    NavigateBack,
+    NavigateForward,
     TogglePin,
     EditScrollback,
     ToggleViMode,

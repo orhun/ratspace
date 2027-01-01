@@ -137,6 +137,9 @@ impl State {
         let Some(multiplexer) = &self.multiplexer else {
             return Ok(());
         };
+        if !multiplexer.active_tab_empty() {
+            self.space.history.observe(multiplexer.active_pane_id());
+        }
         if let Some(renderer) = &mut self.terminal_renderer {
             renderer.effects.begin(self.animations);
         }
