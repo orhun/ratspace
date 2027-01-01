@@ -9,12 +9,16 @@ repository.workspace = true
 
 [features]
 default = ["desktop"]
+p2p = ["dep:tokio", "dep:iroh", "dep:base64"]
 desktop = ["dep:crossterm"]
 
 [dependencies]
 ratspace-protocol = { path = "../ratspace-protocol", version = "0.6.0" }
 ratspace-component = { default-features = false, path = "../ratspace-component", version = "0.6.0" }
 serde_json = "1"
-serde = "1"
+serde = { version = "1", features = ["derive"] }
+base64 = { version = "0.22", optional = true }
+iroh = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"], optional = true }
+tokio = { version = "1", features = ["rt", "macros", "io-util", "sync"], optional = true }
 anyhow.workspace = true
 crossterm = { optional = true, version = "0.29", features = ["serde"] }

@@ -1,6 +1,6 @@
 use super::{
     channels,
-    store::{self, Device, Devices},
+    store::{self, Devices},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -8,6 +8,7 @@ use iroh::{
     Endpoint, EndpointId,
     endpoint::{Connection, presets},
 };
+use ratspace_client::peer::{self, ALPN, Device, read, send};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -15,12 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     net::{UnixListener, UnixStream},
     sync::{Semaphore, broadcast},
     time::timeout,
 };
-const ALPN: &[u8] = b"ratspace/workspace/1";
 const WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy)]
@@ -39,7 +39,13 @@ struct State {
 
 impl State {
     fn here(&self) -> Device {
-        Device::here(self.endpoint.addr())
+        let name = std::env::var("RATSPACE_DEVICE_NAME")
+            .or_else(|_| fs::read_to_string("/proc/sys/kernel/hostname"))
+            .unwrap_or_default();
+        Device {
+            name: name.trim().to_owned(),
+            addr: self.endpoint.addr(),
+        }
     }
 
     fn trusted(&self, id: EndpointId) -> bool {
@@ -121,26 +127,10 @@ async fn handle_local(mut socket: UnixStream, state: &State) -> Result<()> {
         if result == "tcp" {
             authorized(state, &conn, None, tunnel(socket, tx, rx)).await?;
         } else {
-            authorized(state, &conn, None, channels::receive(socket, &conn, tx, rx)).await?;
+            authorized(state, &conn, None, peer::receive(socket, &conn, tx, rx)).await?;
         }
     }
     Ok(())
-}
-
-async fn send(stream: &mut (impl AsyncWrite + Unpin), value: &Value) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    ensure!(bytes.len() <= 65536, "message too large");
-    stream.write_u32(bytes.len() as u32).await?;
-    stream.write_all(&bytes).await?;
-    Ok(())
-}
-
-async fn read(stream: &mut (impl AsyncRead + Unpin)) -> Result<Value> {
-    let n = stream.read_u32().await? as usize;
-    ensure!(n <= 65536, "invalid P2P message");
-    let mut bytes = vec![0; n];
-    stream.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
 }
 
 async fn authorized(
@@ -227,17 +217,10 @@ async fn local_request(socket: &mut UnixStream, state: &State) -> Result<(Value,
         }
         "join" | "open" | "sessions" | "tcp" => {
             let (device, request) = if cmd == "join" {
-                let ticket = req["ticket"]
-                    .as_str()
-                    .and_then(|s| s.strip_prefix("rs1-"))
-                    .context("invalid invitation")?;
-                let (device, token): (Device, String) =
-                    serde_json::from_slice(&B64.decode(ticket)?)?;
-                device.validate(device.addr.id)?;
-                ensure!(
-                    device.addr.id != state.endpoint.id(),
-                    "cannot pair with this device"
-                );
+                let (device, token) = peer::invitation(
+                    req["ticket"].as_str().context("missing invitation")?,
+                    state.endpoint.id(),
+                )?;
                 ensure!(
                     devices()
                         .0
@@ -259,18 +242,8 @@ async fn local_request(socket: &mut UnixStream, state: &State) -> Result<(Value,
                     req.clone(),
                 )
             };
-            let conn = state
-                .endpoint
-                .connect(device.addr.clone(), ALPN)
-                .await
-                .context("could not connect to peer")?;
-            let (mut tx, mut rx) = conn.open_bi().await?;
-            send(&mut tx, &request).await?;
-            let reply = read(&mut rx).await.context(if cmd == "join" {
-                "P2P invitation expired or was rejected"
-            } else {
-                "the peer closed the connection before replying"
-            })?;
+            let (conn, tx, rx, reply) =
+                peer::request(&state.endpoint, device.addr.clone(), &request).await?;
             if reply["error"] == "not_paired" {
                 bail!("{host} no longer trusts this device. Pair the devices again to use P2P.");
             }

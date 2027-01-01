@@ -139,6 +139,7 @@ pub struct Encoder {
 }
 
 impl Encoder {
+    #[cfg(any(feature = "sdk", test))]
     pub(super) fn set_compact(&mut self, value: Option<String>) {
         let text = compact_line(value.unwrap_or_default());
         if self.compact != text {

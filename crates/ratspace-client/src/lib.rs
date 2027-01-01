@@ -5,6 +5,8 @@ pub use ratspace_component::protocol::{Image, Update};
 pub use ratspace_protocol::{self as wire, model};
 use wire::{Kind, Packet, model::Workspace};
 
+#[cfg(feature = "p2p")]
+pub mod peer;
 mod target;
 pub use target::Target;
 #[cfg(all(unix, feature = "desktop"))]

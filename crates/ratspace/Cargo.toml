@@ -14,7 +14,7 @@ categories = ["command-line-utilities", "gui"]
 [features]
 default = ["p2p", "tty", "lock"]
 lock = ["dep:spacelock"]
-p2p = ["dep:iroh", "dep:tokio", "dep:qrcode"]
+p2p = ["ratspace-client/p2p", "dep:iroh", "dep:tokio", "dep:qrcode"]
 tty = [
     "smithay/backend_udev",
     "smithay/backend_libinput",

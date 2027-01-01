@@ -1,27 +1,13 @@
 //! Input and the handshake use the original bidirectional stream. Three
 //! independent ordered streams carry terminal/control, component and app
 //! frames. The host allows one outstanding update per pane across all lanes.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use ratspace_protocol::{Kind, MAX_FRAME, Packet, model::Workspace};
+use ratspace_protocol::{Kind, Packet, model::Workspace};
 use std::io::Cursor;
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-    sync::mpsc,
-};
+use tokio::{io::AsyncReadExt, net::UnixStream, sync::mpsc};
 
-async fn frame(source: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
-    let mut h = [0; 17];
-    source.read_exact(&mut h).await?;
-    let size = u32::from_le_bytes(h[9..13].try_into().unwrap()) as usize;
-    ensure!(size <= MAX_FRAME, "oversize P2P frame");
-    let mut bytes = Vec::with_capacity(size + 17);
-    bytes.extend_from_slice(&h);
-    bytes.resize(17 + size, 0);
-    source.read_exact(&mut bytes[17..]).await?;
-    Ok(bytes)
-}
+use ratspace_client::peer::frame;
 
 pub(super) async fn publish(
     socket: UnixStream,
@@ -78,43 +64,4 @@ pub(super) async fn publish(
         }
     };
     tokio::select! {r=outgoing=>r,r=tokio::io::copy(&mut rx,&mut input)=>{r?;Ok(())}}
-}
-
-pub(super) async fn receive(
-    socket: UnixStream,
-    conn: &Connection,
-    mut tx: SendStream,
-    mut rx: RecvStream,
-) -> Result<()> {
-    let (mut input, mut output) = socket.into_split();
-    let mut header = [0; 10];
-    rx.read_exact(&mut header).await?;
-    output.write_all(&header).await?;
-    let incoming = async {
-        let mut tasks = tokio::task::JoinSet::new();
-        let (send, mut frames) = mpsc::channel(3);
-        // A stream is first visible when its first packet arrives.
-        for _ in 0..3 {
-            let conn = conn.clone();
-            let send = send.clone();
-            tasks.spawn(async move {
-                let mut stream = conn.accept_uni().await?;
-                loop {
-                    let bytes = frame(&mut stream).await?;
-                    if send.send(bytes).await.is_err() {
-                        break;
-                    }
-                }
-                Ok::<_, anyhow::Error>(())
-            });
-        }
-        drop(send);
-        loop {
-            tokio::select! {
-                _=tasks.join_next()=>return Ok(()),
-                data=frames.recv()=>output.write_all(&data.context("peer stream ended")?).await?,
-            }
-        }
-    };
-    tokio::select! {r=incoming=>r,r=tokio::io::copy(&mut input,&mut tx)=>{r?;Ok(())}}
 }

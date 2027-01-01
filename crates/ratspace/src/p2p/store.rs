@@ -44,36 +44,7 @@ pub(super) fn identity() -> Result<SecretKey> {
     Ok(key)
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Device {
-    pub name: String,
-    pub addr: EndpointAddr,
-}
-
-impl Device {
-    pub fn here(addr: EndpointAddr) -> Self {
-        let name = std::env::var("RATSPACE_DEVICE_NAME")
-            .or_else(|_| fs::read_to_string("/proc/sys/kernel/hostname"))
-            .unwrap_or_default();
-        Self {
-            name: name.trim().to_owned(),
-            addr,
-        }
-    }
-
-    pub fn validate(&self, key: EndpointId) -> Result<()> {
-        ensure!(
-            self.addr.id == key
-                && self.name != "local"
-                && !self.name.contains('@')
-                && format!("{}:test", self.name)
-                    .parse::<ratspace_client::Target>()
-                    .is_ok(),
-            "invalid device name or identity"
-        );
-        Ok(())
-    }
-}
+use ratspace_client::peer::Device;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Devices(pub BTreeMap<String, EndpointAddr>);
