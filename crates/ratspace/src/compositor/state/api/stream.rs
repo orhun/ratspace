@@ -2,6 +2,7 @@
 //! sampled when no remote or TUI viewer is connected.
 mod input;
 mod metadata;
+mod pacing;
 use super::{PaneId, Request, State};
 use crate::api::server::stream::{Command, Message, Sample};
 use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
@@ -30,7 +31,7 @@ pub(super) struct Peer {
     seen: FxHashMap<u64, Stamp>,
     pictures: FxHashMap<u64, Instant>,
     next_picture: Instant,
-    divisor: u16,
+    pacing: pacing::Pacing,
 }
 
 #[derive(PartialEq, Eq)]
@@ -123,7 +124,7 @@ impl State {
                 seen: FxHashMap::default(),
                 pictures: FxHashMap::default(),
                 next_picture: now,
-                divisor: 1,
+                pacing: Default::default(),
             }),
             Message::End => {
                 self.api.peers.retain(|p| p.id != cmd.id);
@@ -282,20 +283,25 @@ impl State {
                     Message::Ack(id) => {
                         peer.window.acknowledge(id);
                         if let Some(sent) = peer.pictures.remove(&id) {
-                            // Include capture, compression, transport and viewer processing.
-                            // Hysteresis prevents size oscillation on variable latency links.
-                            let elapsed = now.saturating_duration_since(sent).as_millis();
-                            if elapsed > 240 {
-                                peer.divisor = (peer.divisor * 2).min(4);
-                            } else if elapsed < 45 {
-                                peer.divisor = (peer.divisor / 2).max(1);
-                            }
+                            peer.pacing.feedback(now.saturating_duration_since(sent));
                         }
                     }
                     Message::Input(id, event)
                         if peer.caps & ratspace_protocol::INPUT != 0
                             && peer.view.panes.contains(&id) =>
                     {
+                        // Give interactive terminal updates a head start on congested links.
+                        if peer.pacing.divisor() > 1
+                            && peer.view.panes.len() > 1
+                            && !peer.pictures.contains_key(&id)
+                            && matches!(
+                                event,
+                                crossterm::event::Event::Key(_) | crossterm::event::Event::Paste(_)
+                            )
+                        {
+                            peer.next_picture =
+                                peer.next_picture.max(now + Duration::from_millis(32));
+                        }
                         match event {
                             crossterm::event::Event::Resize(w, h) => {
                                 if w > 0
@@ -463,8 +469,8 @@ impl State {
                 .try_send(Sample::Picture(
                     n,
                     img,
-                    peer.view.max_width / peer.divisor,
-                    peer.view.max_height / peer.divisor,
+                    peer.view.max_width / peer.pacing.divisor(),
+                    peer.view.max_height / peer.pacing.divisor(),
                 ))
                 .is_ok()
         {
@@ -510,8 +516,7 @@ impl State {
             }
             self.api.capture = Some(super::capture::Capture::viewer(surface.clone(), peer.id, n));
             peer.pictures.insert(n, now);
-            peer.next_picture =
-                now + Duration::from_millis(if peer.view.max_width < 512 { 65 } else { 32 });
+            peer.next_picture = now + peer.pacing.interval(peer.view.max_width < 512);
             peer.seen.insert(n, stamp);
             self.request_redraw();
             return;
