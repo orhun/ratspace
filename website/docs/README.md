@@ -101,7 +101,7 @@ Change to a project directory. The default [shortcuts](key-bindings.md) use <kbd
 1. Run `firefox`. Use <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> to switch between Firefox and its shell in the same pane.
 2. Press <kbd>Super</kbd>+<kbd>N</kbd> to open a terminal beside Firefox.
 3. Press <kbd>Super</kbd>+<kbd>C</kbd> and choose [Explorer](components.md#explorer). Select a project file and press <kbd>p</kbd> to preview it.
-4. Press <kbd>Super</kbd>+<kbd>Space</kbd> to see your panes on a canvas. Drag a pane by its title. Press the shortcut again to return to tiles.
+4. Press <kbd>Super</kbd>+<kbd>Space</kbd> to zoom out. Each tab is a group of panes on the same canvas. Drag a pane by its title or press <kbd>Super</kbd>+<kbd>1</kbd> to focus the first tab.
 
 <div id="walkthrough">
 

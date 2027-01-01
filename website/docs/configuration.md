@@ -23,6 +23,8 @@ test -e "$config" || curl -fsSL --create-dirs --remove-on-error \
 
 ## Shortcuts
 
+In `ratspace config`, **Workspace** covers tabs and panes. **Canvas** covers zooming, organizing and connecting panes. If you reuse a shortcut, the workspace binding takes priority while a tab fills the screen.
+
 The default leader is <kbd>Super</kbd>. To use a different key, change `leader` under `[bindings.multiplexer]`, `[bindings.space]`, `[bindings.move]` and `[bindings.resize]`.
 
 A `keys` list replaces all shortcuts in that section. Copy the [default bindings](../../crates/ratspace/config/ratspace.toml) before editing them. Run `ratspace reload` to apply your changes.
@@ -283,4 +285,4 @@ pane_opacity = 0.8
 background_image = "~/Pictures/space.jpg"
 ```
 
-`pane_opacity` ranges from `0.0` (transparent) to `1.0` (opaque). It only affects the multiplexer. Remove the Space wallpaper to restore the starfield. Relative paths start at the config directory.
+`pane_opacity` ranges from `0.0` (transparent) to `1.0` (opaque). It only affects focused tabs. Remove the Space wallpaper to restore the starfield. Relative paths start at the config directory.

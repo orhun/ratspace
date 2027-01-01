@@ -15,7 +15,7 @@ In a Git project, connect **Explorer → Diff**. Select a modified file in Explo
 
 Press <kbd>Super</kbd>+<kbd>C</kbd> to open the picker over your workspace. Browse with the arrows or search with <kbd>/</kbd>.
 
-Press <kbd>Enter</kbd> to open a pane or <kbd>Shift</kbd>+<kbd>Enter</kbd> for a popup. To run independently of the current pane, press <kbd>Space</kbd> to clear **Link pane** before opening.
+Press <kbd>Enter</kbd> to open a pane or <kbd>Shift</kbd>+<kbd>Enter</kbd> for a popup. On the canvas, tools such as Runner grow as output arrives. Resize one by hand to keep that size. To run independently of the current pane, press <kbd>Space</kbd> to clear **Link pane** before opening.
 
 In components that support it, press <kbd>c</kbd> to collapse the pane to a live summary and <kbd>e</kbd> to expand it.
 
@@ -24,9 +24,9 @@ In components that support it, press <kbd>c</kbd> to collapse the pane to a live
 
 ## Connect panes
 
-In Space (<kbd>Super</kbd>+<kbd>Space</kbd>), drag **⊕** from sender to receiver. Drag from an unconnected local pane or a [Spacebar widget](#connect-spacebar) to empty Space to choose a component. A yellow marker follows each update. Click **⊖**, then a new pane to reconnect or empty space to disconnect.
+Zoom out with <kbd>Super</kbd>+<kbd>Space</kbd>. Drag **⊕** from sender to receiver. Drag from an unconnected local pane or a [Spacebar widget](#connect-spacebar) to empty Space to choose a component. A yellow marker follows each update. Click **⊖**, then a new pane to reconnect or empty space to disconnect.
 
-From a focused pane, press <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>. Use the arrows or <kbd>j</kbd>/<kbd>k</kbd> to select a connection. Press <kbd>Enter</kbd> to connect **⊕**, <kbd>Delete</kbd> to disconnect **⊖** or <kbd>Esc</kbd> to cancel.
+For keyboard control, press <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> on any pane. Ratspace zooms out for you. Use the arrows or <kbd>j</kbd>/<kbd>k</kbd> to select a connection. Press <kbd>Enter</kbd> to connect **⊕**, <kbd>Delete</kbd> to disconnect **⊖** or <kbd>Esc</kbd> to cancel.
 
 </section>
 </div>
@@ -256,7 +256,7 @@ Inspired by [latuicon](https://github.com/coko7/latuicon).
 
 Run a command when your battery level changes.
 
-1. Open [Runner](#runner) and switch to Space.
+1. Open [Runner](#runner) and zoom out.
 2. Drag the battery icon from [Spacebar](configuration.md#status-bar) onto Runner.
 3. Type `echo "Battery at $RATSPACE_PERCENT%"` and press <kbd>Ctrl</kbd>+<kbd>A</kbd> to enable auto-run.
 

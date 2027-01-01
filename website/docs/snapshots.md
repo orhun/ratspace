@@ -2,7 +2,7 @@
 
 A snapshot saves a group of panes you can recreate in a new tab. To keep programs running, [detach from your session](sessions.md).
 
-1. In Space (<kbd>Super</kbd>+<kbd>Space</kbd>), press <kbd>Super</kbd>+<kbd>S</kbd>.
+1. Press <kbd>Super</kbd>+<kbd>S</kbd>. Ratspace zooms out if needed.
 2. Draw one rectangle that includes the **centers** of the panes you want.
 3. Name the snapshot or keep the suggested name. <kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels.
 

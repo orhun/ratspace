@@ -12,12 +12,12 @@ Hold <kbd>Super</kbd> with the keys below unless the table shows the full shortc
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> | Open a shell in your home directory on that remote |
 | <kbd>Q</kbd> or <kbd>Shift</kbd> + <kbd>Q</kbd> | Close the pane |
 | <kbd>J</kbd> | Window Jump across all tabs. Press a letter or click a preview. Use arrows to change pages and <kbd>Esc</kbd> to cancel. |
-| <kbd>H</kbd> / <kbd>L</kbd> | Previous or next pane. In Space, cycle across tabs. |
-| <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Focus the pane in that direction. In Space, pan the view. |
+| <kbd>H</kbd> / <kbd>L</kbd> | Previous or next pane. Zoom out to cycle across tabs. |
+| <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Focus the pane in that direction. When zoomed out, pan the canvas. |
 | <kbd>M</kbd> / <kbd>R</kbd> | Move or resize with arrows. <kbd>Enter</kbd> finishes. |
 | <kbd>&#92;</kbd> | Cycle through Split, Master stack, Grid and Scrolling |
 | <kbd>F</kbd> | Float a pane or return it to the tiles |
-| <kbd>Z</kbd> | Toggle fullscreen for the focused pane in either view |
+| <kbd>Z</kbd> | Toggle fullscreen for the focused pane |
 | <kbd>Shift</kbd> + <kbd>Enter</kbd> | Switch between an app and its shell |
 | <kbd>W</kbd> | Close the app |
 
@@ -36,10 +36,15 @@ Hold <kbd>Super</kbd> with the keys below unless the table shows the full shortc
 
 ## Space
 
+Each tab fills the screen while you work. Zoom out to see the groups together. Drag a pane clear of its group to give it a tab of its own. Drop it onto another group to tile it there.
+
+Hold <kbd>Super</kbd> and drag with the right mouse button across a tile. A vertical stroke splits it side by side. A horizontal stroke stacks the panes. When zoomed out, the same gesture resizes a pane.
+
 | Key | Action |
 | --- | --- |
-| <kbd>Space</kbd> | Toggle Space |
-| <kbd>Ctrl</kbd> + <kbd>=</kbd> / <kbd>Ctrl</kbd> + <kbd>-</kbd> | Zoom in or out |
+| <kbd>Space</kbd> | Zoom out or focus the selected tab |
+| <kbd>Backspace</kbd> / <kbd>Shift</kbd> + <kbd>Backspace</kbd> | Go back or forward through recent panes |
+| <kbd>Ctrl</kbd> + <kbd>=</kbd> / <kbd>Ctrl</kbd> + <kbd>-</kbd> | Zoom in or out in steps. At full size, an intact tab fills the screen. |
 | <kbd>Ctrl</kbd> + <kbd>Home</kbd> | Reset the view to the focused pane |
 | <kbd>Shift</kbd> + <kbd>C</kbd> | [Connect or disconnect panes](components.md#connect-panes) with the keyboard |
 | <kbd>Shift</kbd> + <kbd>F</kbd> | Fit the connected workflow or restore the previous view |
