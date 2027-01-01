@@ -28,14 +28,33 @@ mod tools;
 mod tour;
 mod view;
 
-/// Add space at each split without changing the size of the terminal screens.
+/// Project the live split tree without changing the size of any terminal.
 fn spaced_tabs(mux: &Multiplexer, area: Rect) -> Vec<(usize, Vec<(PaneId, Rect)>)> {
     mux.space_tabs(area)
         .into_iter()
         .map(|(tab, mut panes)| {
-            // The same split tree owns both the focused and zoomed-out rectangles.
-            // A fully imported group keeps the host's explicit canvas positions.
-            imported_layout(mux, &mut panes);
+            // Each facing edge needs its own connector cell. Leave plain
+            // terminals flush and preserve the geometry of imported groups.
+            if !imported_layout(mux, &mut panes)
+                && panes.len() > 1
+                && panes
+                    .iter()
+                    .any(|(id, _)| mux.pane(*id).is_some_and(|p| p.component_name().is_some()))
+            {
+                let mut splits = Vec::with_capacity(panes.len());
+                for horizontal in [true, false] {
+                    let axis = |rect: &Rect| if horizontal { rect.x } else { rect.y };
+                    splits.clear();
+                    splits.extend(panes.iter().map(|(_, rect)| axis(rect)).filter(|&n| n > 0));
+                    splits.sort_unstable();
+                    splits.dedup();
+                    for (_, rect) in &mut panes {
+                        let n = splits.partition_point(|&v| v <= axis(rect)) as u16;
+                        let pos = if horizontal { &mut rect.x } else { &mut rect.y };
+                        *pos = pos.saturating_add(n.saturating_mul(2));
+                    }
+                }
+            }
             (tab, panes)
         })
         .collect()
