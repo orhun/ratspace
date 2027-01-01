@@ -103,7 +103,7 @@ pub(super) fn serve(mut socket: UnixStream, tx: DispatchSender) -> Result<()> {
                 done: None,
             }));
         })?;
-    let result = write(&socket, rx, &tx, id);
+    let result = write(&socket, rx, &tx, id, caps);
     let _ = socket.shutdown(Shutdown::Both);
     let _ = worker.join();
     result
@@ -198,11 +198,14 @@ fn write(
     rx: mpsc::Receiver<Sample>,
     tx: &DispatchSender,
     id: u64,
+    caps: u32,
 ) -> Result<()> {
+    let mut last_picture = None;
     let mut out = BufWriter::new(socket);
     let mut grids: FxHashMap<u64, Encoder> = FxHashMap::default();
     let mut links = FxHashMap::default();
     for sample in rx {
+        let is_picture = caps & wire::PICTURE_PATCHES != 0 && matches!(sample, Sample::Picture(..));
         let (pane, mut grid, image, targets) = match sample {
             Sample::Source(packet) => {
                 packet.write(&mut out)?;
@@ -250,7 +253,11 @@ fn write(
         grids
             .entry(pane)
             .or_default()
-            .send(&mut bytes, &mut grid)
+            .send_frame(
+                &mut bytes,
+                &mut grid,
+                is_picture && last_picture == Some(pane),
+            )
             .context("encode pane cells")?;
         // Change targets atomically with the next delta. OSC 8 destinations
         // can also change without changing any visible cells.
@@ -270,7 +277,16 @@ fn write(
         if bytes.is_empty() {
             dispatch(tx, id, Message::Ack(pane))?
         } else {
-            Packet::new(Kind::Grid, pane, bytes).write(&mut out)?;
+            let kind = if is_picture {
+                last_picture = Some(pane);
+                Kind::Picture
+            } else {
+                if last_picture == Some(pane) {
+                    last_picture = None;
+                }
+                Kind::Grid
+            };
+            Packet::new(kind, pane, bytes).write(&mut out)?;
         }
     }
     Ok(())

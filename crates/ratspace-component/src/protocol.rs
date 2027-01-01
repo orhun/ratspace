@@ -156,6 +156,16 @@ impl Encoder {
     }
 
     pub fn send(&mut self, out: &mut impl Write, next: &mut Buffer) -> io::Result<()> {
+        self.send_frame(out, next, false)
+    }
+
+    /// The caller must guarantee the viewer has the preceding picture for this pane.
+    pub fn send_frame(
+        &mut self,
+        out: &mut impl Write,
+        next: &mut Buffer,
+        patches: bool,
+    ) -> io::Result<()> {
         let Rect { width, height, .. } = next.area;
         area(width, height)?;
         let reset = self.previous.area != next.area;
@@ -223,7 +233,22 @@ impl Encoder {
             ] {
                 packet.extend(n.to_le_bytes());
             }
-            packet.extend_from_slice(&im.pixels);
+            // Compare whole scanlines with memcmp. Motion near either edge
+            // falls back to the existing full frame without building a diff.
+            if patches
+                && !reset
+                && let Some(old) = self.image.as_ref()
+                && old.width == im.width
+                && old.height == im.height
+                && let Some((start, end)) = changed_rows(old, im)
+            {
+                packet[4] |= 32;
+                packet.extend((start as u32).to_le_bytes());
+                packet.extend(((end - start) as u32).to_le_bytes());
+                packet.extend_from_slice(&im.pixels[start..end]);
+            } else {
+                packet.extend_from_slice(&im.pixels);
+            }
         }
         self.image = image;
         let mut i = 0;
@@ -308,6 +333,30 @@ impl Update {
 }
 
 pub fn read_frame(reader: &mut impl Read, scratch: &mut Vec<u8>) -> io::Result<Update> {
+    read_picture(reader, scratch, None)
+}
+
+fn changed_rows(old: &Image, new: &Image) -> Option<(usize, usize)> {
+    let pitch = usize::from(new.width) * 4;
+    let mut rows = old
+        .pixels
+        .chunks_exact(pitch)
+        .zip(new.pixels.chunks_exact(pitch));
+    let Some(top) = rows.position(|(a, b)| a != b) else {
+        return Some((0, 0));
+    };
+    let bottom = rows
+        .rposition(|(a, b)| a != b)
+        .map_or(top + 1, |i| top + i + 2);
+    ((bottom - top) * pitch + 8 < new.pixels.len()).then_some((top * pitch, bottom * pitch))
+}
+
+/// Apply a negotiated picture patch to the last frame on the same connection.
+pub fn read_picture(
+    reader: &mut impl Read,
+    scratch: &mut Vec<u8>,
+    base: Option<&Image>,
+) -> io::Result<Update> {
     let mut prefix = [0; 4];
     reader.read_exact(&mut prefix)?;
     let len = u32::from_le_bytes(prefix) as usize;
@@ -350,7 +399,7 @@ pub fn read_frame(reader: &mut impl Read, scratch: &mut Vec<u8>) -> io::Result<U
     let image = match flags & !25 {
         0 => None,
         4 => Some(None),
-        2 => {
+        2 | 34 => {
             let mut field = || take::<2>(&mut data).map(u16::from_le_bytes);
             let rect = Rect::new(field()?, field()?, field()?, field()?);
             let (width, height) = (field()?, field()?);
@@ -358,14 +407,37 @@ pub fn read_frame(reader: &mut impl Read, scratch: &mut Vec<u8>) -> io::Result<U
             if len > 6 * 1024 * 1024 {
                 return Err(ErrorKind::InvalidData.into());
             }
-            let pixels = data
-                .split_off(..len as usize)
-                .ok_or(ErrorKind::InvalidData)?;
+            let pixels = if flags & 32 != 0 {
+                let base = base
+                    .filter(|im| {
+                        im.width == width
+                            && im.height == height
+                            && im.pixels.len() == len as usize
+                            && flags & 1 == 0
+                    })
+                    .ok_or(ErrorKind::InvalidData)?;
+                let start = u32::from_le_bytes(take(&mut data)?) as usize;
+                let count = u32::from_le_bytes(take(&mut data)?) as usize;
+                let end = start
+                    .checked_add(count)
+                    .filter(|end| *end <= len as usize)
+                    .ok_or(ErrorKind::InvalidData)?;
+                let patch = data.split_off(..count).ok_or(ErrorKind::InvalidData)?;
+                let mut pixels = base.pixels.clone();
+                if count > 0 {
+                    std::sync::Arc::make_mut(&mut pixels)[start..end].copy_from_slice(patch);
+                }
+                pixels
+            } else {
+                data.split_off(..len as usize)
+                    .ok_or(ErrorKind::InvalidData)?
+                    .into()
+            };
             let im = Image {
                 area: rect,
                 width,
                 height,
-                pixels: pixels.into(),
+                pixels,
             };
             if !im.valid(area) {
                 return Err(ErrorKind::InvalidData.into());

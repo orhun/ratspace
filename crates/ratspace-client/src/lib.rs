@@ -30,6 +30,7 @@ pub enum Change {
 #[derive(Default)]
 pub struct Decoder {
     scratch: Vec<u8>,
+    picture: Option<(u64, Image)>,
 }
 
 impl Decoder {
@@ -43,10 +44,28 @@ impl Decoder {
                 );
                 Change::Workspace(workspace)
             }
-            Kind::Grid => {
+            Kind::Picture | Kind::Grid => {
                 let mut bytes = packet.bytes.as_slice();
-                let update =
-                    ratspace_component::protocol::read_frame(&mut bytes, &mut self.scratch)?;
+                let update = if packet.kind == Kind::Picture {
+                    let base = self
+                        .picture
+                        .as_ref()
+                        .filter(|(p, _)| *p == packet.pane)
+                        .map(|(_, i)| i);
+                    let update = ratspace_component::protocol::read_picture(
+                        &mut bytes,
+                        &mut self.scratch,
+                        base,
+                    )?;
+                    self.picture = update
+                        .image
+                        .as_ref()
+                        .and_then(|i| i.clone())
+                        .map(|im| (packet.pane, im));
+                    update
+                } else {
+                    ratspace_component::protocol::read_frame(&mut bytes, &mut self.scratch)?
+                };
                 ensure!(bytes.is_empty(), "unexpected trailing cells");
                 Change::Grid(packet.pane, update)
             }

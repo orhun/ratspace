@@ -162,3 +162,43 @@ fn compact_is_an_independent_bounded_delta() {
     assert_eq!(send(None).as_deref(), Some(""));
     assert_eq!(send(None), None);
 }
+
+#[test]
+fn picture_patches_preserve_pixels_and_bound_weak_link_traffic() {
+    let mut enc = Encoder::default();
+    let area = Rect::new(0, 0, 128, 36);
+    let mut grid = Buffer::empty(area);
+    let mut base = None;
+    let mut bytes = Vec::new();
+    let mut total = 0;
+    for n in 0..30 {
+        let mut pixels = vec![200; 1280 * 720 * 4];
+        pixels[1280 * 4 * 300 + n] = 1;
+        draw_image(Image {
+            area,
+            width: 1280,
+            height: 720,
+            pixels: pixels.clone().into(),
+        });
+        bytes.clear();
+        grid.resize(area);
+        enc.send_frame(&mut bytes, &mut grid, true).unwrap();
+        total += bytes.len();
+        if n > 0 {
+            assert!(bytes.len() < 5300);
+            assert!(read_frame(&mut &bytes[..], &mut vec![]).is_err());
+            let mut bad = bytes.clone();
+            bad[21..25].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(read_picture(&mut &bad[..], &mut vec![], base.as_ref()).is_err());
+        }
+        let im = read_picture(&mut &bytes[..], &mut vec![], base.as_ref())
+            .unwrap()
+            .image
+            .unwrap()
+            .unwrap();
+        assert_eq!(&*im.pixels, pixels);
+        base = Some(im);
+    }
+    assert!(total < 4_000_000);
+    eprintln!("30 picture frames {total} bytes before compression");
+}

@@ -31,7 +31,9 @@ pub const LATENCY: u32 = 1024;
 pub const SPAWN_HOME: u32 = 4096;
 /// Open a shell at the host Explorer's current selection.
 pub const SPAWN_EXPLORER: u32 = 8192;
+pub const PICTURE_PATCHES: u32 = 16384;
 pub const CAPABILITIES: u32 = CELLS
+    | PICTURE_PATCHES
     | GRAPHICS
     | INPUT
     | PORTS
@@ -91,6 +93,7 @@ pub enum Kind {
     SourceCredit = 16,
     Ping = 17,
     File = 18,
+    Picture = 19,
 }
 
 impl Kind {
@@ -115,6 +118,7 @@ impl Kind {
             16 => SourceCredit,
             17 => Ping,
             18 => File,
+            19 => Picture,
             _ => return Err(ErrorKind::InvalidData.into()),
         })
     }
@@ -122,7 +126,7 @@ impl Kind {
     /// Maximum uncompressed payload accepted by the wire codec.
     pub fn limit(self) -> usize {
         match self {
-            Self::Grid | Self::Terminal => MAX_FRAME,
+            Self::Picture | Self::Grid | Self::Terminal => MAX_FRAME,
             Self::Ping | Self::Ack | Self::Close => 0,
             Self::Subscribe | Self::Component | Self::Source => 4096,
             Self::File => 128 * 1024,

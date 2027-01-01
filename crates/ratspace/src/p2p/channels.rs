@@ -45,6 +45,8 @@ pub(super) async fn publish(
             } else if data[0] == Kind::SourceReply as u8 {
                 // A large file read should yield to terminal and control traffic.
                 lane = 1;
+            } else if data[0] == Kind::Picture as u8 {
+                lane = 2;
             } else if data[0] == Kind::Grid as u8 {
                 let id = u64::from_le_bytes(data[1..9].try_into().unwrap());
                 if let Some(pane) = workspace
