@@ -1,11 +1,13 @@
 //! Version 2 uses JSON lines for input and length-prefixed binary updates for display.
 //! A reset starts with blank cells. Other updates depend on the previous update in order.
+#[cfg(feature = "sdk")]
 use crossterm::event::Event;
-use ratatui::{
+use ratatui_core::{
     buffer::{Buffer, Cell},
     layout::Rect,
     style::{Color, Modifier},
 };
+#[cfg(feature = "sdk")]
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind, Read, Write};
 
@@ -28,6 +30,7 @@ pub fn compact_line(mut text: String) -> String {
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 
+#[cfg(feature = "sdk")]
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Restore(serde_json::Value),
