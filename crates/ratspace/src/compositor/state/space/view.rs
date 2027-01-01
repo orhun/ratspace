@@ -6,6 +6,39 @@ use std::time::Instant;
 use super::super::{Animation, State};
 use super::{SpaceItem, Target, spaced_tabs, tab_grid_position};
 
+type Bounds = (f64, f64, f64, f64);
+
+/// Auto-fit nearby groups. Fitting every distant pane would make text
+/// illegible and allocate a huge grid on HiDPI outputs. Users can still
+/// zoom out further deliberately.
+fn overview_bounds(world: Bounds, group: Bounds, focus: Bounds, size: (u16, u16)) -> Bounds {
+    let (w, h) = (f64::from(size.0), f64::from(size.1));
+    let fits = |b: Bounds| b.2 - b.0 <= 2.5 * w && b.3 - b.1 <= 2.5 * h;
+    if fits(world) {
+        return world;
+    }
+    let b = if fits(group) { group } else { focus };
+    let axis = |min: f64, max: f64, start: f64, end: f64, span: f64| {
+        let span = span.min(max - min);
+        let x = ((start + end - span) * 0.5).max(min).min(max - span);
+        (x, x + span)
+    };
+    let (x, right) = axis(world.0, world.2, b.0, b.2, 2. * w + 16.);
+    let (y, bottom) = axis(world.1, world.3, b.1, b.3, 2. * h + 8.);
+    (x, y, right, bottom)
+}
+
+fn intersects(
+    (left, top): (f64, f64),
+    (cols, rows): (u16, u16),
+    (x, y, w, h): (f64, f64, u16, u16),
+) -> bool {
+    x < left + f64::from(cols)
+        && y < top + f64::from(rows)
+        && x + f64::from(w) > left
+        && y + f64::from(h) > top
+}
+
 impl State {
     pub(in crate::compositor::state) fn ensure_overview(&mut self) -> bool {
         if self.idle() || self.space.transition.is_some_and(|(_, exiting)| exiting) {
@@ -165,7 +198,12 @@ impl State {
             } else if let Some(saved) = self.space.saved_camera {
                 saved
             } else {
-                let all = overview.unwrap_or(bounds);
+                let all = overview_bounds(
+                    overview.unwrap_or(bounds),
+                    bounds,
+                    view_bounds,
+                    (mux_cols, mux_rows),
+                );
                 (
                     ((all.0 + all.2) * 0.5, (all.1 + all.3) * 0.5),
                     self.fit_space_bounds(all, font * 0.9)?,
@@ -226,6 +264,17 @@ impl State {
                         rect.width.max(1),
                         rect.height.max(1),
                     ));
+                    // Offscreen groups stay offscreen for the entire animation.
+                    let from = if !visible.contains(&id)
+                        && !intersects(
+                            (self.space.x, self.space.y),
+                            (space_cols, space_rows),
+                            (x, y, width, height),
+                        ) {
+                        (x, y, width, height)
+                    } else {
+                        from
+                    };
                     let item = SpaceItem {
                         target: target.clone(),
                         x,
@@ -333,7 +382,11 @@ impl State {
                     item.y = self.space.y + f64::from(rect.y);
                     item.width = rect.width.max(1);
                     item.height = rect.height.max(1);
-                } else {
+                } else if intersects(
+                    (self.space.x, self.space.y),
+                    (cols, rows),
+                    (item.x, item.y, item.width, item.height),
+                ) {
                     item.x = self.space.x + f64::from(cols) / 2.0;
                     item.y = self.space.y + f64::from(rows) / 2.0;
                     item.width = 1;
@@ -465,4 +518,18 @@ impl State {
         }
         Ok(())
     }
+}
+
+#[test]
+fn first_zoom_keeps_nearby_groups_readable_even_with_a_distant_pane() {
+    let world = (0., 0., 30000., 30000.);
+    let group = (0., 0., 120., 40.);
+    let bounds = overview_bounds(world, group, group, (120, 40));
+    assert_eq!(bounds, (0., 0., 256., 88.));
+    let last = (29880., 29960., 30000., 30000.);
+    assert_eq!(
+        overview_bounds(world, world, last, (120, 40)),
+        (29744., 29912., 30000., 30000.)
+    );
+    assert_eq!(overview_bounds(group, group, group, (120, 40)), group);
 }
