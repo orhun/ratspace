@@ -481,19 +481,8 @@ impl Multiplexer {
         true
     }
 
-    /// Apply space placement to pane ordering, moving a pane between tabs on a drop.
-    pub(crate) fn reorder_space(
-        &mut self,
-        source: PaneId,
-        destination: Option<PaneId>,
-        positions: &[(PaneId, f64, f64)],
-    ) {
-        if let Some(target) = destination
-            && !self.pinned(source)
-            && !self.pinned(target)
-        {
-            self.move_beside(source, target, SplitAxis::LeftRight);
-        }
+    /// Rebuild the current split tree from pane centers without changing groups.
+    pub(crate) fn reorder_space(&mut self, source: PaneId, positions: &[(PaneId, f64, f64)]) {
         for tab in &mut self.tabs {
             if !tab.layout.contains(source) {
                 continue;

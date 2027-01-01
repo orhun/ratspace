@@ -138,7 +138,11 @@ impl State {
                                     }
                                 } else if alignment.offset() != (0., 0.) {
                                     if group.is_empty() {
-                                        self.reorder_space_pane(&target);
+                                        if let Err(e) = self
+                                            .drop_pane_in_space(&target, self.space_point(location))
+                                        {
+                                            self.stop_with_error(e);
+                                        }
                                     } else {
                                         self.schedule_save();
                                     }

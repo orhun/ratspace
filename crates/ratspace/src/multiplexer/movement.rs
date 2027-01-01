@@ -85,7 +85,7 @@ impl Multiplexer {
     }
 
     /// Space drops and numbered shortcuts share the same transfer path.
-    pub(super) fn move_beside(&mut self, pane: PaneId, target: PaneId, axis: SplitAxis) -> bool {
+    pub(crate) fn move_beside(&mut self, pane: PaneId, target: PaneId, axis: SplitAxis) -> bool {
         let (Some(source), Some(dest)) = (self.tab_for_pane(pane), self.tab_for_pane(target))
         else {
             return false;

@@ -622,9 +622,6 @@ impl State {
         if self.space.visible {
             self.cancel_space_camera();
             self.space.pending_split = Some((active_id, id));
-            for item in &mut self.space.items {
-                item.moved = true;
-            }
         }
         if let Split::Component { launch, widget, .. } = split {
             crate::components::remember(launch.name);

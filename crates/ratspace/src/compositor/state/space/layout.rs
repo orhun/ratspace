@@ -8,6 +8,100 @@ use super::{HEIGHT, SpaceItem, Target, WIDTH, spaced_tabs, tab_grid_position};
 use crate::multiplexer::{Pane, PaneId, SplitAxis};
 
 impl State {
+    /// Change membership only on release. Passing over another group while
+    /// dragging, or nudging a tile with the keyboard, must never move a tab.
+    pub(in crate::compositor::state) fn drop_pane_in_space(
+        &mut self,
+        target: &Target,
+        at: (f64, f64),
+    ) -> Result<()> {
+        let source = match target {
+            Target::Terminal(id) => Some(*id),
+            Target::App(s) => self.window_pane_id(s),
+        };
+        let (Some(id), Some(mux)) = (source, &self.multiplexer) else {
+            return Ok(());
+        };
+        if mux.pinned(id) || mux.popup_size(id).is_some() {
+            return Ok(());
+        }
+        let Some(tile) = self.space.item(&Target::Terminal(id)) else {
+            return Ok(());
+        };
+        let group = mux.tab_for_pane(id);
+        let mut clear = true;
+        let mut destination = None;
+        for other in self.space.items.iter().rev() {
+            let Target::Terminal(neighbor) = other.target else {
+                continue;
+            };
+            if id == neighbor || mux.popup_size(neighbor).is_some() {
+                continue;
+            }
+            let end = (
+                other.x + f64::from(other.width),
+                other.y + f64::from(other.height),
+            );
+            if (other.x..end.0).contains(&at.0)
+                && (other.y..end.1).contains(&at.1)
+                && !mux.pinned(neighbor)
+            {
+                destination = Some(neighbor);
+                break;
+            }
+            if tile.x < end.0 + 8.
+                && tile.y < end.1 + 4.
+                && tile.x + f64::from(tile.width) + 8. > other.x
+                && tile.y + f64::from(tile.height) + 4. > other.y
+            {
+                clear = false;
+            }
+        }
+        let mux = self.multiplexer.as_mut().unwrap();
+        let changed = if let Some(other) = destination.filter(|p| mux.tab_for_pane(*p) != group) {
+            mux.move_beside(id, other, SplitAxis::LeftRight)
+        } else if clear && destination.is_none() && mux.active_tab_pane_ids().len() > 1 {
+            mux.move_to_tab(
+                id,
+                mux.next_tab_number(),
+                self.space.layout_size,
+                self.output_size,
+            )
+        } else {
+            false
+        };
+        if changed {
+            mux.select_pane_anywhere(id);
+            if destination.is_none() {
+                // Keep the remaining tiles where the user left them. Expanding
+                // the source group here could cover the newly detached pane.
+                for item in &mut self.space.items {
+                    if let Target::Terminal(pane) = item.target
+                        && mux.tab_for_pane(pane) == group
+                    {
+                        item.moved = true;
+                    }
+                }
+            } else {
+                // Retile at the destination. An independent pane keeps its drop position.
+                for item in &mut self.space.items {
+                    if let Target::Terminal(pane) = item.target
+                        && mux.tab_for_pane(pane) == mux.tab_for_pane(id)
+                    {
+                        item.moved = false;
+                    }
+                }
+            }
+            self.sync_space_layout();
+            self.update_space_placements(true)?;
+            self.follow_space_pane();
+        } else {
+            self.reorder_space_pane(target);
+        }
+        self.schedule_save();
+        Ok(())
+    }
+
     /// Reflect a space pane drop in its tab's multiplexer split tree.
     pub(in crate::compositor::state) fn reorder_space_pane(&mut self, target: &Target) {
         let source = match target {
@@ -16,40 +110,6 @@ impl State {
         };
         let Some(source) = source else { return };
         let (cw, ch) = self.space_cell_size().unwrap_or((1.0, 1.0));
-        let destination = self
-            .space
-            .item(&Target::Terminal(source))
-            .and_then(|source_item| {
-                let mux = self.multiplexer.as_ref()?;
-                let source_tab = mux.tab_for_pane(source)?;
-                let nearest = self
-                    .space
-                    .items
-                    .iter()
-                    .filter_map(|item| {
-                        let Target::Terminal(id) = item.target else {
-                            return None;
-                        };
-                        if id == source {
-                            return None;
-                        }
-                        let dx = (source_item.x - item.x - f64::from(item.width))
-                            .max(item.x - source_item.x - f64::from(source_item.width))
-                            .max(0.0)
-                            * cw;
-                        let dy = (source_item.y - item.y - f64::from(item.height))
-                            .max(item.y - source_item.y - f64::from(source_item.height))
-                            .max(0.0)
-                            * ch;
-                        Some((id, dx.hypot(dy)))
-                    })
-                    .min_by(|a, b| a.1.total_cmp(&b.1))?;
-                let threshold = (f64::from(source_item.width) * cw)
-                    .min(f64::from(source_item.height) * ch)
-                    * 0.75;
-                (nearest.1 <= threshold && mux.tab_for_pane(nearest.0) != Some(source_tab))
-                    .then_some(nearest.0)
-            });
         let positions: Vec<_> = self
             .space
             .items
@@ -66,7 +126,7 @@ impl State {
             })
             .collect();
         if let Some(mux) = &mut self.multiplexer {
-            mux.reorder_space(source, destination, &positions);
+            mux.reorder_space(source, &positions);
             mux.select_pane_anywhere(source);
         }
     }
@@ -331,7 +391,12 @@ impl State {
         {
             self.space.pending_split = None;
         }
-        let placing = self.space.pending_split.is_some();
+        let placing = self.space.pending_split.and_then(|(_, id)| {
+            mux.popup_size(id)
+                .is_none()
+                .then(|| mux.tab_for_pane(id))
+                .flatten()
+        });
         let mut items = Vec::new();
         for (tab, panes) in tabs {
             let (base, base_y) =
@@ -367,13 +432,16 @@ impl State {
             }
         }
         for item in &mut items {
-            if let Target::Terminal(_) = item.target
+            if let Target::Terminal(id) = item.target
                 && let Some(&index) = order.get(&item.target)
-                && (self.space.items[index].moved || closing || placing)
+                && (self.space.items[index].moved
+                    || closing
+                    || placing.is_some_and(|group| mux.tab_for_pane(id) == Some(group)))
             {
                 let old = &self.space.items[index];
                 (item.x, item.y, item.width, item.height) = (old.x, old.y, old.width, old.height);
-                item.moved = old.moved || placing;
+                item.moved =
+                    old.moved || placing.is_some_and(|group| mux.tab_for_pane(id) == Some(group));
             }
         }
         for (surface, pane) in &self.window_panes {
