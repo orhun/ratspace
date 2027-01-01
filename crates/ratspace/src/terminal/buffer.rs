@@ -34,7 +34,12 @@ pub(crate) fn render_clipped(
         .saturating_sub(terminal.scroll_offset());
     let first_row = (top - y) as usize;
     let first_col = (left - x) as usize;
+    // A zoomed-out workspace often contains many mostly empty terminals.
+    // Leave cleared cells alone unless selection, links or styling affect them.
+    let plain =
+        !reverse && terminal.selection.is_none() && terminal.vi.is_none() && urls.is_empty();
     for (dest_y, row) in (top..bottom).zip(screen.rows().skip(start + first_row)) {
+        let skip_blanks = plain && !row.has_links();
         let y_abs = start + (dest_y - y) as usize;
         let mut next = urls.partition_point(|url| url.end < (y_abs, first_col as u16));
         for (dest_x, cell) in (left..right).zip(row.cells().skip(first_col)) {
@@ -42,6 +47,13 @@ pub(crate) fn render_clipped(
                 continue;
             }
             let attributes = cell.attributes();
+            if skip_blanks
+                && cell.contents().is_empty()
+                && attributes == Attributes::default()
+                && buffer[(dest_x as u16, dest_y as u16)] == ratatui::buffer::Cell::EMPTY
+            {
+                continue;
+            }
             let symbol = if attributes.hidden() {
                 " "
             } else {
@@ -181,6 +193,20 @@ mod tests {
         let empty = frame(0, " ");
         frame(1, "🟡");
         assert!(frame(-1, " ") == empty, "emoji left pixels behind");
+    }
+
+    #[test]
+    fn blank_cells_preserve_color_and_selection_and_clear_stale_contents() {
+        let mut term = Terminal::new(8, 2).unwrap();
+        term.process_output(b"\x1b[41m\x1b[K\x1b[0m").unwrap();
+        let mut cells = RatatuiBuffer::empty(Rect::new(0, 0, 8, 2));
+        cells[(3, 1)].set_symbol("x");
+        render_clipped(&term, (0, 0), (8, 2), &mut cells);
+        assert_eq!(cells[(0, 0)].bg, Color::Indexed(1));
+        assert_eq!(cells[(3, 1)].symbol(), " ");
+        term.selection = Some(Selection::new((1, 0), (1, 2)));
+        render_clipped(&term, (0, 0), (8, 2), &mut cells);
+        assert!(cells[(1, 1)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]

@@ -79,9 +79,10 @@ impl Palette {
         rows: &[u16],
         reset_background: Color,
     ) {
+        let stride = usize::from(cells.area.width);
         for &row in rows {
-            for col in 0..cells.area.width {
-                let cell = &mut cells[(col, row)];
+            let start = usize::from(row - cells.area.y) * stride;
+            for cell in &mut cells.content[start..start + stride] {
                 let mut foreground = self.resolve_color(cell.fg, self.foreground);
                 cell.bg = self.resolve_color(cell.bg, reset_background);
                 if cell.modifier.contains(Modifier::DIM) {
