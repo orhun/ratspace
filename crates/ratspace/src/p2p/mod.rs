@@ -111,7 +111,7 @@ pub fn manage(value: Value, json_output: bool) -> Result<()> {
 }
 
 /// Read locally paired identities without starting the network service.
-pub fn devices() -> Result<Vec<(String, String)>> {
+pub fn devices() -> Result<Vec<(String, String, bool)>> {
     let Some(state) = dirs::state_dir() else {
         return Ok(vec![]);
     };
@@ -121,6 +121,6 @@ pub fn devices() -> Result<Vec<(String, String)>> {
     Ok(store::Devices::load()?
         .0
         .into_iter()
-        .map(|(name, addr)| (name, addr.id.to_string()))
+        .map(|(name, addr)| (name, addr.addr().id.to_string(), addr.inbound()))
         .collect())
 }

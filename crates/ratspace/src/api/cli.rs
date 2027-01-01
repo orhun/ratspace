@@ -75,7 +75,12 @@ pub(crate) enum Command {
     Pair,
     /// Trust a device using its invitation.
     #[cfg(feature = "p2p")]
-    Join { invitation: String },
+    Join {
+        invitation: String,
+        /// Connect to the inviting device without giving it access to this machine.
+        #[arg(long)]
+        one_way: bool,
+    },
     /// List paired devices or revoke a machine's access.
     #[cfg(feature = "p2p")]
     Devices {
@@ -462,8 +467,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         #[cfg(feature = "p2p")]
         Command::Pair => return crate::p2p::manage(json!({"cmd":"pair"}), json_output),
         #[cfg(feature = "p2p")]
-        Command::Join { invitation } => {
-            return crate::p2p::manage(json!({"cmd":"join","ticket":invitation}), json_output);
+        Command::Join {
+            invitation,
+            one_way,
+        } => {
+            let cmd = if one_way { "join-outbound" } else { "join" };
+            return crate::p2p::manage(json!({"cmd":cmd,"ticket":invitation}), json_output);
         }
         #[cfg(feature = "p2p")]
         Command::Devices { revoke: None } => return remotes::devices(json_output),

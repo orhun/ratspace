@@ -64,14 +64,22 @@ pub(super) fn devices(json: bool) -> Result<()> {
     if json {
         let rows: Vec<_> = devices
             .iter()
-            .map(|(name, id)| serde_json::json!({"name":name, "id":id}))
+            .map(|(name, id, inbound)| serde_json::json!({"name":name, "id":id, "inbound":inbound}))
             .collect();
         println!("{}", serde_json::to_string(&rows)?);
         return Ok(());
     }
-    let mut table = Listing::new(["Paired device", "Device ID"]);
-    for (name, id) in devices {
-        table.row([&name, &id]);
+    let mut table = Listing::new(["Paired device", "Device ID", "Access"]);
+    for (name, id, inbound) in devices {
+        table.row([
+            name.as_str(),
+            id.as_str(),
+            if inbound {
+                "Both directions"
+            } else {
+                "Outbound only"
+            },
+        ]);
     }
     table.print("No paired devices. Run ratspace pair to invite one.")
 }

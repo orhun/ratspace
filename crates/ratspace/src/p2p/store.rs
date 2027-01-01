@@ -46,8 +46,28 @@ pub(super) fn identity() -> Result<SecretKey> {
 
 use ratspace_client::peer::Device;
 
+// Keep the legacy address format for mutual peers. Older hosts cannot
+// misread a restricted record as a grant of inbound access.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Peer {
+    Outbound { destination: EndpointAddr },
+    Mutual(EndpointAddr),
+}
+impl Peer {
+    pub fn inbound(&self) -> bool {
+        matches!(self, Self::Mutual(_))
+    }
+    pub fn addr(&self) -> &EndpointAddr {
+        match self {
+            Self::Outbound { destination } => destination,
+            Self::Mutual(a) => a,
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
-pub(super) struct Devices(pub BTreeMap<String, EndpointAddr>);
+pub(super) struct Devices(pub BTreeMap<String, Peer>);
 
 impl Devices {
     pub fn load() -> Result<Self> {
@@ -66,16 +86,31 @@ impl Devices {
         Ok(())
     }
 
-    pub fn add(&mut self, device: Device) -> Result<()> {
+    pub fn add(&mut self, device: Device, inbound: bool) -> Result<()> {
         ensure!(
             self.0
                 .get(&device.name)
-                .is_none_or(|a| a.id == device.addr.id),
+                .is_none_or(|a| a.addr().id == device.addr.id),
             "device name already in use"
         );
         let mut next = Self(self.0.clone());
-        next.0.retain(|_, a| a.id != device.addr.id);
-        next.0.insert(device.name, device.addr);
+        next.0.retain(|_, a| a.addr().id != device.addr.id);
+        ensure!(
+            self.0
+                .values()
+                .all(|p| p.addr().id != device.addr.id || p.inbound() == inbound),
+            "revoke this device before changing its access"
+        );
+        next.0.insert(
+            device.name,
+            if inbound {
+                Peer::Mutual(device.addr)
+            } else {
+                Peer::Outbound {
+                    destination: device.addr,
+                }
+            },
+        );
         next.save()?;
         *self = next;
         Ok(())
@@ -86,6 +121,6 @@ impl Devices {
         let addr = next.0.remove(name).context("device not found")?;
         next.save()?;
         *self = next;
-        Ok(addr.id)
+        Ok(addr.addr().id)
     }
 }

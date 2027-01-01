@@ -70,7 +70,7 @@ pub fn inventory(
         }
     }
     #[cfg(feature = "p2p")]
-    for (name, id) in crate::p2p::devices()? {
+    for (name, id, _) in crate::p2p::devices()? {
         hosts.entry(name).or_default().device_id = Some(id);
     }
     Ok(hosts)

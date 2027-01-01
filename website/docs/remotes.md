@@ -45,7 +45,9 @@ For P2P, [install Ratspace](./#install-ratspace) on both machines.
 
 From a shell, run `ratspace pair` on the server and run the printed `ratspace join` command on your laptop.
 
-> Only pair devices you trust. Either can see your screen and run commands. Keep the single-use invitation private. It expires in five minutes.
+To access the server without granting it access to your laptop, use `ratspace join --one-way INVITATION` on your laptop. Revoke an existing pairing before changing direction.
+
+> By default, both devices can see each other's screen and run commands. Keep the single-use invitation private. It expires in five minutes.
 
 <div data-remote-demo="pair"></div>
 

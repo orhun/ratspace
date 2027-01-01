@@ -49,7 +49,12 @@ impl State {
     }
 
     fn trusted(&self, id: EndpointId) -> bool {
-        self.devices.lock().unwrap().0.values().any(|a| a.id == id)
+        self.devices
+            .lock()
+            .unwrap()
+            .0
+            .values()
+            .any(|a| a.addr().id == id && a.inbound())
     }
 }
 
@@ -125,9 +130,16 @@ async fn handle_local(mut socket: UnixStream, state: &State) -> Result<()> {
     send(&mut socket, &json!({"ok":result})).await?;
     if let Some(Bridge { conn, tx, rx }) = bridge {
         if result == "tcp" {
-            authorized(state, &conn, None, tunnel(socket, tx, rx)).await?;
+            authorized(state, &conn, false, None, tunnel(socket, tx, rx)).await?;
         } else {
-            authorized(state, &conn, None, peer::receive(socket, &conn, tx, rx)).await?;
+            authorized(
+                state,
+                &conn,
+                false,
+                None,
+                peer::receive(socket, &conn, tx, rx),
+            )
+            .await?;
         }
     }
     Ok(())
@@ -136,12 +148,22 @@ async fn handle_local(mut socket: UnixStream, state: &State) -> Result<()> {
 async fn authorized(
     state: &State,
     conn: &Connection,
+    inbound: bool,
     granted_port: Option<u16>,
     work: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     let mut revoked = state.revoked.subscribe();
     let id = conn.remote_id();
-    ensure!(state.trusted(id), "device not paired");
+    ensure!(
+        state
+            .devices
+            .lock()
+            .unwrap()
+            .0
+            .values()
+            .any(|a| a.addr().id == id && (!inbound || a.inbound())),
+        "device not paired"
+    );
     if let Some(port) = granted_port {
         ensure!(
             state.grants.lock().unwrap().contains(&(id, port)),
@@ -193,7 +215,7 @@ async fn local_request(socket: &mut UnixStream, state: &State) -> Result<(Value,
             devices()
                 .0
                 .iter()
-                .map(|(name, addr)| json!({"name":name,"id":addr.id.to_string()}))
+                .map(|(name, addr)| json!({"name":name,"id":addr.addr().id.to_string(),"inbound":addr.inbound()}))
                 .collect(),
         ),
         "revoke" => {
@@ -205,7 +227,7 @@ async fn local_request(socket: &mut UnixStream, state: &State) -> Result<(Value,
         "allow" => {
             let port = serde_json::from_value::<u16>(req["port"].clone())?;
             ensure!(port != 0, "invalid port");
-            let id = devices().0.get(host).context("unknown device")?.id;
+            let id = devices().0.get(host).filter(|p| p.inbound()).context("device has no inbound access")?.addr().id;
             if req["remove"] == true {
                 state.grants.lock().unwrap().remove(&(id, port));
                 let _ = state.revoked.send(Revoked::Port(id, port));
@@ -215,8 +237,8 @@ async fn local_request(socket: &mut UnixStream, state: &State) -> Result<(Value,
                 json!("Port access granted")
             }
         }
-        "join" | "open" | "sessions" | "tcp" => {
-            let (device, request) = if cmd == "join" {
+        "join" | "join-outbound" | "open" | "sessions" | "tcp" => {
+            let (device, request) = if matches!(cmd, "join" | "join-outbound") {
                 let (device, token) = peer::invitation(
                     req["ticket"].as_str().context("missing invitation")?,
                     state.endpoint.id(),
@@ -225,7 +247,7 @@ async fn local_request(socket: &mut UnixStream, state: &State) -> Result<(Value,
                     devices()
                         .0
                         .get(&device.name)
-                        .is_none_or(|a| a.id == device.addr.id),
+                        .is_none_or(|a| a.addr().id == device.addr.id),
                     "device name already in use"
                 );
                 (
@@ -233,7 +255,7 @@ async fn local_request(socket: &mut UnixStream, state: &State) -> Result<(Value,
                     json!({"cmd":"join","token":token,"device":state.here()}),
                 )
             } else {
-                let addr = devices().0.get(host).context("device not paired")?.clone();
+                let addr = devices().0.get(host).context("device not paired")?.addr().clone();
                 (
                     Device {
                         name: host.into(),
@@ -249,9 +271,9 @@ async fn local_request(socket: &mut UnixStream, state: &State) -> Result<(Value,
             }
             ensure!(reply["ok"] == true, "P2P request refused");
             match cmd {
-                "join" => {
+                "join" | "join-outbound" => {
                     let name = device.name.clone();
-                    devices().add(device)?;
+                    devices().add(device, cmd=="join")?;
                     json!(format!("Paired with {name}"))
                 }
                 "sessions" => reply["sessions"].clone(),
@@ -279,7 +301,7 @@ async fn incoming_request(state: &State, conn: &Connection) -> Result<()> {
                     && req["token"].as_str() == Some(token.as_str()),
                 "invitation expired"
             );
-            state.devices.lock().unwrap().add(device)?;
+            state.devices.lock().unwrap().add(device, true)?;
             *invite = None;
         }
         Some("sessions") if state.trusted(id) => {
@@ -298,7 +320,7 @@ async fn incoming_request(state: &State, conn: &Connection) -> Result<()> {
             );
             let socket = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
             send(&mut tx, &reply).await?;
-            return authorized(state, conn, Some(port), tunnel(socket, tx, rx)).await;
+            return authorized(state, conn, true, Some(port), tunnel(socket, tx, rx)).await;
         }
         Some("open") if state.trusted(id) => {
             let name = req["session"]
@@ -320,6 +342,7 @@ async fn incoming_request(state: &State, conn: &Connection) -> Result<()> {
             return authorized(
                 state,
                 conn,
+                true,
                 None,
                 channels::publish(UnixStream::from_std(socket)?, conn, tx, rx),
             )

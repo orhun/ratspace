@@ -353,6 +353,21 @@ pub(super) fn peer(home: &Home, host: &str) -> Service {
 
 #[test]
 #[cfg(feature = "p2p")]
+fn pairing_one_way_denies_reverse_sessions_and_port_grants() {
+    let a = Home::new();
+    let b = Home::new();
+    let _a = peer(&a, "server");
+    let _b = peer(&b, "viewer");
+    let ticket = a.run(&["pair"]);
+    b.run(&["join", "--one-way", ticket["invitation"].as_str().unwrap()]);
+    assert_eq!(b.run(&["devices"])[0]["inbound"], false);
+    b.run(&["remotes", "server"]);
+    a.fails(&["remotes", "viewer"]);
+    b.fails(&["allow-port", "server", "8000"]);
+}
+
+#[test]
+#[cfg(feature = "p2p")]
 fn pairing_is_single_use_and_revocation_disconnects_live_import() {
     let a = Home::new();
     let b = Home::new();
