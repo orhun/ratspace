@@ -5696,3 +5696,26 @@ fn canvas_tools_fit_their_output_without_resizing_the_source() {
         assert_eq!(before[key], after[key]);
     }
 }
+
+#[test]
+fn straight_strokes_split_tiles_and_short_right_clicks_do_nothing() {
+    let home = Home::new();
+    home.config("compositor.animations.enabled=false");
+    let peer = Viewer::attach(&home.run(&["open", "work"]));
+    let stroke = |a: f64, b: f64, c: f64, d: f64| {
+        peer.key(SUPER_L, true);
+        peer.send(json!({"Pointer":{"Motion":{"time":1,"data":[a,b]}}}));
+        peer.send(json!({"Pointer":{"Button":{"time":2,"data":{"code":273,"pressed":true}}}}));
+        peer.send(json!({"Pointer":{"Motion":{"time":3,"data":[c,d]}}}));
+        peer.send(json!({"Pointer":{"Button":{"time":4,"data":{"code":273,"pressed":false}}}}));
+        peer.key(SUPER_L, false);
+    };
+    stroke(0.5, 0.5, 0.51, 0.52);
+    stroke(0.5, 0.15, 0.5, 0.85);
+    until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 2);
+    stroke(0.6, 0.5, 0.94, 0.5);
+    until(|| home.run(&["pane", "list"]).as_array().unwrap().len() == 3);
+    let p = home.run(&["pane", "list"]);
+    assert_eq!(p[1]["geometry"]["x"], p[2]["geometry"]["x"]);
+    assert_ne!(p[1]["geometry"]["y"], p[2]["geometry"]["y"]);
+}

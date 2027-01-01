@@ -223,6 +223,7 @@ pub(crate) struct State {
     /// Pane currently highlighted as the border-drag drop target.
     drag_target_pane: Option<PaneId>,
     /// Floating pane geometry preview following the pointer during a drag.
+    split_stroke: Option<(PaneId, (f64, f64))>,
     drag_preview_area: Option<ratatui::layout::Rect>,
     /// A tab indicator press is consumed until its matching release.
     /// Active pane geometry transitions, keyed by stable pane ID.
@@ -567,6 +568,7 @@ impl State {
             drag_offset: (0, 0),
             resize_drag: None,
             drag_target_pane: None,
+            split_stroke: None,
             drag_preview_area: None,
             pane_animations: FxHashMap::default(),
             last_pane_animation_frame: None,
@@ -696,6 +698,7 @@ impl State {
         self.dragged_pane = None;
         self.resize_drag = None;
         self.drag_target_pane = None;
+        self.split_stroke = None;
         self.drag_preview_area = None;
         if let Some(output) = &self.output {
             output.change_current_state(
@@ -845,7 +848,9 @@ impl State {
             } else {
                 CursorIcon::Default
             })
-        } else if matches!(self.space.drag, Some(space::Drag::Marquee { .. })) {
+        } else if self.split_stroke.is_some()
+            || matches!(self.space.drag, Some(space::Drag::Marquee { .. }))
+        {
             smithay::input::pointer::CursorImageStatus::Named(
                 smithay::input::pointer::CursorIcon::Crosshair,
             )

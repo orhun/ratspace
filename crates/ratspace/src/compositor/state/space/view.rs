@@ -37,6 +37,7 @@ impl State {
         }
         self.stop_tour(false);
         self.exit_fullscreen()?;
+        self.split_stroke = None;
         self.resize_drag = None;
         self.floating_exit = None;
         self.tab_transition = None;

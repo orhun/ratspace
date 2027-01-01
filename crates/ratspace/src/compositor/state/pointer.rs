@@ -124,6 +124,29 @@ impl State {
                 None
             }
             InputEvent::PointerButton { event } => {
+                if event.button() == Some(MouseButton::Right) && self.fullscreen.is_none() {
+                    let at = self.pointer_location.unwrap_or_default();
+                    if event.state() == ButtonState::Released
+                        && let Some((id, start)) = self.split_stroke.take()
+                    {
+                        self.finish_split_stroke(id, start, at);
+                        self.request_redraw();
+                        return None;
+                    }
+                    if event.state() == ButtonState::Pressed
+                        && self.drag_leader_down()
+                        && !self.space.visible
+                        && let Some(hit) = self.pane_at_pointer(at)
+                        && self
+                            .multiplexer
+                            .as_ref()
+                            .is_some_and(|mux| !mux.pane_is_floating(hit.id))
+                    {
+                        self.split_stroke = Some((hit.id, at));
+                        self.request_redraw();
+                        return None;
+                    }
+                }
                 if event.button() == Some(MouseButton::Left) {
                     let location = self.pointer_location.unwrap_or((0.0, 0.0));
                     let leader_down = self.fullscreen.is_none() && self.drag_leader_down();
@@ -391,6 +414,46 @@ impl State {
             },
         );
         pointer.frame(self);
+    }
+
+    fn finish_split_stroke(&mut self, id: PaneId, start: (f64, f64), end: (f64, f64)) {
+        use crate::multiplexer::{MultiplexerAction, SplitAxis};
+        if !self.drag_leader_down()
+            || self.space.visible
+            || self.pane_at_pointer(end).is_none_or(|hit| hit.id != id)
+        {
+            return;
+        }
+        let Some((_, size)) = self.pane_bounds(id) else {
+            return;
+        };
+        let dx = (end.0 - start.0).abs();
+        let dy = (end.1 - start.1).abs();
+        let (axis, action) = if dx > dy * 2. && dx >= (f64::from(size.w) * 0.3).max(28.) {
+            (SplitAxis::TopBottom, MultiplexerAction::SplitDown)
+        } else if dy > dx * 2. && dy >= (f64::from(size.h) * 0.3).max(28.) {
+            (SplitAxis::LeftRight, MultiplexerAction::SplitRight)
+        } else {
+            return;
+        };
+        if self
+            .api_focus_target(id, self.visible_app(id).cloned())
+            .is_err()
+            || self.remote_shortcut(action, None)
+        {
+            return;
+        }
+        let shell = self.shell_in_active_directory();
+        if let Err(e) =
+            self.split_active_pane(super::panes::Split::Shell(shell.as_ref()), Some(axis))
+        {
+            self.notify(
+                crate::notifications::appearance::Kind::Warning,
+                "Cannot split pane",
+                e.to_string(),
+                Some(id),
+            );
+        }
     }
 
     fn finish_drag(&mut self, source: PaneId, location: (f64, f64)) {
