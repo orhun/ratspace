@@ -143,6 +143,34 @@ impl Router {
         self.inputs.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    pub(in crate::compositor::state::api) fn clear_drag(&mut self, id: PaneId) {
+        if let Some(port) = self
+            .outputs
+            .get_mut(&id)
+            .and_then(|ports| ports.get_mut("drag-file"))
+        {
+            port.latest = None;
+        }
+    }
+
+    pub(in crate::compositor::state::api) fn drag_path(
+        &self,
+        id: PaneId,
+        row: u16,
+    ) -> Option<&str> {
+        let drag = &self
+            .outputs
+            .get(&id)?
+            .get("drag-file")?
+            .latest
+            .as_ref()?
+            .data;
+        if drag["row"] != row {
+            return None;
+        }
+        drag["path"].as_str().filter(|s| !s.is_empty())
+    }
+
     pub fn state(&self, id: PaneId) -> Value {
         Value::Object(
             self.outputs

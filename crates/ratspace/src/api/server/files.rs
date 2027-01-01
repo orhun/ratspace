@@ -238,7 +238,18 @@ fn copy(tx: &Sender<Dispatch>, target: Target, payload: Payload) -> Result<PathB
             return sink.finish();
         }
         Payload::Path(path) => path,
-        Payload::Explorer(host, row) => host.get(Selection::Explorer { row })?,
+        Payload::Explorer(host, row) => host.get(Selection::Explorer { row }).map_err(|error| {
+            // Older hosts used the same permission for gestures and arbitrary paths.
+            if error.to_string() == "Enable read-file in components.remote_reads on the source host"
+            {
+                anyhow::anyhow!(
+                    "Update Ratspace on {} to drag files without granting general file access.",
+                    host.key
+                )
+            } else {
+                anyhow::anyhow!("{}: {error}", host.key)
+            }
+        })?,
         Payload::Image(bytes) => {
             ensure!(
                 bytes.len() <= 16 * 1024 * 1024,

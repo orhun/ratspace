@@ -432,9 +432,18 @@ echo "$RATSPACE_PANE $1" >> "$HOME/opened"
 #[test]
 fn explorer_drop_copies_the_pressed_file_between_hosts_in_either_direction() {
     use std::fs;
-    for (reverse, to_explorer) in [(false, true), (true, true), (false, false), (true, false)] {
+    for (reverse, to_explorer, blocked) in [
+        (false, true, false),
+        (true, true, false),
+        (false, false, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
         let home = Home::new();
-        home.config("compositor.animations.enabled = false\nfont.size = 16.0\n[components]\nremote_reads = [\"read-file\"]");
+        home.config("compositor.animations.enabled = false\nfont.size = 16.0");
+        if blocked {
+            home.config("compositor.animations.enabled = false\nfont.size = 16.0\ncomponents.explorer_drag = false");
+        }
         let dir = home.0.path();
         fs::create_dir(dir.join("drop")).unwrap();
         fs::write(dir.join("drop/a.txt"), b"selected").unwrap();
@@ -525,6 +534,20 @@ fn explorer_drop_copies_the_pressed_file_between_hosts_in_either_direction() {
                 == json!(dir.join("drop/a.txt"))
         });
         pointer(destination_id, false);
+        if blocked {
+            until(|| {
+                super::notifications::list(&info)
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|n| {
+                        n["summary"] == "Transfer failed"
+                            && n["body"].as_str().unwrap().contains("Shift+F")
+                    })
+            });
+            assert!(!dir.join("Downloads/Ratspace/a.txt").exists());
+            continue;
+        }
         until(|| {
             let notices = super::notifications::list(&info);
             let notices = notices.as_array().unwrap();

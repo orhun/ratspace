@@ -3,14 +3,24 @@ use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
 pub(crate) struct Components {
-    #[serde(default)]
+    pub explorer_drag: bool,
     pub remote_reads: Vec<RemoteRead>,
-    #[serde(default)]
     pub commands: Vec<AllowedCommand>,
-    #[serde(default)]
     pub registered: BTreeMap<String, Registration>,
+}
+
+impl Default for Components {
+    fn default() -> Self {
+        Self {
+            explorer_drag: true,
+            remote_reads: Vec::new(),
+            commands: Vec::new(),
+            registered: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]

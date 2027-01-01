@@ -100,7 +100,7 @@ impl State {
         }
     }
 
-    fn file_target(&self, request: Request) -> Result<Target> {
+    fn file_target(&mut self, request: Request) -> Result<Target> {
         let id = PaneId::from_external(request.pane).context("invalid pane")?;
         let inbound = request.generation.is_some();
         if let Some(generation) = request.generation {
@@ -132,33 +132,42 @@ impl State {
                 explorer,
             }));
         }
-        if inbound && request.selection.is_some() {
-            ensure!(
-                self.host
-                    .components
-                    .remote_reads
-                    .contains(&crate::config::RemoteRead::ReadFile),
-                "Enable read-file in components.remote_reads on the source host"
-            );
-        }
         let source = match request.selection {
-            Some(Selection::Relative(_)) => Some(
-                pane.working_directory()
-                    .context("pane has no working directory")?,
-            ),
-            Some(Selection::Explorer { row }) => {
-                ensure!(explorer, "select a file in Explorer");
-                let state = self.api.ports.state(id);
-                let drag = &state["drag-file"];
+            Some(Selection::Relative(_)) => {
                 ensure!(
-                    drag["row"] == row,
-                    "Press a file in Explorer before dragging"
+                    !inbound
+                        || self
+                            .host
+                            .components
+                            .remote_reads
+                            .contains(&crate::config::RemoteRead::ReadFile),
+                    "File downloads are off. Add \"read-file\" to components.remote_reads on the source host and reload."
                 );
                 Some(
-                    drag["path"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .context("select a file in Explorer")?
+                    pane.working_directory()
+                        .context("pane has no working directory")?,
+                )
+            }
+            Some(Selection::Explorer { row }) => {
+                ensure!(explorer, "Select a file in Explorer");
+                if inbound {
+                    ensure!(
+                        self.host.components.explorer_drag,
+                        "File dragging is off. On the source machine, open Remotes and press Shift+F."
+                    );
+                    ensure!(
+                        self.api
+                            .peers
+                            .iter_mut()
+                            .any(|peer| peer.take_drag(id, row)),
+                        "The drag ended. Drag the file from Explorer again."
+                    );
+                }
+                Some(
+                    self.api
+                        .ports
+                        .drag_path(id, row)
+                        .context("Drag a file from the Explorer list")?
                         .into(),
                 )
             }

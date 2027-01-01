@@ -25,6 +25,7 @@ pub(super) struct Peer {
     window: Window,
     view: Subscription,
     focus: Option<u64>,
+    drag: Option<(PaneId, u16, Instant)>,
     viewports: FxHashMap<u64, (u16, u16)>,
     notices: crate::notifications::remote::Feed,
     replies: std::collections::VecDeque<ratspace_protocol::model::ComponentReply>,
@@ -38,6 +39,47 @@ pub(super) struct Peer {
 enum Stamp {
     Grid(u64, usize, u16, u16),
     App(u64, Option<usize>),
+}
+
+impl Peer {
+    fn track_drag(
+        &mut self,
+        pane: PaneId,
+        mouse: &crossterm::event::MouseEvent,
+        now: Instant,
+        ports: &mut super::ports::Router,
+    ) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                // Invalidate the previous row before Explorer processes this press.
+                self.drag = None;
+                if self.meta.as_ref().is_some_and(|m| {
+                    m.panes.iter().any(|p| {
+                        p.id == pane.number() && p.component.as_deref() == Some("explorer")
+                    })
+                }) {
+                    ports.clear_drag(pane);
+                    self.drag = Some((pane, mouse.row, now));
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.drag = None,
+            _ => {}
+        }
+    }
+
+    // The file channel is short-lived. Only a connected interactive viewer
+    // can start a drag, and one press can authorize at most one download.
+    pub(super) fn take_drag(&mut self, pane: PaneId, row: u16) -> bool {
+        self.drag
+            .take_if(|(id, pressed, at)| {
+                *id == pane
+                    && *pressed == row
+                    && at.elapsed() < Duration::from_secs(30)
+                    && self.view.panes.contains(&pane.number())
+            })
+            .is_some()
+    }
 }
 
 impl super::WorkspaceApi {
@@ -113,6 +155,7 @@ impl State {
                 draw: now,
                 window: Window::default(),
                 focus: None,
+                drag: None,
                 viewports: FxHashMap::default(),
                 notices: crate::notifications::remote::Feed::new(&self.inbox),
                 replies: Default::default(),
@@ -319,6 +362,9 @@ impl State {
                             }
                             _ => {
                                 if let Some(pane) = PaneId::from_external(id) {
+                                    if let crossterm::event::Event::Mouse(mouse) = &event {
+                                        peer.track_drag(pane, mouse, now, &mut self.api.ports);
+                                    }
                                     self.stream_input(pane, event);
                                 }
                             }
