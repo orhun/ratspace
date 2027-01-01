@@ -1184,3 +1184,81 @@ fn persistent_viewers_leave_room_for_control_calls() {
     assert_eq!(home.run(&["pane", "list"])[0]["id"], "pane-1");
     drop(viewers);
 }
+
+/// Exercise real PTY echo and frame acknowledgements over a constrained ordered
+/// transport. No privileges or changes to the host network are needed.
+#[test]
+#[ignore = "wall clock network benchmark"]
+fn constrained_link_echo() {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+        thread,
+        time::Instant,
+    };
+    let home = Home::new();
+    let info = home.run(&["open", "streams"]);
+    let server = local(Path::new(info["socket"].as_str().unwrap())).unwrap();
+    let (client, proxy) = UnixStream::pair().unwrap();
+    let relay = |mut from: UnixStream, mut to: UnixStream| {
+        thread::spawn(move || {
+            let mut buf = [0; 8192];
+            for i in 0.. {
+                let Ok(n @ 1..) = from.read(&mut buf) else {
+                    break;
+                };
+                // 1 Mbit/s, 40 ms per leg, jitter and periodic retransmission stalls.
+                let delay = [35, 40, 45, 38, 42][i % 5] + if i % 17 == 16 { 120 } else { 0 };
+                thread::sleep(Duration::from_micros(delay * 1000 + n as u64 * 8));
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = to.shutdown(std::net::Shutdown::Write);
+        })
+    };
+    let _up = relay(proxy.try_clone().unwrap(), server.try_clone().unwrap());
+    let _down = relay(server, proxy);
+    let mut viewer = Client::connect(client).unwrap();
+    viewer
+        .socket()
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    viewer.sender.subscribe(vec![1], 120, 60).unwrap();
+    let mut grid = None;
+    next(&mut viewer, &mut grid);
+    let mut times = vec![];
+    for i in 1..=24 {
+        viewer.sender.ack(1).unwrap();
+        let start = Instant::now();
+        viewer
+            .sender
+            .input(
+                1,
+                &Event::Key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE)),
+            )
+            .unwrap();
+        loop {
+            next(&mut viewer, &mut grid);
+            if grid
+                .as_ref()
+                .unwrap()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+                .contains(&"z".repeat(i))
+            {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            viewer.sender.ack(1).unwrap();
+        }
+        times.push(start.elapsed());
+    }
+    times.sort();
+    println!(
+        "constrained echo median {:?}, p95 {:?}",
+        times[12], times[22]
+    );
+}
