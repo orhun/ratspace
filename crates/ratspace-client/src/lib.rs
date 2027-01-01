@@ -35,6 +35,17 @@ impl Sender {
         self.1.milliseconds()
     }
 
+    /// Check a surviving transport after suspend, even with an older ping in flight.
+    pub fn probe_path(&self) -> Result<u64> {
+        let stamp = self.1.fresh_stamp();
+        self.packet(Packet::new(Kind::Ping, stamp, vec![]))?;
+        Ok(stamp)
+    }
+
+    pub fn path_confirmed(&self, stamp: u64) -> bool {
+        self.1.confirmed(stamp)
+    }
+
     pub fn packet(&self, packet: Packet) -> Result<()> {
         // Reject malformed/oversized packets before they reach the writer.
         // A failed paste must never tear down the rest of the session.

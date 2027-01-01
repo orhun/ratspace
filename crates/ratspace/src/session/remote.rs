@@ -177,6 +177,7 @@ pub(crate) struct Connection {
     socket: Arc<Mutex<Option<UnixStream>>>,
     pub sender: Option<Sender>,
     pub refreshing: bool,
+    wake_probe: Option<(u64, std::time::Instant)>,
     pub generation: String,
     pub visible: Vec<u64>,
     pub focus: Option<u64>,
@@ -271,6 +272,33 @@ impl Connection {
         Ok(())
     }
 
+    /// Give a surviving SSH connection or a migrating QUIC path one round trip.
+    /// No new timer thread, and no repeated work on a healthy desktop.
+    pub fn check_path(&mut self, resumed: bool) {
+        if resumed {
+            if let Some(tx) = &self.sender
+                && self.capabilities & ratspace_protocol::LATENCY != 0
+                && let Ok(stamp) = tx.probe_path()
+            {
+                let ms = (tx.latency_ms().unwrap_or(0).saturating_mul(4)).clamp(650, 2000);
+                self.wake_probe =
+                    Some((stamp, std::time::Instant::now() + Duration::from_millis(ms)));
+            } else {
+                let _ = self.refresh();
+            }
+        } else if let Some((stamp, deadline)) = self.wake_probe {
+            if self
+                .sender
+                .as_ref()
+                .is_none_or(|tx| tx.path_confirmed(stamp))
+            {
+                self.wake_probe = None;
+            } else if std::time::Instant::now() >= deadline {
+                let _ = self.refresh();
+            }
+        }
+    }
+
     pub fn reconnect(&self) -> Result<()> {
         ensure!(self.sender.is_none(), "already connected");
         self.wake_reader()
@@ -286,6 +314,7 @@ impl Connection {
     /// A transport can look connected long after the network disappeared.
     /// Wake the existing reader, keeping its transport and session identity pinned.
     pub fn refresh(&mut self) -> Result<()> {
+        self.wake_probe = None;
         self.wake_reader()?;
         if self.sender.is_some() {
             self.refreshing = true;
@@ -347,6 +376,7 @@ impl Connection {
             socket: socket.clone(),
             sender: client.as_ref().map(|c| c.sender.clone()),
             refreshing: false,
+            wake_probe: None,
             generation: meta.generation.clone(),
             visible: vec![],
             focus: None,
@@ -406,7 +436,7 @@ impl Connection {
                         if !send(Message::Offline) {
                             return;
                         }
-                        delay = Duration::from_secs(1);
+                        delay = Duration::from_millis(150);
                     }
                     loop {
                         match rx.recv_timeout(delay) {
@@ -414,7 +444,8 @@ impl Connection {
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                             _ => return,
                         }
-                        delay = (delay * 2).clamp(Duration::from_secs(1), Duration::from_secs(30));
+                        delay =
+                            (delay * 2).clamp(Duration::from_millis(150), Duration::from_secs(5));
                         let Ok(next) = Opened::with_transport(&key, paired) else {
                             continue;
                         };

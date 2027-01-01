@@ -17,6 +17,7 @@ pub(super) struct Probe {
     start: Instant,
     pending: AtomicU64,
     sample: AtomicU64,
+    confirmed: AtomicU64,
 }
 
 impl Probe {
@@ -25,6 +26,7 @@ impl Probe {
             start: Instant::now(),
             pending: AtomicU64::new(0),
             sample: AtomicU64::new(0),
+            confirmed: AtomicU64::new(0),
         }
     }
 
@@ -39,6 +41,7 @@ impl Probe {
                 .compare_exchange(stamp, 0, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
         {
+            self.confirmed.store(stamp, Ordering::Relaxed);
             self.sample
                 .store(self.now().saturating_sub(stamp).max(1), Ordering::Relaxed);
         }
@@ -47,6 +50,15 @@ impl Probe {
     pub fn milliseconds(&self) -> Option<u64> {
         let us = self.sample.load(Ordering::Relaxed);
         (us > 0).then(|| us.div_ceil(1000))
+    }
+
+    pub fn fresh_stamp(&self) -> u64 {
+        self.now()
+            .max(self.pending.load(Ordering::Relaxed).saturating_add(1))
+    }
+
+    pub fn confirmed(&self, stamp: u64) -> bool {
+        self.confirmed.load(Ordering::Relaxed) >= stamp
     }
 
     fn ping(&self, writer: &mut impl Write) -> io::Result<()> {
@@ -83,7 +95,12 @@ impl Probe {
                 p
             };
             if packet.kind == Kind::Ping {
-                self.ping(writer)?;
+                if packet.pane == 0 {
+                    self.ping(writer)?;
+                } else {
+                    self.pending.store(packet.pane, Ordering::Relaxed);
+                    packet.write(writer)?;
+                }
                 next = Some(Instant::now() + PERIOD);
             } else {
                 packet.write(writer)?;
@@ -102,8 +119,18 @@ fn only_the_matching_reply_completes_a_probe() {
     let mut reader = &bytes[..];
     let stamp = Packet::read(&mut reader).unwrap().pane;
     assert!(reader.is_empty());
+    let fresh = probe.fresh_stamp();
     probe.reply(stamp + 1);
     assert_eq!(probe.milliseconds(), None);
     probe.reply(stamp);
     assert!(probe.milliseconds().is_some());
+    assert!(!probe.confirmed(fresh));
+    let (tx, rx) = mpsc::channel();
+    tx.send(Packet::new(Kind::Ping, fresh, vec![])).unwrap();
+    drop(tx);
+    probe.write(rx, &mut Vec::new()).unwrap();
+    probe.reply(stamp);
+    assert!(!probe.confirmed(fresh));
+    probe.reply(fresh);
+    assert!(probe.confirmed(fresh));
 }

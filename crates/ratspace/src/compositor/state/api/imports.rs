@@ -718,13 +718,7 @@ impl State {
     }
 
     pub(super) fn update_subscriptions(&mut self) {
-        if self.api.suspend.resumed() {
-            for (key, connection) in &mut self.api.imports {
-                if !key.starts_with("local:") {
-                    let _ = connection.refresh();
-                }
-            }
-        }
+        let resumed = !self.api.imports.is_empty() && self.api.suspend.resumed();
         let Some(mux) = &self.multiplexer else { return };
         let focused = self
             .focused_pane_id()
@@ -737,6 +731,7 @@ impl State {
         let mut imports = std::mem::take(&mut self.api.imports);
         let mut expired = Vec::new();
         for (key, c) in &mut imports {
+            c.check_path(resumed && !key.starts_with("local:"));
             let Some(sender) = &c.sender else { continue };
             let now = std::time::Instant::now();
             let mut check_sizes = now >= c.check;
