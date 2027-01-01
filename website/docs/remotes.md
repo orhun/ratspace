@@ -19,7 +19,7 @@
 
 Run `ratspace open work --headless` on the server to start a session named `work`. Skip this step if a session is already running.
 
-On your computer, press <kbd>Super</kbd>+<kbd>C</kbd> and open [Remotes](components.md#remotes).
+On your computer, press <kbd>Super</kbd>+<kbd>U</kbd> to open [Remotes](components.md#remotes).
 
 - **This machine** lists your other running sessions.
 - **SSH** works without pairing if you can log in without a prompt. Press <kbd>n</kbd> to add `user@server` or <kbd>S</kbd> to show SSH aliases.
@@ -35,10 +35,6 @@ If the server needs Ratspace, press <kbd>y</kbd> to copy your local build to `~/
 <kbd>Delete</kbd> forgets a saved host. Your SSH config and live panes stay intact.
 
 </details>
-
-### Launch an app
-
-Open [Remotes](components.md#remotes) with <kbd>Super</kbd>+<kbd>U</kbd>. Choose a session, press <kbd>o</kbd>, type `firefox` and press Enter. The browser runs on the server and opens alongside your local panes. To return to a running app, expand its tab and press Enter on the pane.
 
 ## Pair devices
 
@@ -58,6 +54,10 @@ To access the server without granting it access to your laptop, use `ratspace jo
 Run `ratspace remotes` to see paired devices and SSH hosts. **Paired** means this computer trusts the device, even when it's offline. If a name matches both, Ratspace uses P2P.
 
 Use `ratspace devices` for full device IDs and `ratspace devices --revoke laptop` to revoke access.
+
+### Launch an app
+
+In Remotes, choose a session, press <kbd>o</kbd>, type `firefox` and press Enter. The browser runs on the server and opens alongside your local panes. To return to a running app, expand its tab and press Enter on the pane.
 
 <span id="use-components-with-remote-panes"></span>
 

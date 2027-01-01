@@ -30,7 +30,7 @@ Send `session.stream` on the private socket to upgrade directly to binary frames
 3. Read the workspace description, then subscribe to visible pane IDs and set an image size limit. Apply each binary grid update before acknowledging its pane. The host keeps one update in flight per pane and coalesces changes while waiting.
 4. After reconnecting, check the session generation before reusing pane IDs. Discard old grids and subscribe again. Never replay pending input.
 
-With `SPAWN`, `COMPONENTS` and `INPUT`, a viewer can request a new shell. A pane target inherits its working directory. With `SPAWN_HOME`, the viewer can set `home` to start in the host user's home directory instead. With `SPAWN_EXPLORER`, the host resolves the directory selected in Explorer. The host publishes the workspace update before replying with the new pane ID.
+With `SPAWN`, `COMPONENTS` and `INPUT`, a viewer can request a new shell. A pane target inherits its working directory. With `SPAWN_HOME`, the viewer can set `home` to start in the host user's home directory instead. With `SPAWN_EXPLORER`, the host resolves the directory selected in Explorer. With `SPAWN_PROGRAM`, the viewer can also send a program and its arguments. The host publishes the workspace update before replying with the new pane ID.
 
 With `SOURCE_READS`, `COMPONENTS` and `INPUT`, the owner checks [read permissions](component-sdk.md#read-local-and-remote-inputs) for each request. A `Source` packet targets a pane and carries a JSON token and query. The `SourceReply` channel is the request token. Its first byte indicates success (0), truncation (1) or error (2). The remaining bytes contain file contents, NUL-delimited Git porcelain v1 records or a UTF-8 error.
 
@@ -41,5 +41,7 @@ or JSON (5) with `code`, `stdout_truncated` and `stderr_truncated`. A signal set
 an empty `SourceCredit` on the same token per consumed block or one byte (1) to cancel.
 
 With the optional `TERMINAL` capability, the host sends changed web link targets alongside cell updates. A viewer can request a plain text copy of a subscribed terminal's history for local review. Match replies to the request token and discard pending requests on disconnect.
+
+With `PICTURE_PATCHES`, the host can send changed rows of an app image. Apply packets in stream order with [the client decoder](../../crates/ratspace-client/src/lib.rs). Keep the last complete picture as a baseline for that pane. A change of pane or image dimensions requires a fresh picture. Peers without this capability receive full images.
 
 The local graphical viewer keeps its separate shared-memory and DMA-BUF path.

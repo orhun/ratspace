@@ -26,6 +26,10 @@ The **local display** uses a [private Unix socket](../../crates/ratspace/src/ses
 
 The [compositor](../../crates/ratspace/src/compositor/state/api/stream.rs) samples panes. A [worker](../../crates/ratspace/src/api/server/stream.rs) encodes, compresses and writes updates. The Wayland event loop never waits for a network write.
 
+### Building a viewer
+
+For a standalone client, disable the default features on [ratspace-client](../../crates/ratspace-client). Enable `p2p` for invitation parsing and encrypted connections. The host owns the running desktop. Your client owns device key storage, rendering and input. Decode updates in order and subscribe only to visible panes.
+
 ## When a viewer falls behind
 
 Ratspace adapts [Herdr Core's flow control](https://github.com/herdrdev/herdr-core/blob/d8bfa75a6a2544c1f15f5fa3525c69c117a8f600/crates/herdr-core/src/wire.rs#L175-L181) to pane updates. Each viewer has a [bounded byte budget](../../crates/ratspace-protocol/src/flow.rs) and **one outstanding grid update per pane**.
@@ -36,7 +40,7 @@ Ratspace adapts [Herdr Core's flow control](https://github.com/herdrdev/herdr-co
 | The build prints 500 more lines | Keeps updating the terminal. The editor pane can still send changes within the remaining budget. |
 | The viewer acknowledges the grid | Samples the latest screen and sends the difference. Intermediate screens never pile up. |
 
-Apply each update to your local grid before calling `sender.ack(pane_id)`. Acknowledging a pane frees its share of the budget. Other viewers have separate budgets.
+Apply each update to your local grid before calling `sender.ack(pane_id)`. Acknowledging a pane frees its share of the budget. Other viewers have separate budgets. Slow acknowledgements reduce the size and frequency of app images for that viewer. Sustained fast replies restore quality.
 
 ## SSH and P2P
 
@@ -53,7 +57,7 @@ The [importer](../../crates/ratspace/src/compositor/state/api/imports.rs) maps r
 
 The [notification feed](../../crates/ratspace/src/notifications/remote.rs) starts at connection time. Each viewer receives changes and action labels. The host checks the notification ID and revision before invoking an action. D-Bus action keys stay on the host.
 
-If the link drops, native imports dim and [retry](../../crates/ratspace/src/session/remote.rs) with increasing delays. The session **generation** identifies a particular run of `work`. If it matches, the viewer resubscribes and gets fresh frames. If it changed, run `ratspace retry server:work` to import the selection with fresh local pane IDs. Queued input, local connections, clipboard sharing and forwarded ports do not carry over to a replacement session.
+After wake, Ratspace probes the current connection before replacing it. If the link drops, native imports dim and [retry](../../crates/ratspace/src/session/remote.rs) with increasing delays. The session **generation** identifies a particular run of `work`. If it matches, the viewer resubscribes and gets fresh frames. If it changed, run `ratspace retry server:work` to import the selection with fresh local pane IDs. Queued input, local connections, clipboard sharing and forwarded ports do not carry over to a replacement session.
 
 [Terminal viewers](remotes.md#from-an-ssh-terminal) retry with delays from 1 to 30 seconds. They discard input during outages and stop if a different session takes the same name.
 
@@ -61,9 +65,10 @@ File copies use separate authenticated streams with 128 KiB chunks. They never q
 
 ## Measure network performance
 
-The first benchmark measures packet round trips on loopback. The second pairs two local sessions and measures how long a keystroke takes to appear while transferring a 32 MiB file.
+The first benchmark measures packet round trips on loopback. The second pairs two local sessions and measures how long a keystroke takes to appear while transferring a 32 MiB file. The third simulates a 1 Mbit/s connection with 80 ms round trips, jitter and stalls.
 
 ```sh
 cargo test -p ratspace-protocol --release --test network -- --ignored --nocapture
 cargo test -p ratspace --test sessions p2p_transfer_benchmark -- --ignored --nocapture
+cargo test -p ratspace --test sessions constrained_link_echo -- --ignored --nocapture
 ```
