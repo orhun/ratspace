@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  nix:
+    name: Nix (${{ matrix.nixpkgs }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs:
+          - nixos-26.11
+          - nixos-unstable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@v31
+
+      - uses: cachix/cachix-action@v17
+        with:
+          # Configure the repository variable CACHIX_CACHE_NAME if the cache
+          # is not named "ratspace". Pulls work without credentials; pushing
+          # is enabled only when CACHIX_AUTH_TOKEN/CACHIX_SIGNING_KEY exist
+          # (secrets are unavailable to fork pull requests).
+          name: ${{ vars.CACHIX_CACHE_NAME || 'ratspace' }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          signingKey: ${{ secrets.CACHIX_SIGNING_KEY }}
+
+      - name: Check and test
+        run: |
+          nixpkgs="github:NixOS/nixpkgs/${{ matrix.nixpkgs }}"
+          nix flake check --print-build-logs --override-input nixpkgs "$nixpkgs"
+
+      - name: Build
+        run: |
+          nixpkgs="github:NixOS/nixpkgs/${{ matrix.nixpkgs }}"
+          nix build --print-build-logs --override-input nixpkgs "$nixpkgs"
