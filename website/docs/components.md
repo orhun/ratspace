@@ -181,7 +181,20 @@ For a draft you can edit, open **Voice**. Press <kbd>Space</kbd> to start and st
 <summary>Set up local dictation</summary>
 
 1. Install PipeWire's `pw-record` and `pw-dump`.
-2. Install [Whisper](https://github.com/ggml-org/whisper.cpp/tree/master/examples/cli) (`whisper-cli`) for multilingual dictation or [Vosk](https://alphacephei.com/vosk/) (Python 3 and `vosk`) for streaming words.
+2. Install [Whisper](https://github.com/ggml-org/whisper.cpp/tree/master/examples/cli) (`whisper-cli`) for multilingual dictation or [Vosk](https://alphacephei.com/vosk/) (Python 3 and `vosk`) for streaming words. Ratspace ignores packages from `pip install --user`. Use a virtual environment instead.
+
+   ```sh
+   python3 -m venv ~/.local/share/ratspace/voice/venv
+   ~/.local/share/ratspace/voice/venv/bin/pip install vosk
+   ```
+
+   Then set its Python in `ratspace.toml`.
+
+   ```toml
+   [voice]
+   vosk_python = "~/.local/share/ratspace/voice/venv/bin/python"
+   ```
+
 3. In Voice, press <kbd>b</kbd> to choose the engine, then <kbd>d</kbd> to check setup. Press <kbd>Enter</kbd> to download its model.
 
 Recognition runs locally, including when you dictate into a remote terminal. See [voice settings](../../crates/ratspace/config/ratspace.toml) for custom models and commands.

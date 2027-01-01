@@ -51,7 +51,7 @@ impl Settings {
         }
         match self.backend {
             Backend::Whisper if !available(&self.provider[0]) => missing.push(&self.provider[0]),
-            Backend::Vosk if !self.has_vosk()? => missing.push("Python package vosk"),
+            Backend::Vosk if !self.has_vosk()? => missing.push("vosk (system-wide or in a venv)"),
             _ => {}
         }
         let download = needs_model
