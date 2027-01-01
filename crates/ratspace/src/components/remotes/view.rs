@@ -6,6 +6,7 @@ impl Remotes {
         self.add_button = Rect::default();
         self.new_pane_button = Rect::default();
         self.ssh_button = Rect::default();
+        self.files_button = Rect::default();
         self.list = Rect::default();
         if buf.area.is_empty() {
             return;
@@ -159,7 +160,10 @@ impl Remotes {
         } else if self.message.is_empty() {
             let mut hints = Line::default();
             for (key, action) in actions {
-                if matches!(key, "n" | "S") || (key == "N" && !self.new_pane_button.is_empty()) {
+                if matches!(key, "n" | "S")
+                    || (key == "F" && !self.files_button.is_empty())
+                    || (key == "N" && !self.new_pane_button.is_empty())
+                {
                     continue;
                 }
                 let key = if key == "Enter" && footer.width < 27 {
@@ -214,6 +218,7 @@ impl Remotes {
             self.ssh_label()
         };
         self.ssh_button = button("S", label);
+        self.files_button = button("F", "Files");
         line.render(area, buf);
     }
 
@@ -320,6 +325,7 @@ impl Remotes {
         if link["connected"] != false {
             keys.push(("r", "Refresh"));
         }
+        keys.push(("F", "Explorer drags from this machine"));
         keys.push(("C", "Host clipboard"));
         if current.is_some() {
             keys.extend([("←→", "Fold / expand"), ("↑↓", "Select")]);

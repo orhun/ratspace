@@ -101,7 +101,7 @@ Pick a sender and a receiver to see what passes between them.
 
 ### Explorer
 
-Press <kbd>t</kbd> to open a terminal in the selected folder or a file's parent directory, locally or on the remote host.
+[Drag a file](remotes.md#move-files-between-machines) onto another Explorer to copy it across machines. Press <kbd>t</kbd> to open a terminal in the selected folder or a file's parent directory, locally or on the remote host.
 
 <kbd>Enter</kbd> previews text, Markdown and images. <kbd>Esc</kbd> goes back. Use <kbd>Shift</kbd>+<kbd>C</kbd> for Git changes, <kbd>d</kbd> for a diff and <kbd>s</kbd> to sort by date or name.
 
@@ -224,7 +224,7 @@ Press <kbd>Super</kbd>+<kbd>U</kbd>. Select a session, tab or pane and press <kb
 
 Press <kbd>n</kbd> to add a [remote machine](remotes.md) or <kbd>S</kbd> to show SSH aliases. Select a pane and press <kbd>Enter</kbd> to import or focus it.
 
-Select a session, tab or pane and press <kbd>Shift</kbd>+<kbd>N</kbd> to open a new terminal there. Press <kbd>?</kbd> for shortcuts.
+Select a session, tab or pane and press <kbd>Shift</kbd>+<kbd>N</kbd> to open a new terminal there. <kbd>Shift</kbd>+<kbd>F</kbd> controls [file dragging](remotes.md#move-files-between-machines) from this machine. Press <kbd>?</kbd> for shortcuts.
 
 <div class="component-demo" data-example="remotes"></div>
 

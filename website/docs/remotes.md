@@ -147,12 +147,11 @@ Graphical apps use colored blocks and accept clicks and typing. For a sharper fo
 
 ### Move files between machines
 
-Drag a file from [Explorer](components.md#explorer) onto an imported terminal. Ratspace copies it to the other machine and pastes its path. Drag from an imported Explorer onto a local terminal to copy in reverse.
+Drag a file between [Explorer](components.md#explorer) panes to copy it to `Downloads/Ratspace` on the receiving machine. Drop it on a terminal to paste the saved path too. Existing files are kept. The limit is 256 MiB per file.
 
-- Files go to `Downloads/Ratspace` on the receiving machine. Existing files are kept. The limit is 256 MiB per file.
-- To download from a remote host, add `"read-file"` to [`components.remote_reads`](component-sdk.md#read-local-and-remote-inputs) there and run `ratspace reload`.
+File dragging is on by default. To turn it off, open [Remotes](components.md#remotes) on the source machine, press <kbd>Shift</kbd>+<kbd>F</kbd> and confirm with <kbd>Enter</kbd>.
 
-You can also [send or receive files from the CLI](api.md#transfer-files).
+[CLI downloads](api.md#transfer-files) and component reads by path require `"read-file"` in [`components.remote_reads`](component-sdk.md#read-local-and-remote-inputs) on the source machine. Run `ratspace reload` there after editing the config.
 
 ### Paste a screenshot
 

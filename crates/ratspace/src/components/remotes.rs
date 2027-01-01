@@ -37,6 +37,8 @@ struct Remotes {
     new_pane_button: Rect,
     new_pane_pressed: bool,
     ssh_button: Rect,
+    files_button: Rect,
+    file_sharing: Option<bool>,
     show_ssh: bool,
     launcher: launcher::Launcher,
     editing: Option<(char, String)>,
@@ -225,6 +227,19 @@ impl Remotes {
                     &json!({"target":target,"enabled":current["clipboard"]!=true}),
                 )?;
             }
+            'F' => {
+                let enabled = crate::config::Config::load()?.components.explorer_drag;
+                self.file_sharing = Some(enabled);
+                let (state, action) = if enabled {
+                    ("On", "Turn off")
+                } else {
+                    ("Off", "Turn on")
+                };
+                self.message = format!(
+                    "Explorer drags from this machine · {state}\nOnly the dragged file is shared.\nEnter {action}    Esc Cancel"
+                );
+                return Ok(());
+            }
             'C' => {
                 ensure!(matches!(text.as_str(), "on" | "off"), "Enter on or off");
                 workspace::call("workspace.clipboard", &json!({"enabled":text=="on"}))?;
@@ -308,13 +323,31 @@ impl Remotes {
                     *offset = offset.saturating_sub(1);
                     return Ok(());
                 }
-                Esc if !self.pending => {
+                Esc if !self.pending && self.file_sharing.is_none() => {
                     self.message_scroll = None;
                     self.message.clear();
                     return Ok(());
                 }
                 _ => self.message_scroll = None,
             }
+        }
+        if let Some(enabled) = self.file_sharing {
+            match key {
+                Enter => {
+                    self.file_sharing = None;
+                    crate::config::editor::save_explorer_drag(!enabled)?;
+                    workspace::call("config.reload", &json!({}))
+                        .map_err(|e| anyhow::anyhow!("Saved. Reload failed: {e}"))?;
+                    let state = if enabled { "off" } else { "on" };
+                    self.message = format!("Explorer drags from this machine are {state}");
+                }
+                Esc => {
+                    self.file_sharing = None;
+                    self.message.clear();
+                }
+                _ => {}
+            }
+            return Ok(());
         }
         if self.install.is_some() || self.pairing.is_some() {
             return Ok(());
@@ -523,6 +556,7 @@ impl Component for Remotes {
         if self.pending
             || self.install.is_some()
             || self.pairing.is_some()
+            || self.file_sharing.is_some()
             || self.editor.is_some()
             || self.editing.is_some()
             || self.ticket.is_some()
@@ -559,7 +593,9 @@ impl Component for Remotes {
                 return true;
             }
             Event::Mouse(m)
-                if (self.install.is_some() || self.pairing.is_some())
+                if (self.install.is_some()
+                    || self.pairing.is_some()
+                    || self.file_sharing.is_some())
                     && !matches!(
                         m.kind,
                         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -588,6 +624,11 @@ impl Component for Remotes {
                         && self.new_pane_button.contains((m.column, m.row).into()) =>
                 {
                     KeyCode::Char('N')
+                }
+                MouseEventKind::Down(MouseButton::Left)
+                    if self.files_button.contains((m.column, m.row).into()) =>
+                {
+                    KeyCode::Char('F')
                 }
                 MouseEventKind::Down(MouseButton::Left)
                     if self.ssh_button.contains((m.column, m.row).into()) =>

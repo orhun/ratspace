@@ -430,6 +430,57 @@ echo "$RATSPACE_PANE $1" >> "$HOME/opened"
 }
 
 #[test]
+fn remotes_toggles_explorer_sharing_without_enabling_programmatic_reads() {
+    use std::fs;
+    let home = Home::new();
+    home.config("# Keep this comment\n[components]\nremote_reads = [\"git-status\"]");
+    let info = home.run(&["open", "work"]);
+    let viewer = Viewer::attach(&info);
+    viewer.send(json!("Ready"));
+    let pane = home.run(&["component", "run", "remotes"]);
+    let id = pane["id"].as_str().unwrap();
+    let text = || {
+        home.run(&["component", "inspect", id])["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    until(|| text().contains("n Add"));
+    let tap = |key| {
+        viewer.key(key, true);
+        viewer.key(key, false);
+    };
+    let show = || {
+        viewer.key(50, true);
+        tap(41); // Shift+F
+        viewer.key(50, false);
+        until(|| text().contains("Esc Cancel"));
+    };
+    let config = home.0.path().join("ratspace/ratspace.toml");
+    show();
+    tap(9); // Escape
+    until(|| !text().contains("Esc Cancel"));
+    assert!(
+        !fs::read_to_string(&config)
+            .unwrap()
+            .contains("explorer_drag")
+    );
+    for enabled in [false, true] {
+        show();
+        tap(36); // Enter
+        until(|| text().contains(if enabled { "are on" } else { "are off" }));
+        let saved = fs::read_to_string(&config).unwrap();
+        assert!(saved.starts_with("# Keep this comment"));
+        let data = saved.parse::<toml::Table>().unwrap();
+        assert_eq!(data["components"]["explorer_drag"].as_bool(), Some(enabled));
+        assert_eq!(
+            data["components"]["remote_reads"].as_array().unwrap(),
+            &[toml::Value::from("git-status")]
+        );
+    }
+}
+
+#[test]
 fn explorer_drop_copies_the_pressed_file_between_hosts_in_either_direction() {
     use std::fs;
     for (reverse, to_explorer, blocked) in [

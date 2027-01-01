@@ -30,6 +30,21 @@ use std::{
 };
 use toml_edit::{DocumentMut, Value};
 
+/// Remotes uses the same atomic save, validation and backup as the full editor.
+pub(crate) fn save_explorer_drag(enabled: bool) -> Result<()> {
+    let mut doc = Document::open()?;
+    set(
+        &mut doc.draft,
+        "components",
+        "explorer_drag",
+        Some(Value::from(enabled)),
+    )?;
+    if doc.dirty() {
+        doc.save()?;
+    }
+    Ok(())
+}
+
 struct Restore;
 
 impl Drop for Restore {
