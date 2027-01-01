@@ -70,6 +70,12 @@ pub enum ComponentRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         home: bool,
     },
+    /// Run argv directly in a fresh PTY. Never interpolate shell source.
+    Program {
+        token: u64,
+        tab: Option<String>,
+        argv: Vec<String>,
+    },
     /// The host resolves the selection. The viewer cannot supply a path.
     SpawnExplorer {
         token: u64,
@@ -85,6 +91,9 @@ impl ComponentRequest {
             if *home {
                 required |= crate::SPAWN_HOME;
             }
+        }
+        if matches!(self, Self::Program { .. }) {
+            required |= crate::SPAWN | crate::SPAWN_PROGRAM;
         }
         if matches!(self, Self::SpawnExplorer { .. }) {
             required |= crate::SPAWN | crate::SPAWN_EXPLORER;

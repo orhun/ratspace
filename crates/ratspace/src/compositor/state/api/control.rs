@@ -115,6 +115,15 @@ impl State {
         tab: Option<usize>,
         spec: Option<&CommandSpec>,
     ) -> Result<PaneId, RpcError> {
+        self.launch_terminal_in_place(tab, spec, false)
+    }
+
+    pub(super) fn launch_terminal_in_place(
+        &mut self,
+        tab: Option<usize>,
+        spec: Option<&CommandSpec>,
+        split_command: bool,
+    ) -> Result<PaneId, RpcError> {
         let id = self
             .multiplexer
             .as_ref()
@@ -122,7 +131,7 @@ impl State {
             .next_pane_id();
         self.exit_fullscreen()?;
         let command = spec.is_some_and(|s| !s.argv.is_empty());
-        if !command && tab.is_none() && !self.idle() {
+        if (split_command || !command) && tab.is_none() && !self.idle() {
             self.split_active_pane(crate::compositor::state::panes::Split::Shell(spec), None)?;
         } else {
             self.spawn_tab(tab, spec)?;

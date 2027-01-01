@@ -373,7 +373,13 @@ pub(crate) enum WorkspaceCommand {
     /// List the remote tabs and panes without importing them.
     Browse { target: String },
     /// Start a remote terminal and bring it into this workspace.
-    Spawn(WorkspaceTarget),
+    Spawn {
+        #[command(flatten)]
+        target: WorkspaceTarget,
+        /// Run a program instead of a shell. Pass its arguments after --.
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
     /// Import a session, one tab or a single pane into the current tab.
     Import(WorkspaceTarget),
     /// Disconnect locally, leaving remote processes running.
@@ -887,9 +893,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             ("workspace.browse".into(), None)
         }
         Command::Workspace {
-            command: WorkspaceCommand::Spawn(target),
+            command: WorkspaceCommand::Spawn { target, argv },
         } => {
             params = json!(target);
+            if !argv.is_empty() {
+                params["argv"] = json!(argv);
+            }
             ("workspace.spawn".into(), None)
         }
         Command::Workspace {

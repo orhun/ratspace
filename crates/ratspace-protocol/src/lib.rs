@@ -32,6 +32,7 @@ pub const SPAWN_HOME: u32 = 4096;
 /// Open a shell at the host Explorer's current selection.
 pub const SPAWN_EXPLORER: u32 = 8192;
 pub const PICTURE_PATCHES: u32 = 16384;
+pub const SPAWN_PROGRAM: u32 = 32768;
 pub const CAPABILITIES: u32 = CELLS
     | PICTURE_PATCHES
     | GRAPHICS
@@ -41,6 +42,7 @@ pub const CAPABILITIES: u32 = CELLS
     | NUMBERED_TABS
     | TERMINAL
     | SPAWN
+    | SPAWN_PROGRAM
     | SPAWN_HOME
     | SPAWN_EXPLORER
     | SOURCE_READS

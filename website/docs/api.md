@@ -206,12 +206,13 @@ Choose one command to open a shell, import a pane, bring in a tab or import ever
 
 ```sh
 ratspace -s personal workspace spawn server:work --pane pane-2
+ratspace -s personal workspace spawn server:work -- firefox --new-window
 ratspace -s personal workspace import server:work --pane pane-2
 ratspace -s personal workspace import server:work --tab 1
 ratspace -s personal workspace import server:work
 ```
 
-Use `workspace spawn` to open a shell in the selected remote pane's directory. It prints the new local pane ID.
+Use `workspace spawn` to open a shell in the selected remote pane's directory. Pass a program after `--` to launch it on the host. Both forms print the new local pane ID.
 
 ### Manage connections
 

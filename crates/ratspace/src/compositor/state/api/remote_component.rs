@@ -197,6 +197,9 @@ impl State {
                     ShellDirectory::Inherit
                 },
             ),
+            ComponentRequest::Program { token, tab, argv } => {
+                spawn(self, token, tab.as_deref(), ShellDirectory::Program(argv))
+            }
             ComponentRequest::SpawnExplorer { token, tab } => {
                 spawn(self, token, Some(&tab), ShellDirectory::Explorer)
             }

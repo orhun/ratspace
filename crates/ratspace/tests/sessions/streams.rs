@@ -1102,6 +1102,33 @@ fn upgrade_both_hosts_keeps_remote_shell_and_component_connected() {
 }
 
 #[test]
+fn remote_spawn_runs_program_arguments_literally_on_the_host() {
+    let home = Home::new();
+    home.run(&["session", "create", "work"]);
+    home.run(&["session", "create", "desk"]);
+    let created = home.run(&[
+        "-s",
+        "desk",
+        "workspace",
+        "spawn",
+        "local:work",
+        "--",
+        "sh",
+        "-c",
+        "echo \"$1\" > output; read x",
+        "tool",
+        "$(touch unsafe)",
+    ]);
+    assert_eq!(created["remote_pane"], "pane-2");
+    super::until(|| home.0.path().join("output").exists());
+    assert_eq!(
+        std::fs::read_to_string(home.0.path().join("output")).unwrap(),
+        "$(touch unsafe)\n"
+    );
+    assert!(!home.0.path().join("unsafe").exists());
+}
+
+#[test]
 fn remote_spawn_imports_only_the_new_shell_and_preserves_its_directory() {
     let home = Home::new();
     home.run(&["session", "create", "work"]);

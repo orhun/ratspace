@@ -12,6 +12,7 @@ pub(in crate::compositor::state::api) enum ShellDirectory {
     Inherit,
     Home,
     Explorer,
+    Program(Vec<String>),
 }
 
 impl State {
@@ -72,10 +73,20 @@ impl State {
         reply: &SyncSender<Response>,
         deadline: Instant,
     ) -> Result<()> {
+        let directory = if let Some(value) = request.params.get("argv") {
+            let argv: Vec<String> = serde_json::from_value(value.clone())?;
+            ensure!(
+                !argv.is_empty() && !argv[0].is_empty() && serde_json::to_vec(&argv)?.len() <= 3072,
+                "Expected a program and up to 3 KiB of arguments"
+            );
+            ShellDirectory::Program(argv)
+        } else {
+            ShellDirectory::Inherit
+        };
         self.request_remote_shell(
             &request.params,
             opened.map(|o| (o, tx)),
-            ShellDirectory::Inherit,
+            directory,
             Launch {
                 token: Launch::next_token(),
                 kind: LaunchKind::Shell,
@@ -129,6 +140,7 @@ impl State {
         };
         let token = launch.token;
         let request = match directory {
+            ShellDirectory::Program(argv) => ComponentRequest::Program { token, tab, argv },
             ShellDirectory::Explorer => ComponentRequest::SpawnExplorer {
                 token,
                 tab: tab.context("Missing Explorer tab")?,
@@ -172,6 +184,11 @@ impl State {
     ) -> Result<PaneId, RpcError> {
         if self.workspace_focus_blocked() {
             return Err(RpcError::invalid("Remote workspace is busy"));
+        }
+        if let ShellDirectory::Program(argv) = &directory
+            && (argv.is_empty() || argv[0].is_empty() || argv.iter().any(|a| a.contains('\0')))
+        {
+            return Err(RpcError::invalid("Invalid program or arguments"));
         }
         let restore = !self.detached();
         let mux = self
@@ -231,8 +248,17 @@ impl State {
             ShellDirectory::Inherit => self.shell_in_active_directory(),
             ShellDirectory::Home => None,
             ShellDirectory::Explorer => selected,
+            ShellDirectory::Program(argv) => {
+                let mut cmd = self.shell_in_active_directory().unwrap_or_else(|| {
+                    crate::terminal::pty::CommandSpec::shell(
+                        dirs::home_dir().unwrap_or_else(|| "/".into()),
+                    )
+                });
+                cmd.argv = argv;
+                Some(cmd)
+            }
         };
-        let result = self.launch_terminal(None, spec.as_ref());
+        let result = self.launch_terminal_in_place(None, spec.as_ref(), true);
         if restore || result.is_err() {
             let _ = self.api_focus_target(original, surface);
         }
